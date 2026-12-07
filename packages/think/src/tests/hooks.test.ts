@@ -596,6 +596,7 @@ describe("Think — the hooks' contexts are the AI SDK's records", () => {
       }>;
     }>;
     echoThrowsForTest(what?: "error" | "object"): Promise<void>;
+    echoTwiceForTest(): Promise<void>;
   };
 
   it("beforeToolCall and afterToolCall get the call's step, the messages at tool execution time and the turn's abort signal", async () => {
@@ -614,6 +615,23 @@ describe("Think — the hooks' contexts are the AI SDK's records", () => {
       messageRoles: ["user"],
       error: null
     });
+  });
+
+  it("a call in a later step gets the turn's earlier steps in its messages, as in 0.24", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-second-step");
+    await (agent as unknown as Shapes).echoTwiceForTest();
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    // Step two's request: the user message, then step one's call and result.
+    const sent = ["user", "assistant", "tool"];
+    expect(shapes.before.map((before) => before.messageRoles)).toEqual([
+      ["user"],
+      sent
+    ]);
+    expect(shapes.after.map((after) => after.messageRoles)).toEqual([
+      ["user"],
+      sent
+    ]);
   });
 
   it("afterToolCall's error is what execute threw, not its text", async () => {
@@ -2538,6 +2556,26 @@ describe("Think — host bridge methods", () => {
 // ── beforeTurn TurnConfig overrides ─────────────────────────────
 
 describe("Think — beforeTurn config overrides", () => {
+  it("offers and executes tools returned only by beforeTurn", async () => {
+    const agent = await freshAgent("bt-additive-tools");
+    const result = await agent.testBeforeTurnToolsForTest();
+    expect(result.runs).toBe(1);
+    expect(result.offered.length).toBeGreaterThanOrEqual(2);
+    expect(result.offered.every((names) => names.includes("echo"))).toBe(true);
+    expect(result.offered[0]).toContain("read");
+    // Its calls pass through the tool hooks like any server tool's.
+    expect(result.hooks).toEqual(["before:echo", "after:echo"]);
+  });
+
+  it("shows a beforeTurn tool's result with its formatter in a rewritten prompt", async () => {
+    const agent = await freshAgent("bt-tool-formatter");
+    const results = await agent.testBeforeTurnToolFormatterForTest();
+    expect(results).toHaveLength(2);
+    expect(results[1]).toEqual([
+      JSON.stringify({ type: "text", value: "formatted hello" })
+    ]);
+  });
+
   it("maxSteps override is applied per-turn", async () => {
     const agent = await freshAgent("bt-maxsteps");
     await agent.setTurnConfigOverride({ maxSteps: 1 });

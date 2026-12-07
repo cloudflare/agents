@@ -7637,7 +7637,10 @@ export class Think<
         )
       );
     }
-    const compacted = await this.#compactBeforeStep(turn, lastUsage, tools);
+    // The turn's tools, its own `beforeTurn` tools included, as 0.24 merged
+    // them: they are offered, and they show the turn's results to the model.
+    const turnTools = config.tools ? { ...tools, ...config.tools } : tools;
+    const compacted = await this.#compactBeforeStep(turn, lastUsage, turnTools);
     const rewritten = this.#ownTurn?.messages;
     // This turn's reply, and what follows it (a context reminder), as the
     // harness projects them for this call.
@@ -7681,7 +7684,7 @@ export class Think<
               ...withoutRepeatedCalls(
                 rewritten,
                 await convertToModelMessages(added, {
-                  tools,
+                  tools: turnTools,
                   ignoreIncompleteToolCalls: true
                 })
               )
@@ -7720,10 +7723,7 @@ export class Think<
       stepSystem ??
       config.instructions ??
       config.system ??
-      systemPromptForTurn(
-        base,
-        config.tools ? { ...tools, ...config.tools } : tools
-      );
+      systemPromptForTurn(base, turnTools);
     const model = step.model ?? config.model;
     // Without an override, the turn's one resolution of the default.
     // As in 0.24, the model the grant was given is the one the call uses,
@@ -7740,7 +7740,7 @@ export class Think<
     // selection cannot bring back a tool it removed.
     const selected = step.activeTools ?? config.activeTools;
     const chosenTools = channel?.tools
-      ? (selected ?? Object.keys(tools)).filter((name) => name in tools)
+      ? (selected ?? Object.keys(turnTools)).filter((name) => name in turnTools)
       : selected;
     // A workflow turn that asked for structured output ends by calling the
     // final-answer tool, as in 0.24: the prompt says so, and a tool call
@@ -7762,7 +7762,7 @@ export class Think<
       : (step.toolChoice ??
         config.toolChoice ??
         (final
-          ? Object.keys(tools).some((name) => name !== final.name)
+          ? Object.keys(turnTools).some((name) => name !== final.name)
             ? "required"
             : pinned
           : undefined));
@@ -7831,6 +7831,7 @@ export class Think<
         : system;
     return {
       model: sent,
+      ...(config.tools && { tools: config.tools }),
       ...(typeof sentSystem === "string" && { system: sentSystem }),
       ...(messages && { messages }),
       ...(activeTools && { activeTools: [...activeTools] }),

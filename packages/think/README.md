@@ -713,7 +713,7 @@ interface TurnConfig {
   /** @deprecated Prefer instructions. */
   system?: string;
   messages?: ModelMessage[]; // override assembled messages
-  tools?: ToolSet; // extra tools to merge (additive)
+  tools?: ToolSet; // extra tools to merge (additive); not advised, see below
   activeTools?: string[]; // limit which tools the model can call
   toolChoice?: ToolChoice; // force a specific tool
   maxSteps?: number; // override maxSteps for this turn
@@ -738,6 +738,8 @@ interface TurnConfig {
   experimental_telemetry?: TelemetrySettings;
 }
 ```
+
+Returning `tools` from `beforeTurn` is supported for backward compatibility but not advised: providers cache a prompt by its prefix, which includes the tool definitions, so a tool list that changes between turns misses the cache. Keep the model's tools static and reach changing tools through a tool-search tool or codemode; see [Per-turn Tool Overrides](https://github.com/cloudflare/agents/blob/main/docs/think/tools.md#per-turn-tool-overrides).
 
 ### Client tools
 

@@ -23,6 +23,7 @@ import type {
   StepContext,
   PrepareStepContext,
   StepConfig,
+  TurnConfig,
   TurnContext
 } from "../../think";
 
@@ -118,7 +119,9 @@ function createMockModel(): LanguageModel {
 
 function createMockToolModel(
   onCall?: (options: unknown) => void,
-  callToolEachTurn = false
+  callToolEachTurn = false,
+  /** Steps in a row that call the tool, each after the last one's result. */
+  toolSteps = 1
 ): LanguageModel {
   let toolCallCount = 0;
   return {
@@ -133,18 +136,24 @@ function createMockToolModel(
       onCall?.(options);
       toolCallCount++;
       const messages = (options as { prompt?: unknown[] }).prompt ?? [];
-      const hasToolResult = messages.some(
+      const toolResults = messages.filter(
         (m: unknown) =>
           typeof m === "object" &&
           m !== null &&
           (m as Record<string, unknown>).role === "tool"
-      );
+      ).length;
+      const hasToolResult = toolResults > 0;
       const last = messages[messages.length - 1] as
         | { role?: unknown }
         | undefined;
-      const callTool = callToolEachTurn
-        ? last?.role === "user"
-        : !hasToolResult && toolCallCount === 1;
+      const callTool =
+        toolSteps > 1
+          ? toolResults < toolSteps
+          : callToolEachTurn
+            ? last?.role === "user"
+            : !hasToolResult && toolCallCount === 1;
+      // Each step's call has its own id: a repeated one is a replay.
+      const id = toolSteps > 1 ? `tc${toolResults + 1}` : "tc1";
 
       const stream = new ReadableStream({
         start(controller) {
@@ -153,23 +162,23 @@ function createMockToolModel(
           if (callTool) {
             controller.enqueue({
               type: "tool-input-start",
-              id: "tc1",
+              id,
               toolName: "echo"
             });
             controller.enqueue({
               type: "tool-input-delta",
-              id: "tc1",
+              id,
               delta: JSON.stringify({ message: "ping" })
             });
             controller.enqueue({
               type: "tool-input-end",
-              id: "tc1"
+              id
             });
             // v3 spec also requires an explicit `tool-call` chunk so the
             // streamText pipeline records a TypedToolCall on the StepResult.
             controller.enqueue({
               type: "tool-call",
-              toolCallId: "tc1",
+              toolCallId: id,
               toolName: "echo",
               input: JSON.stringify({ message: "ping" })
             });
@@ -339,7 +348,18 @@ export class LoopToolTestAgent extends Think {
   }> = [];
 
   getModel(): LanguageModel {
-    return createMockToolModel(undefined, this._noticeFromLeftover);
+    return createMockToolModel(
+      undefined,
+      this._noticeFromLeftover,
+      this._echoSteps
+    );
+  }
+
+  private _echoSteps = 1;
+
+  /** From now on a turn calls `echo` in its first two steps, then answers. */
+  async echoTwiceForTest(): Promise<void> {
+    this._echoSteps = 2;
   }
 
   getSystemPrompt(): string {
@@ -979,8 +999,28 @@ export class OverflowRecoveryTestAgent extends Think {
 
   override maxSteps = 3;
 
-  override beforeTurn(ctx: TurnContext): void {
+  /** `echo` comes from `beforeTurn`, with its own formatter. */
+  echoFromBeforeTurn = false;
+
+  override beforeTurn(ctx: TurnContext): TurnConfig | void {
     this.beforeTurnContinuations.push(ctx.continuation);
+    if (this.echoFromBeforeTurn) {
+      return {
+        tools: {
+          echo: tool({
+            description: "Echo a message back",
+            inputSchema: z.object({ message: z.string() }),
+            execute: async ({ message }: { message: string }) => ({
+              said: message
+            }),
+            toModelOutput: ({ output }) => ({
+              type: "text",
+              value: `formatted ${output.said}`
+            })
+          })
+        }
+      };
+    }
   }
 
   override beforeStep(
@@ -1042,6 +1082,7 @@ export class OverflowRecoveryTestAgent extends Think {
     // Only used in proactive / combined mode to drive a multi-step turn so
     // `beforeStep` sees a prior step's model-reported usage and the guard fires.
     if (!this.proactiveMode && !this.combinedProactiveReactive) return {};
+    if (this.echoFromBeforeTurn) return {};
     return {
       echo: tool({
         description: "Echo a message back",
@@ -1366,6 +1407,18 @@ export class OverflowRecoveryTestAgent extends Think {
       beforeTurnContinuations: this.beforeTurnContinuations,
       promptIncludedSeedMarker: this.promptIncludedSeedMarker
     };
+  }
+
+  /** `testProactive` with `echo` given by `beforeTurn`, not `getTools()`. */
+  async testProactiveWithTurnTool(
+    message: string
+  ): Promise<OverflowChatResult> {
+    this.echoFromBeforeTurn = true;
+    try {
+      return await this.testProactive(message);
+    } finally {
+      this.echoFromBeforeTurn = false;
+    }
   }
 
   /**

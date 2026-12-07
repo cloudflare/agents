@@ -1,6 +1,6 @@
 /**
- * Shared plumbing for the non-language models — image, transcription, speech
- * and reranking. They differ only in the body they build and the answer they
+ * Shared plumbing for the non-language models — image, transcription, speech,
+ * reranking and decision. They differ only in the body they build and the answer they
  * read; everything between (option merging, gateway headers, fallback, error
  * mapping, envelope unwrapping, provider metadata) is the same call.
  */
@@ -139,7 +139,7 @@ export function toBytes(data: Uint8Array | string): Uint8Array {
 
 /**
  * A model over the Cloudflare run path that is not a language model. Holds
- * the one call path all four modalities share; each subclass only builds a
+ * the one call path every modality shares; each subclass only builds a
  * body and reads an answer.
  */
 export abstract class CloudflareModalityModel {

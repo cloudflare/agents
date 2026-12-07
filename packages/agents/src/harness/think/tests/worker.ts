@@ -50,6 +50,7 @@ const BIG_HOOK_KEY = "test:big-hook";
 const GATE_SIZE_KEY = "test:gate-size";
 const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
+const INSPECTED_KEY = "test:inspected";
 const STEP_FINISHES_KEY = "test:step-finishes";
 const WATCH_FINISH_KEY = "test:watch-finish";
 const IGNORES_STOP_KEY = "test:ignores-stop";
@@ -97,6 +98,8 @@ const REMIND_SECTION_KEY = "test:remind-section";
 const SUBMISSION_STATUS_KEY = "test:submission-statuses";
 const REMIND_LABEL_KEY = "test:remind-label";
 const NO_GATE_SAFE_KEY = "test:no-gate-safe";
+/** `gate_safe` is given by `beforeTurn`, not the session's tools. */
+const TURN_GATE_SAFE_KEY = "test:turn-gate-safe";
 const NO_DANGEROUS_KEY = "test:no-dangerous";
 const CATALOGUE_KEY = "test:catalogue";
 const HANG_KEY = "test:hang-provider";
@@ -311,6 +314,33 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           inputSchema: z.object({}),
           execute: async (): Promise<string> => {
             throw new Error("probe: the tool failed");
+          }
+        }),
+        // Records the roles of the messages it was given, in its approval
+        // rule and in its executor (`inspected()`).
+        inspect: tool({
+          description: "Record the messages sent with the call",
+          inputSchema: z.object({}),
+          needsApproval: async (_input, { messages }) => {
+            this.#inspect("inspect:approval", messages);
+            return false;
+          },
+          execute: async (_input, { messages }) => {
+            this.#inspect("inspect:execute", messages);
+            return "inspected";
+          }
+        }),
+        // The same, for a call that waits for a person's approval.
+        inspect_approved: tool({
+          description: "Record the messages sent with the call, once approved",
+          inputSchema: z.object({}),
+          needsApproval: async (_input, { messages }) => {
+            this.#inspect("inspect_approved:approval", messages);
+            return true;
+          },
+          execute: async (_input, { messages }) => {
+            this.#inspect("inspect_approved:execute", messages);
+            return "inspected";
           }
         }),
         multiply: tool({
@@ -785,17 +815,19 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           }),
           callers: ["code"] as const
         },
-        // Gone from the tools once a test removes it.
-        ...(!this.ctx.storage.kv.get<boolean>(NO_GATE_SAFE_KEY) && {
-          gate_safe: {
-            ...tool({
-              description: "Wait until released; safe to rerun",
-              inputSchema: z.object({}),
-              execute: () => this.#gate()
-            }),
-            recovery: "rerun" as const
-          }
-        }),
+        // Gone from the tools once a test removes it, or gives it from
+        // `beforeTurn` instead.
+        ...(!this.ctx.storage.kv.get<boolean>(NO_GATE_SAFE_KEY) &&
+          !this.ctx.storage.kv.get<boolean>(TURN_GATE_SAFE_KEY) && {
+            gate_safe: {
+              ...tool({
+                description: "Wait until released; safe to rerun",
+                inputSchema: z.object({}),
+                execute: () => this.#gate()
+              }),
+              recovery: "rerun" as const
+            }
+          }),
         // Gone from the tools once a test removes it.
         ...(!this.ctx.storage.kv.get<boolean>(NO_DANGEROUS_KEY) && {
           dangerous: tool({
@@ -902,6 +934,20 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         this.ctx.storage.kv.put(BEFORE_TURN_CALLS_KEY, calls);
         if (this.ctx.storage.kv.get<number>(THROW_AT_KEY) === calls) {
           throw new Error("beforeTurn failed");
+        }
+        if (this.ctx.storage.kv.get<boolean>(TURN_GATE_SAFE_KEY)) {
+          return {
+            tools: {
+              gate_safe: {
+                ...tool({
+                  description: "Wait until released; safe to rerun",
+                  inputSchema: z.object({}),
+                  execute: () => this.#gate()
+                }),
+                recovery: "rerun" as const
+              }
+            }
+          };
         }
         // A hook that waits on I/O, given the operation's signal.
         if (this.ctx.storage.kv.get<boolean>(WAIT_ON_SIGNAL_KEY)) {
@@ -1027,8 +1073,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           ...(activeTools && { activeTools })
         };
       },
-      beforeToolCall: ({ toolName, attempt }) => {
+      beforeToolCall: ({ toolName, attempt, messages }) => {
         this.#recordAttempt(`before ${toolName}:${attempt}`);
+        if (toolName.startsWith("inspect")) {
+          this.#inspect(`${toolName}:before`, messages ?? []);
+        }
         const blocked = this.ctx.storage.kv.get<string>(BLOCK_KEY);
         if (blocked === toolName) {
           return { action: "block", reason: "blocked by policy" };
@@ -1041,6 +1090,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       afterToolCall: async (context) => {
         const { toolName, attempt } = context;
         this.#recordAttempt(`after ${toolName}:${attempt}`);
+        if (toolName.startsWith("inspect")) {
+          this.#inspect(`${toolName}:after`, context.messages ?? []);
+        }
         const kv = this.ctx.storage.kv;
         // The size of what the `big` tool's hook was given.
         if (toolName === "big" && context.ok) {
@@ -1177,6 +1229,26 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     }
     const firstText = contentText(first?.content);
     if (
+      firstText === "inspect in step two" ||
+      firstText === "inspect approved in step two"
+    ) {
+      // Step one calls multiply, step two calls the inspecting tool, then
+      // it ends.
+      const tools = prompt.filter((m) => m.role === "tool").length;
+      parts =
+        tools === 0
+          ? callReply([{ name: "multiply", input: { value: 1 } }])
+          : tools === 1
+            ? callReply([
+                {
+                  name:
+                    firstText === "inspect in step two"
+                      ? "inspect"
+                      : "inspect_approved"
+                }
+              ])
+            : textReply("inspected");
+    } else if (
       last?.role === "tool" &&
       firstText === "multiply then overflow" &&
       !this.#toolOverflowed
@@ -1728,6 +1800,15 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         controller.enqueue(finish("stop"));
         controller.close();
       }
+    });
+  }
+
+  /** Keep the roles of the messages an inspecting tool was given. */
+  #inspect(where: string, messages: readonly { role: string }[]): void {
+    const kv = this.ctx.storage.kv;
+    kv.put(INSPECTED_KEY, {
+      ...kv.get<Record<string, string[]>>(INSPECTED_KEY),
+      [where]: messages.map((message) => message.role)
     });
   }
 
@@ -3130,6 +3211,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(REAL_PROVIDER_KEY, provider);
   }
 
+  /**
+   * The roles of the messages each inspecting tool was given, by where it
+   * was given them (`inspect:execute`, `inspect_approved:before`, ...).
+   */
+  inspected(): Record<string, string[]> {
+    return (
+      this.ctx.storage.kv.get<Record<string, string[]>>(INSPECTED_KEY) ?? {}
+    );
+  }
+
   multiplyRuns(): number {
     return this.ctx.storage.kv.get<number>(MULTIPLY_RUNS_KEY) ?? 0;
   }
@@ -3629,6 +3720,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   removeGateSafe(): void {
     this.ctx.storage.kv.put(NO_GATE_SAFE_KEY, true);
+  }
+
+  /** From now on `gate_safe` comes from `beforeTurn`, not the session. */
+  giveGateSafeFromBeforeTurn(): void {
+    this.ctx.storage.kv.put(TURN_GATE_SAFE_KEY, true);
   }
 
   setEnvironment(value: string): void {
@@ -4451,6 +4547,8 @@ function replyStream(parts: StreamPart[]): ReadableStream<StreamPart> {
  */
 export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
   readonly #calls: RecordedCall[] = [];
+  /** Each call's tool results, as the model was sent them. */
+  readonly #results: string[][] = [];
   #weatherRuns = 0;
   #dangerRuns = 0;
   #loop = false;
@@ -4475,6 +4573,15 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
             .filter((message) => message.role === "system")
             .map((message) => contentText(message.content))
         });
+        this.#results.push(
+          prompt
+            .filter((message) => message.role === "tool")
+            .flatMap((message) =>
+              (Array.isArray(message.content) ? message.content : []).map(
+                (part: unknown) => toolResultText([part])
+              )
+            )
+        );
         const last = prompt.at(-1);
         const said = last ? contentText(last.content) : "";
         const call = (name: string) =>
@@ -4483,11 +4590,21 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
               { name, input: { city: "Lisbon" }, id: `c${this.#calls.length}` }
             ])
           );
+        const firstSaid = contentText(
+          prompt.find((message) => message.role === "user")?.content
+        );
+        if (firstSaid === "inspect turn tool") {
+          const results = prompt.filter((m) => m.role === "tool").length;
+          if (results === 0) return { stream: call("weather") };
+          if (results === 1) return { stream: call("turn_inspect") };
+        }
         if (last?.role === "user" && said.includes("danger")) {
           return { stream: call("danger") };
         }
         if (last?.role === "user" && said.includes("weather")) {
-          return { stream: call("weather") };
+          return {
+            stream: call(said.includes("turn") ? "turn_weather" : "weather")
+          };
         }
         if (last?.role === "tool" && this.#loop) {
           return { stream: call("weather") };
@@ -4513,8 +4630,12 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
         inputSchema: z.object({ city: z.string() }),
         execute: async ({ city }) => {
           this.#weatherRuns++;
-          return `Sunny in ${city}`;
-        }
+          return { forecast: `Sunny in ${city}` };
+        },
+        toModelOutput: ({ output }) => ({
+          type: "text",
+          value: output.forecast
+        })
       }),
       danger: tool({
         description: "Needs the host's approval",
@@ -4525,10 +4646,91 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
         }
       })
     },
-    hooks: { beforeTurn: () => this.#turnConfig }
+    hooks: {
+      beforeTurn: async ({ step, modelMessages }): Promise<ThinkTurnConfig> => {
+        const mode = this.ctx.storage.kv.get<string>("turn-mode");
+        if (mode === "fail") throw new Error("beforeTurn failed");
+        if (mode === "override" || (mode === "override-first" && step === 0)) {
+          return {
+            ...this.#turnConfig,
+            tools: {
+              weather: tool({
+                inputSchema: z.object({ city: z.string() }),
+                execute: async ({ city }) => `Turn sunny in ${city}`
+              })
+            }
+          };
+        }
+        if (
+          !this.ctx.storage.kv.get<boolean>("turn-tools") ||
+          (mode === "first-step" && step > 0)
+        )
+          return this.#turnConfig;
+        const formatted = mode === "formatted-messages";
+        const weather = tool({
+          needsApproval:
+            this.ctx.storage.kv.get<boolean>("turn-tools-approval") ?? false,
+          inputSchema: z.object({ city: z.string() }),
+          execute: async ({ city }) => `Turn weather in ${city}`,
+          toModelOutput: ({ output }) => ({
+            type: "text",
+            value: formatted ? `Formatted ${output}` : output
+          })
+        });
+        return {
+          ...this.#turnConfig,
+          // The request's messages, as the hook was given them.
+          ...(formatted && { messages: await modelMessages() }),
+          tools: {
+            turn_inspect: tool({
+              inputSchema: z.object({ city: z.string() }),
+              needsApproval: async (_input, { messages }) => {
+                this.inspectedRoles.approval = messages.map((m) => m.role);
+                return false;
+              },
+              execute: async (_input, { messages }) => {
+                this.inspectedRoles.execute = messages.map((m) => m.role);
+                return "inspected";
+              }
+            }),
+            turn_weather: weather,
+            danger: tool({
+              inputSchema: z.object({ city: z.string() }),
+              needsApproval: true,
+              execute: async ({ city }) => `Turn danger in ${city}`
+            })
+          }
+        };
+      }
+    }
   });
 
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  inspectedRoles: Record<string, string[]> = {};
+
+  inspected(): Record<string, string[]> {
+    return this.inspectedRoles;
+  }
+
+  setTurnTools(enabled: boolean, approval = false): void {
+    this.ctx.storage.kv.put("turn-tools", enabled);
+    this.ctx.storage.kv.put("turn-tools-approval", approval);
+  }
+
+  /** How the fixture's `beforeTurn` gives tools, past `setTurnTools`. */
+  setTurnMode(
+    mode:
+      | "fail"
+      | "override"
+      | "override-first"
+      | "first-step"
+      | "formatted-messages"
+      | undefined
+  ): void {
+    if (mode === undefined) this.ctx.storage.kv.delete("turn-mode");
+    else this.ctx.storage.kv.put("turn-mode", mode);
+  }
 
   setTurnConfig(config: ThinkTurnConfig): void {
     this.#turnConfig = config;
@@ -4544,6 +4746,7 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
     text?: string;
     modelCalls: number;
     lastCall: RecordedCall | undefined;
+    lastResults: string[];
   }> {
     const before = this.#calls.length;
     const result = await this.harness.prompt(text);
@@ -4551,7 +4754,8 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
       status: result.status,
       ...(result.status === "done" && { text: result.text }),
       modelCalls: this.#calls.length - before,
-      lastCall: this.#calls.at(-1)
+      lastCall: this.#calls.at(-1),
+      lastResults: this.#results.at(-1) ?? []
     };
   }
 

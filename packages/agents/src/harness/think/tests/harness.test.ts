@@ -42,6 +42,46 @@ async function waitForNoAlarm(stub: DurableObjectStub<ThinkHarnessTestObject>) {
 }
 
 describe("ThinkHarness turns", () => {
+  // As the AI SDK gives a call the request of the step that made it: the
+  // history, then the turn's earlier steps (step one's call and result).
+  it("gives a tool the earlier steps of the turn in its messages", async () => {
+    const stub = fresh();
+    const result = await stub.prompt("inspect in step two");
+    expect(text(result)).toBe("inspected");
+    const sent = ["user", "assistant", "tool"];
+    expect(await stub.inspected()).toEqual({
+      "inspect:approval": sent,
+      "inspect:before": sent,
+      "inspect:execute": sent,
+      "inspect:after": sent
+    });
+  });
+
+  it("gives a tool a person approved the earlier steps of the turn in its messages", async () => {
+    const stub = fresh();
+    await stub.prompt("inspect approved in step two");
+    const sent = ["user", "assistant", "tool"];
+    expect(await stub.inspected()).toEqual({
+      "inspect_approved:approval": sent
+    });
+    const call = (await stub.lastToolCalls()).find(
+      (part) => part.approvalId !== undefined
+    );
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    expect(text(await stub.wait(receipt.operationId))).toBe("inspected");
+    // The approval's continuation runs it: the reply's step one is there.
+    expect(await stub.inspected()).toEqual({
+      "inspect_approved:approval": sent,
+      "inspect_approved:before": sent,
+      "inspect_approved:execute": sent,
+      "inspect_approved:after": sent
+    });
+  });
+
   it("answers a prompt and keeps the transcript across eviction", async () => {
     const stub = fresh();
     const result = await stub.prompt("hello");
@@ -1988,6 +2028,26 @@ describe("ThinkHarness durability", () => {
       "before gate_safe:2",
       "after gate_safe:2"
     ]);
+  });
+
+  it("reports a beforeTurn tool's call an eviction cut short as interrupted", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.giveGateSafeFromBeforeTurn();
+    const receipt = await stub.submit("gate-safe");
+    await stub.gateStarted(1);
+
+    stub = await crash(name);
+    await stub.release();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const result = await stub.wait(receipt.operationId);
+    // The call is repaired before `beforeTurn` gives its tool again: it
+    // was cut short, not withdrawn, so it is not rerun either.
+    expect(result.status).toBe("done");
+    expect(text(result)).toMatch(
+      /^tool said: error: The tool call was interrupted/
+    );
+    expect(await stub.gateRuns()).toBe(1);
   });
 
   it("answers a call to a tool the next attempt no longer has, instead of waiting for it", async () => {

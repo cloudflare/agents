@@ -167,6 +167,7 @@ import {
 } from "./tools";
 import type { ToolInvoke } from "./extensions/types";
 import {
+  beforeLastStep,
   hasContent,
   isToolCallPart,
   lastStep,
@@ -489,7 +490,7 @@ type SessionBuild = {
    * The names another tool had before a client's tool, or a lent one, took
    * them for this turn, with who runs a call made under each now.
    */
-  readonly overrides: Overrides;
+  readonly overrides: Map<string, Override>;
 };
 
 /** The operation a session is running in this isolate. */
@@ -840,6 +841,28 @@ function refusedFinish(error: unknown): string | undefined {
     typeof finishReason === "string"
     ? finishReason
     : undefined;
+}
+
+/**
+ * The messages a server tool's call is given (its `execute`, its
+ * `needsApproval` and the tool hooks): as the AI SDK gives a call the
+ * request of the step that made it, the history before the reply, then
+ * the reply's steps before the call's own (`earlier`). Both places that
+ * decide a call's approval build them here, so they decide alike.
+ */
+async function toolMessages(
+  call: ChatModelCall,
+  built: SessionBuild,
+  replyId: string,
+  earlier: UIMessage | undefined
+): Promise<ModelMessage[]> {
+  const history = [...call.messages];
+  if (history.at(-1)?.id === replyId) history.pop();
+  if (earlier) history.push(earlier);
+  return convertToModelMessages(history, {
+    tools: toolsForResults(built.tools, built.overrides, history),
+    ignoreIncompleteToolCalls: true
+  });
 }
 
 /**
@@ -3283,6 +3306,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       ) {
         return (
           chunk.providerExecuted !== true &&
+          built.overrides.get(chunk.toolName)?.executor !== "turn" &&
           (built.overrides.has(chunk.toolName) ||
             !isServerTool(built.tools, chunk.toolName))
         );
@@ -4235,8 +4259,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               : ({
                   ...part,
                   state: "output-error",
+                  // A lent tool went with its caller's turn; a
+                  // `beforeTurn` tool comes back only when the hook runs
+                  // again, after this repair: both calls were cut short.
                   errorText: !tool
-                    ? executorOf(part as ToolCallPart) === "lent"
+                    ? executorOf(part as ToolCallPart) === "lent" ||
+                      executorOf(part as ToolCallPart) === "turn"
                       ? INTERRUPTED_TOOL_ERROR
                       : `Tool "${name}" is no longer available.`
                     : streaming
@@ -4810,6 +4838,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const signal = AbortSignal.any([call.signal, stop.signal]);
     /** `beforeTurn`'s answer for the first model call, when it ran ahead. */
     let ahead: PreparedAhead | undefined;
+    /** Whether `beforeTurn` already ran for the calls the reply resumes. */
+    let preparedResumed = false;
     // A platform transient (a storage blip, a lost connection) while
     // preparing a call is not the app's error: the turn is tried again
     // within its budget, as Think does, unless the app's classifier says
@@ -4828,6 +4858,45 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       throw error;
     };
     try {
+      // A resumed call made to a tool only `beforeTurn` gives has no tool
+      // until the hook runs again (after an eviction, or in a later turn):
+      // the hook runs before the call does, however the answer came. Other
+      // resumed calls keep their order (below): an answer submitted to the
+      // harness itself runs its call first, as `submit` says.
+      const resumed = continuing
+        ? lastStep(continuing).filter(
+            (part): part is ToolCallPart =>
+              isToolCallPart(part) &&
+              executorOf(part) === "turn" &&
+              (part.state === "input-available" ||
+                (part.state === "approval-responded" && part.approval.approved))
+          )
+        : [];
+      if (continuing && resumed.length > 0) {
+        const prepared = await this.#prepareCall(
+          call,
+          turn,
+          [...before, continuing],
+          continuing,
+          steps,
+          call.signal,
+          undefined,
+          begin
+        )
+          .catch((error: unknown) => {
+            // The resumed calls never started: the failed turn keeps them
+            // as they are (still approved), as on Think.
+            live.unrun = new Set(resumed.map((part) => part.toolCallId));
+            throw error;
+          })
+          .catch(unprepared);
+        preparedResumed = true;
+        // A hook that returned the request's messages chose them before
+        // the resumed calls ran: it is asked again at the model call.
+        if (prepared.config.messages === undefined) {
+          ahead = { config: prepared.config, prepared: prepared.prepared };
+        }
+      }
       for (;;) {
         if (signal.aborted) return;
         // Read at every step, so a host that sets it from a turn's own
@@ -4966,7 +5035,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   call,
                   turn,
                   reply?.id ?? messageId,
-                  chunk
+                  chunk,
+                  reply
                 );
                 if (request) {
                   chunks.push(request);
@@ -5189,12 +5259,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // calls do, as Think runs it before the model call that executes
           // them. A hook that fails leaves them unrun; its answer serves
           // the model call after. An answer submitted to the harness
-          // itself runs its call first, as `submit` says.
+          // itself runs its call first, as `submit` says, unless the call
+          // is a `beforeTurn` tool's (prepared above).
           if (
             live.toolAnswer &&
             !started &&
             steps === 0 &&
-            ahead === undefined
+            ahead === undefined &&
+            !preparedResumed
           ) {
             const unrun = action.calls;
             const prepared = await this.#prepareCall(
@@ -5220,10 +5292,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             if (prepared.config.messages === undefined) {
               ahead = { config: prepared.config, prepared: prepared.prepared };
             }
-            if (begun && !signal.aborted) {
-              started = true;
-              yield startAhead();
-            }
+          }
+          // The reply starts before the calls run, with the metadata the
+          // hook gave, whether it was prepared here or before the loop.
+          if (!started && begun && !signal.aborted) {
+            started = true;
+            yield startAhead();
           }
           // Calls answered before this operation's first model call (an
           // approval's continuation) count as its first step's.
@@ -5413,6 +5487,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const body = call.body as Record<string, unknown> | undefined;
     // The request as the model is sent it.
     const asSent = this.#options.providerMessage;
+    // While the hook runs, the results so far are shown by the tools the
+    // last call had, `beforeTurn` tools included: those made them.
+    let made: { tools: ToolSet; overrides: Map<string, Override> } | undefined =
+      { tools: { ...tools }, overrides: new Map(built.overrides) };
     const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
       keep.cutResults(
         await convertToModelMessages(
@@ -5421,12 +5499,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             : withThrownErrors(sent, turn.live.thrown)
           ).map(withoutApprovedUnrun),
           {
-            tools: toolsForResults(tools, built.overrides, sent),
+            tools: toolsForResults(
+              made?.tools ?? tools,
+              made?.overrides ?? built.overrides,
+              sent
+            ),
             ignoreIncompleteToolCalls: true
           }
         ),
         sent
       );
+    // Each call starts from the turn's own tools: a tool `beforeTurn` gave
+    // an earlier call is withdrawn unless the hook gives it again.
+    restoreTurnTools(built);
     const shown = request;
     if (!ahead) turn.live.continued = existing !== undefined;
     const config =
@@ -5457,6 +5542,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ...(body !== undefined && { body })
       })) ??
       {};
+    // Keep the same object: the model call, approval checks and execution
+    // all read this turn's build. Never mutate the session's extension tools.
+    applyTurnTools(built, config.tools);
+    made = undefined;
     return {
       context,
       prepared,
@@ -6254,7 +6343,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     call: ChatModelCall,
     turn: TurnContext,
     replyId: string,
-    chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>
+    chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>,
+    reply?: UIMessage
   ): Promise<UIMessageChunk | undefined> {
     const { session, built, live } = turn;
     const { tools } = built;
@@ -6276,14 +6366,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       if (typeof tool.needsApproval !== "function") {
         return tool.needsApproval === true;
       }
-      const history = [...call.messages];
-      if (history.at(-1)?.id === replyId) history.pop();
       return toolNeedsApproval(tool, chunk.input, {
         toolCallId: chunk.toolCallId,
-        messages: await convertToModelMessages(history, {
-          tools: toolsForResults(tools, built.overrides, history),
-          ignoreIncompleteToolCalls: true
-        })
+        // The reply as it stood before this model call: this call's own
+        // chunks are not in it yet.
+        messages: await toolMessages(call, built, replyId, reply)
       });
     };
     const needsApproval = Boolean(
@@ -6321,12 +6408,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): AsyncGenerator<UIMessageChunk, UIMessage> {
     const { session, operationId, built } = turn;
     const { tools } = built;
-    const history = [...call.messages];
-    if (history.at(-1)?.id === message.id) history.pop();
-    const modelMessages = await convertToModelMessages(history, {
-      tools: toolsForResults(tools, built.overrides, history),
-      ignoreIncompleteToolCalls: true
-    });
+    // The reply's last step holds these calls: the model was sent the
+    // steps before it.
+    const modelMessages = await toolMessages(
+      call,
+      built,
+      message.id,
+      beforeLastStep(message)
+    );
     // Named by the reply's model step, which every attempt rebuilds the
     // same: a provider may reuse a tool-call id in a later step.
     const stepIndex = message.parts.filter(
@@ -8210,7 +8299,7 @@ function answersHere(
   if (executor === "client") return false;
   // A lent tool's call is answered here: by its executor while the turn
   // that lent it runs, and as interrupted once that is gone.
-  if (executor === "lent") return true;
+  if (executor === "lent" || executor === "turn") return true;
   // A call made before the name was overridden is the replaced tool's.
   const replaced = overrides.get(name)?.replaced;
   const own = replaced ? { [name]: replaced } : tools;
@@ -8220,8 +8309,56 @@ function answersHere(
   );
 }
 
+/** What a name held in a turn's build before `beforeTurn` gave it a tool. */
+type TurnBaseline = {
+  readonly tool: ToolSet[string] | undefined;
+  readonly override: Override | undefined;
+};
+
+/** Each build's names a `beforeTurn` tool holds now, with what they held. */
+const turnBaselines = new WeakMap<SessionBuild, Map<string, TurnBaseline>>();
+
+/** A build's names back as they were before any `beforeTurn` tool. */
+function restoreTurnTools(built: SessionBuild): void {
+  const baselines = turnBaselines.get(built);
+  if (!baselines) return;
+  for (const [name, baseline] of baselines) {
+    if (baseline.tool) built.tools[name] = baseline.tool;
+    else delete built.tools[name];
+    if (baseline.override) built.overrides.set(name, baseline.override);
+    else built.overrides.delete(name);
+  }
+  turnBaselines.delete(built);
+}
+
+/** The tools `beforeTurn` gave one model call, merged over a build's. */
+function applyTurnTools(built: SessionBuild, given: ToolSet | undefined): void {
+  if (!given) return;
+  const { tools, overrides } = built;
+  let baselines = turnBaselines.get(built);
+  for (const [name, tool] of Object.entries(given)) {
+    if (!baselines) {
+      baselines = new Map();
+      turnBaselines.set(built, baselines);
+    }
+    let baseline = baselines.get(name);
+    if (!baseline) {
+      baseline = {
+        tool: Object.hasOwn(tools, name) ? tools[name] : undefined,
+        override: overrides.get(name)
+      };
+      baselines.set(name, baseline);
+    }
+    overrides.set(name, {
+      executor: isServerTool(given, name) ? "turn" : "client",
+      replaced: baseline.override?.replaced ?? baseline.tool ?? tool
+    });
+    tools[name] = tool;
+  }
+}
+
 /** Who runs a call made under a name another tool also has. */
-type CallExecutor = "client" | "lent";
+type CallExecutor = "client" | "lent" | "turn";
 
 /** A name's override for a turn: who runs its calls, and the tool it had. */
 type Override = {
@@ -8261,7 +8398,9 @@ function executorOf(part: ToolCallPart): CallExecutor | undefined {
   const metadata = (part as { callProviderMetadata?: Record<string, unknown> })
     .callProviderMetadata?.[EXECUTOR_METADATA];
   const executor = isRecord(metadata) ? metadata.executor : undefined;
-  return executor === "client" || executor === "lent" ? executor : undefined;
+  return executor === "client" || executor === "lent" || executor === "turn"
+    ? executor
+    : undefined;
 }
 
 /**
@@ -8278,8 +8417,8 @@ function toolOf(
   const executor = executorOf(part);
   const override = overrides.get(name);
   if (executor === "client") return undefined;
-  if (executor === "lent") {
-    return override?.executor === "lent" ? tools[name] : undefined;
+  if (executor === "lent" || executor === "turn") {
+    return override?.executor === executor ? tools[name] : undefined;
   }
   // Made before the name was overridden: the replaced tool's call.
   if (override) return override.replaced;
@@ -8290,9 +8429,10 @@ function toolOf(
  * The tools a transcript's results are shown to the model with. A tool's
  * own formatter reads what its executor returned, so a result is shown by
  * the tool that made it: a client's or a lent tool's result as it was
- * given, and a result made before the name was overridden by the replaced
- * tool's formatter. With no override now and no such call in `messages`
- * these are `tools` themselves.
+ * given, a result made before the name was overridden by the replaced
+ * tool's formatter, and a `beforeTurn` tool's result by the turn's tool of
+ * its name while it has one, as given once it has none. With no override
+ * now and no such call in `messages` these are `tools` themselves.
  */
 function toolsForResults(
   tools: ToolSet,
@@ -8323,7 +8463,7 @@ function toolsForResults(
     }
   }
   if (names.size === 0) return tools;
-  const given = new Map<string, boolean[]>();
+  const made = new Map<string, (CallExecutor | undefined)[]>();
   if (marked) {
     for (const message of messages) {
       if (message.role !== "assistant") continue;
@@ -8334,38 +8474,47 @@ function toolsForResults(
         const name = toolNameOf(part);
         if (!names.has(name)) continue;
         const key = resultKey(name, part.toolCallId);
-        const results = given.get(key) ?? [];
-        results.push(executorOf(part) !== undefined);
-        given.set(key, results);
+        const results = made.get(key) ?? [];
+        results.push(executorOf(part));
+        made.set(key, results);
       }
     }
   }
   const seen = new Map<string, number>();
-  const asGiven = (name: string, toolCallId: string): boolean => {
-    if (!marked) return false;
+  const madeBy = (name: string, toolCallId: string) => {
+    if (!marked) return undefined;
     const key = resultKey(name, toolCallId);
     const at = seen.get(key) ?? 0;
     seen.set(key, at + 1);
-    return given.get(key)?.[at] === true;
+    return made.get(key)?.[at];
   };
   const shown: ToolSet = { ...tools };
   for (const name of names) {
     const current = Object.hasOwn(tools, name) ? tools[name] : undefined;
     if (!current) continue;
-    const own = overrides.get(name)?.replaced ?? current;
-    const format = own.toModelOutput?.bind(own);
+    const override = overrides.get(name);
+    const own = override?.replaced ?? current;
+    const turnTool = override?.executor === "turn" ? current : undefined;
     shown[name] = {
       ...current,
       toModelOutput: (result: {
         toolCallId: string;
         input: unknown;
         output: unknown;
-      }) =>
-        asGiven(name, result.toolCallId) || !format
-          ? typeof result.output === "string"
+      }) => {
+        const executor = madeBy(name, result.toolCallId);
+        const by =
+          executor === undefined
+            ? own
+            : executor === "turn"
+              ? turnTool
+              : undefined;
+        return by?.toModelOutput
+          ? by.toModelOutput(result as never)
+          : typeof result.output === "string"
             ? { type: "text", value: result.output }
-            : { type: "json", value: asJson(result.output ?? null) }
-          : format(result)
+            : { type: "json", value: asJson(result.output ?? null) };
+      }
     } as ToolSet[string];
   }
   return shown;
