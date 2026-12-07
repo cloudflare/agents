@@ -39,6 +39,20 @@
   "ignorePatterns": ["**/env.d.ts", "**/routeTree.gen.ts", "**/*.generated.ts"],
   "overrides": [
     {
+      "files": ["**/*"],
+      "plugins": ["import"],
+      "rules": {
+        "import/no-commonjs": "error"
+      }
+    },
+    {
+      "files": ["**/cloudflare.config.ts"],
+      "plugins": ["import"],
+      "rules": {
+        "import/no-commonjs": "off"
+      }
+    },
+    {
       "files": ["**/react-tests/**"],
       "rules": {
         "react/globals": "off",
