@@ -45,8 +45,6 @@ Most examples should be full-stack (frontend + backend). Focused server-only MCP
 
 ## SPA routing
 
-Check which full-stack examples with client-side routing are missing `"not_found_handling": "single-page-application"` in their assets config:
-
 - [ ] `codemode/` — audit whether it needs SPA fallback
 - [ ] `github-webhook/` — audit whether it needs SPA fallback
 - [x] `tictactoe/` — no client-side routing, not needed

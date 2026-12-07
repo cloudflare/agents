@@ -16,8 +16,6 @@ Each runnable child is an independent workspace package matched by
 `examples/next/harnesses/*`; `examples/next/README.md` records the stack order.
 Move an example into the main catalog only after its public API stabilizes.
 
-Full-stack examples use the [Cloudflare Vite plugin](https://developers.cloudflare.com/workers/vite-plugin/) for development and builds. Server-only examples use Wrangler directly.
-
 Framework-specific examples that intentionally demonstrate a non-React client
 may replace the React Vite plugin with that framework's plugin. They must not
 install React-only UI dependencies such as Kumo or Streamdown merely to match
@@ -47,54 +45,7 @@ example-name/
 
 ## Conventions
 
-### Scripts
-
-Full-stack examples use `start` (not `dev`) for the development server:
-
-```json
-{
-  "scripts": {
-    "start": "vite dev",
-    "deploy": "vite build && wrangler deploy",
-    "types": "wrangler types env.d.ts --include-runtime false"
-  }
-}
-```
-
-Server-only examples can use Wrangler directly:
-
-```json
-{
-  "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "types": "wrangler types env.d.ts --include-runtime false"
-  }
-}
-```
-
-### wrangler.jsonc
-
-- Include `"$schema": "./node_modules/wrangler/config-schema.json"` — relative to the example root so it resolves both in the workspace and when the example is copied out and installed standalone
-- Full-stack apps with client routing: add `"assets": { "not_found_handling": "single-page-application" }`
-- Use `"run_worker_first"` to route API/agent paths to the Worker
-- Do not set `"directory"` in assets — the Vite plugin handles this
-
 ### vite.config.ts
-
-Full-stack examples must use the React, Cloudflare, and Tailwind Vite plugins. Examples that use `@callable()` or other decorators must also include the `agents()` plugin from `agents/vite`:
-
-```ts
-import { cloudflare } from "@cloudflare/vite-plugin";
-import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
-import agents from "agents/vite";
-import { defineConfig } from "vite";
-
-export default defineConfig({
-  plugins: [agents(), react(), cloudflare(), tailwindcss()]
-});
-```
 
 The `agents()` plugin handles TC39 decorator transforms (Oxc doesn't support them yet). It's safe to include even if the example doesn't use decorators.
 
