@@ -36,21 +36,6 @@ A design doc may link to multiple RFCs that shaped it over time:
 - [rfc-state-v2-batching.md](./rfc-state-v2-batching.md) — added batched updates
 ```
 
-## RFC format
-
-Include a status line at the top:
-
-```
-Status: proposed | accepted | rejected
-```
-
-Then cover:
-
-- **The problem** — what we need to solve
-- **The proposal** — what we want to do
-- **The alternatives** — what else we considered and why not
-- **The decision** — what was decided (filled in after discussion)
-
 ## Design doc format
 
 No strict template. Each file should at minimum cover:
