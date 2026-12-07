@@ -167,7 +167,7 @@ src/
       errors.ts         #   APICallError lift over core errors
       transport.ts      #   core transport with errors lifted
       models/           #   language.ts (model ids, env.AI.run), gateway.ts (model objects, provider-native), embedding/image/
-                        #   transcription/speech/reranking/modality.ts, fallback.ts
+                        #   transcription/speech/reranking/decision/modality.ts, fallback.ts
       wires/            #   chat-completions.ts, shared.ts (model ids speak chat completions; objects bring their own wire)
     pi-ai/              # agents/models/pi-ai — pi-ai models over core
       index.ts          #   createAI + public types

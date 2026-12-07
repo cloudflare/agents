@@ -78,7 +78,7 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@ai-sdk/provider": "^4.0.0",
+    "@ai-sdk/provider": "^4.0.22",
     "@ai-sdk/react": "^3.0.0 || ^4.0.0",
     "@cloudflare/codemode": ">=0.5.0",
     "@earendil-works/chord": "~1.8.0",
