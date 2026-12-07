@@ -27,11 +27,13 @@ import {
 } from "@earendil-works/pi-ai";
 import type { GoogleOptions } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
+import { CloudflareAIError } from "../../core/errors";
 import {
   errorFromResponse,
   unwrapEnvelope,
   type Transport
 } from "../../core/transport";
+import { wireModelId } from "../catalog";
 import { failStream } from "../errors";
 import type { WireRequest } from "../settings";
 import {
@@ -90,6 +92,89 @@ function runInput(sent: Record<string, unknown>): Record<string, unknown> {
     };
   }
   return input;
+}
+
+/**
+ * The request body without a zero thinking budget for a model that cannot
+ * turn thinking off. pi-ai asks every Gemini 2.5 model with no reasoning level
+ * for `thinkingBudget: 0`, and Gemini 2.5 Pro refuses it: its smallest budget
+ * is 128. Without the budget the model thinks as much as it decides to.
+ * pi-ai's own budget table tells 2.5 Pro apart by its id the same way.
+ */
+function withoutRefusedThinkingOff(
+  model: Parameters<typeof wireModelId>[0],
+  sent: Record<string, unknown>
+): Record<string, unknown> {
+  if (!wireModelId(model).includes("2.5-pro")) return sent;
+  const config = sent.generationConfig as
+    | { thinkingConfig?: { thinkingBudget?: unknown } }
+    | undefined;
+  if (config?.thinkingConfig?.thinkingBudget !== 0) return sent;
+  const { thinkingBudget: _off, ...thinkingConfig } = config.thinkingConfig;
+  const { thinkingConfig: _config, ...generationConfig } = config;
+  return {
+    ...sent,
+    generationConfig:
+      Object.keys(thinkingConfig).length === 0
+        ? generationConfig
+        : { ...generationConfig, thinkingConfig }
+  };
+}
+
+/**
+ * A failed response as pi-ai's retry policy reads one: an error with the
+ * status and the response's own `Headers`, so `Retry-After`,
+ * `retry-after-ms` and `x-should-retry` decide whether and when it retries,
+ * and a requested delay over `maxRetryDelayMs` is refused. Google's SDK and
+ * the typed `CloudflareAIError` both leave the headers out. The wire reports
+ * the typed error, never this one.
+ */
+class RetryableResponseError extends Error {
+  readonly status: number;
+  readonly headers: Headers;
+
+  constructor(error: CloudflareAIError & { status: number }, headers: Headers) {
+    super(error.message);
+    this.name = "RetryableResponseError";
+    this.status = error.status;
+    this.headers = headers;
+  }
+}
+
+/** The error to hand pi-ai's retry policy for a failed request. */
+function forRetry(error: unknown, headers?: Headers): unknown {
+  if (!(error instanceof CloudflareAIError) || error.status === undefined) {
+    return error;
+  }
+  return new RetryableResponseError(
+    error as CloudflareAIError & { status: number },
+    headers ?? new Headers(error.responseHeaders)
+  );
+}
+
+/**
+ * The typed error under pi-ai's own message, for a failure pi-ai described
+ * itself, such as a server delay longer than `maxRetryDelayMs`.
+ */
+function withMessage(
+  error: CloudflareAIError,
+  message: string
+): CloudflareAIError {
+  return new CloudflareAIError({
+    attempts: error.attempts,
+    cause: error,
+    code: error.code,
+    data: error.data,
+    isRetryable: error.isRetryable,
+    logId: error.logId,
+    message,
+    model: error.model,
+    requestBodyValues: error.requestBodyValues,
+    responseBody: error.responseBody,
+    responseHeaders: error.responseHeaders,
+    status: error.status,
+    url: error.url
+  });
 }
 
 /**
@@ -188,15 +273,16 @@ export function streamGoogle(
   ): Promise<Response> => {
     transportError = undefined;
     hookError = undefined;
-    const sent = (await new Request(input, init).json()) as Record<
-      string,
-      unknown
-    >;
+    const sent = withoutRefusedThinkingOff(
+      model,
+      (await new Request(input, init).json()) as Record<string, unknown>
+    );
     // The SDK names the model in the URL, never the body, and its key
     // header stays behind: the gateway holds the key.
     const body = catalogIdOf(model) === undefined ? sent : runInput(sent);
+    let response: Response;
     try {
-      const response = await sendGateway(
+      response = await sendGateway(
         request,
         transport,
         body,
@@ -204,16 +290,22 @@ export function streamGoogle(
         "generate-content",
         onResponse
       );
-      if (!response.ok) {
-        // The SDK reads the vendor's error from the response; the typed
-        // Cloudflare error is kept in case the stream ends with it.
-        transportError = await errorFromResponse(response.clone(), {
-          model: model.id,
-          requestBodyValues: body,
-          url: transport.url
-        });
-        return response;
-      }
+    } catch (error) {
+      // A gateway failure on `/run`. A hook's error is never retried.
+      transportError = error;
+      throw hookError === undefined ? forRetry(error) : error;
+    }
+    if (!response.ok) {
+      // Google's error on the provider-native path. The typed error is the
+      // one the stream ends with; pi-ai's retry policy gets the headers.
+      transportError = await errorFromResponse(response.clone(), {
+        model: model.id,
+        requestBodyValues: body,
+        url: transport.url
+      });
+      throw forRetry(transportError, response.headers);
+    }
+    try {
       return await asEventStream(response, request, transport);
     } catch (error) {
       transportError = error;
@@ -256,7 +348,7 @@ export function streamGoogle(
           event.type === "error" &&
           (hookError !== undefined || transportError !== undefined)
         ) {
-          failFrom(event.error);
+          failFrom(event.error, event.error.errorMessage);
           return;
         }
         if (event.type === "done" || event.type === "error") {
@@ -283,15 +375,25 @@ export function streamGoogle(
     }
   })();
 
-  /** Ends the stream with the transport's own error, keeping any content. */
-  function failFrom(message: typeof placeholder): void {
+  /**
+   * Ends the stream with the transport's own error, keeping any content. When
+   * pi-ai ended the request with a message of its own rather than the
+   * transport's (its retry policy refusing a server's delay), that message is
+   * kept on the typed error.
+   */
+  function failFrom(message: typeof placeholder, piMessage?: string): void {
     if (correlation !== undefined) attachCorrelation(message, correlation);
-    failStream(
-      outer,
-      message,
-      hookError !== undefined ? hookError.error : transportError,
-      options.signal
-    );
+    const error =
+      hookError === undefined &&
+      transportError instanceof CloudflareAIError &&
+      transportError.status !== undefined &&
+      piMessage !== undefined &&
+      piMessage !== transportError.message
+        ? withMessage(transportError, piMessage)
+        : hookError !== undefined
+          ? hookError.error
+          : transportError;
+    failStream(outer, message, error, options.signal);
   }
 
   return outer;

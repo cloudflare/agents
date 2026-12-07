@@ -28,9 +28,16 @@ type ApiPath = string | ((model: Model<Api>) => string);
 /**
  * Google's streaming call, which pi's Google SDK client makes: the model is in
  * the path, and `alt=sse` asks for server-sent events rather than a JSON array.
+ * An id that is already Google's resource name (`models/…`, `tunedModels/…`)
+ * is used as it is, as the SDK does.
  */
 function googleStreamPath(model: Model<Api>): string {
-  return `models/${wireModelId(model)}:streamGenerateContent?alt=sse`;
+  const id = wireModelId(model);
+  const resource =
+    id.startsWith("models/") || id.startsWith("tunedModels/")
+      ? id
+      : `models/${id}`;
+  return `${resource}:streamGenerateContent?alt=sse`;
 }
 
 /**

@@ -425,6 +425,39 @@ describe("pi-ai: Gemini on /run through the binding", () => {
     );
     expect(thinking(3)).toEqual({ thinkingBudget: 0 });
   });
+
+  it("leaves Gemini 2.5 Pro to think by default when no level is asked", async () => {
+    const binding = fakeBinding(() => jsonResponse(geminiText()));
+    const ai = createAI({ binding: asAi(binding) });
+    const thinking = (index: number) =>
+      field(binding.calls[index]?.input, "generationConfig.thinkingConfig");
+
+    // Gemini 2.5 Pro cannot turn thinking off, so pi-ai's zero budget is
+    // left out rather than sent for Google to refuse.
+    await collectEvents(
+      ai.streamSimple(ai("google/gemini-2.5-pro"), userContext("hi"))
+    );
+    expect(thinking(0)).toBeUndefined();
+
+    // An asked-for level still reaches it as pi-ai's budget.
+    await collectEvents(
+      ai.streamSimple(ai("google/gemini-2.5-pro"), userContext("hi"), {
+        reasoning: "low"
+      })
+    );
+    expect(thinking(1)).toEqual({
+      includeThoughts: true,
+      thinkingBudget: 2048
+    });
+
+    // The provider-native path sends the same body.
+    await collectEvents(
+      ai.streamSimple(ai(googleModel("gemini-2.5-pro")), userContext("hi"))
+    );
+    expect(
+      field(binding.native[0]?.query, "generationConfig.thinkingConfig")
+    ).toBeUndefined();
+  });
 });
 
 describe("pi-ai: a Google model object on the provider-native path", () => {
@@ -460,6 +493,19 @@ describe("pi-ai: a Google model object on the provider-native path", () => {
     ).toMatchObject({ model: "gemini-4-neon", provider: "google-ai-studio" });
   });
 
+  it("names a model given by Google's full resource name once", async () => {
+    const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+    const ai = createAI({ binding: asAi(binding) });
+    const model = {
+      ...googleModel("gemini-4-neon"),
+      id: "models/gemini-4-neon"
+    };
+    await collectEvents(ai.stream(ai(model), userContext("hi")));
+    expect(binding.native[0]?.endpoint).toBe(
+      "v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"
+    );
+  });
+
   it("reports Google's own error response with the cloudflare-error diagnostic", async () => {
     const binding = fakeBinding(() =>
       jsonResponse(
@@ -483,6 +529,69 @@ describe("pi-ai: a Google model object on the provider-native path", () => {
       message.diagnostics?.find((d) => d.type === "cloudflare-error")?.details
     ).toMatchObject({ logId: "log-400", status: 400 });
   });
+});
+
+describe("pi-ai: Gemini retries", () => {
+  /** A 429 as AI Gateway or Google sends one, asking for a delay. */
+  function rateLimited(headers: Record<string, string>): Response {
+    return jsonResponse(
+      {
+        error: {
+          code: 429,
+          message: "Resource has been exhausted",
+          status: "RESOURCE_EXHAUSTED"
+        }
+      },
+      { headers: { "cf-aig-log-id": "log-429", ...headers }, status: 429 }
+    );
+  }
+
+  const routes = [
+    ["a catalog model on /run", () => "google/gemini-4-neon"],
+    [
+      "a Google model object on the provider-native path",
+      () => googleModel("gemini-4-neon")
+    ]
+  ] as const;
+
+  for (const [route, model] of routes) {
+    it(`refuses a server delay over maxRetryDelayMs for ${route}`, async () => {
+      const binding = fakeBinding(() => rateLimited({ "retry-after": "120" }));
+      const ai = createAI({ binding: asAi(binding) });
+      const { message } = await collectEvents(
+        ai.stream(ai(model()), userContext("hi"), {
+          maxRetries: 1,
+          maxRetryDelayMs: 10
+        })
+      );
+      expect(binding.calls.length + binding.native.length).toBe(1);
+      expect(message.stopReason).toBe("error");
+      expect(message.errorMessage).toContain(
+        "Server requested 120s retry delay"
+      );
+      expect(
+        message.diagnostics?.find((d) => d.type === "cloudflare-error")?.details
+      ).toMatchObject({ logId: "log-429", status: 429 });
+    });
+
+    it(`waits the server's delay, then retries, for ${route}`, async () => {
+      const binding = fakeBinding((_call, index) =>
+        index === 0
+          ? rateLimited({ "retry-after-ms": "1" })
+          : sseResponse(geminiThinkingStream())
+      );
+      const ai = createAI({ binding: asAi(binding) });
+      const { message } = await collectEvents(
+        ai.stream(ai(model()), userContext("hi"), { maxRetries: 1 })
+      );
+      expect(binding.calls.length + binding.native.length).toBe(2);
+      expect(message.stopReason).toBe("stop");
+      expect(message.content.at(-1)).toEqual({
+        text: "Hi there",
+        type: "text"
+      });
+    });
+  }
 });
 
 describe("pi-ai: Gemini with an account id and API token", () => {

@@ -317,7 +317,9 @@ through pi-ai's own provider if you need its thinking shape. The `anthropic-mess
 The `google-generative-ai` wire builds pi-ai's own Gemini thinking config: a `thinkingLevel`
 for Gemini 3 and later, mapped through the model's `thinkingLevelMap` (so `xhigh` reaches only a
 model that declares it), and a `thinkingBudget` for Gemini 2.5. On `/run` the level is sent in
-lowercase, as the catalog documents it.
+lowercase, as the catalog documents it. With no level, pi-ai turns thinking off, except on
+Gemini 2.5 Pro, which cannot turn it off: that model gets no budget and thinks as much as it
+decides to.
 
 ## Unified billing and BYOK
 
