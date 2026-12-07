@@ -127,15 +127,6 @@ The catalog renders the system-prompt text, activation output
 is a hash of the prompt text, so hosts refresh the system prompt exactly when
 the catalog the model sees changes.
 
-Framework adapters wrap a catalog, so every framework shows the model the same
-tools and text:
-
-- `createSkillTools(catalog, { scriptRunner })` from
-  `agents/skills/tools/ai-sdk`: AI SDK `activate_skill`,
-  `read_skill_resource`, and `run_skill_script`. Used by Think.
-- `skills(sources)` in `agents/harness/pi`: the same tools as a pi-durable
-  extension.
-
 ## Think
 
 `getSkills()` returns sources. Think loads the catalog on start and again

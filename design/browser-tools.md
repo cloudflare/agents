@@ -87,7 +87,7 @@ Live View is for the host. It calls `browser.liveView()` to give a person a link
 - Do not bundle the CDP spec; fetch it from the live browser and normalize it.
 - Keep browser state host-side. The sandbox gets RPC functions only.
 - **One active tab per scope**, with runs in a scope queued, so conversations sharing a browser don't fight over a tab.
-- **Screenshots over 1 MB fail with a hint.** They're kept whole in the chat message for the UI, and a stored message must fit SQLite's 2 MB row, or the image is compacted away. Failing early lets the model take a smaller one. Other results are cut to about 24,000 characters before they're stored, so they need no limit.
+- **Screenshots over 1 MB fail with a hint.** They're kept whole in the chat message for the UI, and a stored message must fit SQLite's row, or the image is compacted away. Failing early lets the model take a smaller one. Other results are cut to about 24,000 characters before they're stored, so they need no limit.
 
 ## Tradeoffs
 

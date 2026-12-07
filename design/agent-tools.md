@@ -38,14 +38,6 @@ call id; `useAgentToolEvents` subscribes to the existing parent connection and
 deduplicates replay/live races. Applications own layout, panels, and drill-in
 UI.
 
-V1 supports Think children and AIChatAgent children. Live child chunks cross
-Durable Object RPC as byte-encoded newline-delimited records; the parent decodes
-them and broadcasts `agent-tool-event` frames. Cancellation is bridged by
-parent-side cancellation callbacks rather than serializing `AbortSignal` across
-Durable Object RPC. If a parent restarts while a run is non-terminal, V1 replays
-stored chunks and marks the parent row `interrupted`; live-tail reattach is
-deferred.
-
 Think child completion is not tied to assistant text. Assistant text is only the
 default summary source for chat-like helper agents. Workflow-style Think
 children can complete without text chunks and can expose durable structured

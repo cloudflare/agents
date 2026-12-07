@@ -1,7 +1,5 @@
 # Channels
 
-The shared language between agent harnesses (the AI SDK and pi harnesses today; AIChatAgent, Think, Codex or opencode later) and the interfaces people use to talk to them (browser, Slack, Telegram, email, voice). Every agent reaches Channels through the shared harness interface.
-
 ## Conversations
 
 **Channel**:
@@ -90,9 +88,6 @@ One model call plus the tool calls it produced, as in the AI SDK. Used sparingly
 **Conversation snapshot**:
 The current view of a conversation: the harness session's transcript plus every turn that is queued, running or awaiting input.
 _Avoid_: Hydration payload, state sync
-
-**Chat SDK Channel**:
-A Channel made from any Chat SDK adapter (`chatSdkChannel`, internal for now): the adapter verifies and parses the platform's webhooks and sends to its threads, and the Channel is the adapter's chat instance, so the messages it reports while handling one webhook are that webhook's events. Its surface is the adapter's thread id, which is also its key. How Think's messengers will reach Channels.
 
 **Surface delivery**:
 One response on its way to one gateway surface (an email thread, later a Slack thread), as a durable delivery run in the agent object (`deliverToSurfaces`). Retried while the Channel says its failure is retryable; given up, and never posted twice, when it refused it or only part may have arrived.

@@ -106,102 +106,7 @@ Allowed transitions:
 | `running` | `error`                       | execution failed, replay is unsafe, or recovery failed |
 | terminal  | terminal, no further mutation | late completion and recovery updates are ignored       |
 
-## Durable State
-
-A submission is a Tasks run of the framework definition
-`__cf_think_submission` in the lane `submissions` (one at a time, in arrival
-order). Tasks keeps the record: id, idempotency key, status, attempt,
-timestamps, the messages as the run's input (in pieces past one row) and the
-app's metadata. What the turn records about itself (request id, stream id,
-`messagesAppliedAt`, the stamped result status and output, the assistant
-message id, whether the workflow event was queued) lives in the run's metadata
-under `__cf_progress`. A completed submission's output is the run's result. A
-submission chat recovery owns is a parked run (`pending`, wait reason `park`),
-shown as `running`.
-
-The retired `cf_think_submissions` table is read once on start: each row is
-imported as a run (a `running` row counts as interrupted; a completed row's
-output becomes the result) and the table is dropped once empty.
-
-The run is the durable source of truth. In-memory state may accelerate the
-current isolate, but the implementation must be able to reconstruct progress
-from SQLite after hibernation.
-
-`messagesAppliedAt` is the important internal safety marker. It is set only
-after submitted messages have been appended to Session. Recovery uses it to
-avoid unsafe replay:
-
-- If a `running` submission has no applied messages, it can be moved back to
-  `pending`.
-- If any submitted messages are already present in Session but
-  `messagesAppliedAt` is missing, replay is unsafe and the submission becomes
-  `error`.
-- If `messagesAppliedAt` is present, the turn has crossed the boundary where
-  chat recovery must either continue it or mark it `error`.
-
-## Execution Flow
-
-1. `submitMessages()` serializes and sanitizes the messages, inserts a
-   `pending` row, emits `submission:create`, emits the initial `pending` status,
-   and schedules an idempotent `_drainThinkSubmissions` alarm. It does not start
-   model work inside the short acceptance invocation.
-2. The awaited `_drainThinkSubmissions` alarm owns `_drainSubmissions()`, which
-   claims the oldest `pending` row by conditionally updating it to `running`.
-   Keeping execution inside that alarm invocation also gives tracing spans the
-   correct lifecycle owner; no `invoke_agent` span crosses an invocation
-   boundary.
-3. `_runSubmission()` calls the same programmatic turn path used by
-   `saveMessages()`, with the submission id as the request id.
-4. `_runProgrammaticMessagesTurn()` appends submitted messages to Session,
-   marks `messages_applied_at`, broadcasts messages, and runs the normal Think
-   inference and streaming path.
-5. The submission row is updated to `completed`, `aborted`, `skipped`, or
-   `error` only while it is still `running`, so late completions cannot
-   overwrite cancellation or reset outcomes.
-
-The scheduled drain is deliberately idempotent. It is not a separate queue
-system; it is a wakeup mechanism for the SQLite-backed submission table.
-
-## Recovery Rules
-
-On startup, `_recoverSubmissionsOnStart()` reconciles `running` rows:
-
-- `messages_applied_at IS NULL` and no submitted messages are in Session:
-  restore the row to `pending` so it can be drained again.
-- `messages_applied_at IS NULL` and some or all submitted messages are already
-  in Session: mark `error`, because replay could duplicate or reorder messages.
-- `messages_applied_at IS NOT NULL` with fresh recoverable chat evidence:
-  leave the row `running`; chat recovery owns the terminal outcome.
-- `messages_applied_at IS NOT NULL` with a scheduled recovered continuation:
-  leave the row `running`; the scheduled callback owns the terminal outcome.
-- Otherwise: mark `error`, because the turn was interrupted after messages were
-  applied and there is no safe recovery path.
-
-Fresh recovery evidence comes from `runFiber` rows or active stream metadata.
-The freshness window prevents old, abandoned evidence from keeping a submission
-`running` forever. The default window is 15 minutes. Subclasses with legitimate
-longer-running turns can override `protected static submissionRecoveryStaleMs`
-instead of disabling the stale-evidence safety net entirely.
-
-Failure boundaries:
-
-| Failure point                                  | Recovery behavior                                           |
-| ---------------------------------------------- | ----------------------------------------------------------- |
-| Before row insert                              | Caller does not receive `accepted: true`; retry may insert  |
-| After row insert, before drain scheduling      | Idempotent retry or startup drain scheduling re-wakes row   |
-| After claim, before Session append             | `running` row returns to `pending`                          |
-| During Session append                          | Any detected applied message makes replay unsafe → `error`  |
-| After Session append, before stream completion | Chat recovery continues, or row becomes `error` if unsafe   |
-| During recovered continuation                  | Submission remains `running` until continuation is terminal |
-| After cancellation/reset                       | Conditional terminal updates prevent late overwrite         |
-
 ## Reset and Cancellation
-
-`resetTurnState()` invalidates queued and active turns. For durable submissions,
-it must synchronously mark all still-`pending` submissions as `skipped` before
-returning; otherwise a pending submission could be claimed by a drain after the
-reset. Status hook emission can remain async, but the SQLite state transition is
-part of reset itself.
 
 `cancelSubmission()` marks `pending` or `running` submissions as `aborted`. If
 the submission is currently executing, its request controller is aborted. If the
@@ -296,9 +201,3 @@ Durable submissions are a single Think turn. Workflows are durable processes.
 Using workflows for this feature would force users to create workflow instances
 just to say "please run this chat turn eventually", and it would duplicate
 Think's existing turn queue, Session integration, and chat recovery machinery.
-
-## Invariants to Preserve
-
-- `messages_applied_at` is set only after Session append succeeds.
-- Pending submissions skipped by reset must transition synchronously before
-  reset returns.

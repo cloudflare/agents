@@ -1,7 +1,5 @@
 # ThinkHarness extensions
 
-Internal. Nothing here is exported from a package entry point, and no user docs page describes it. Code: `packages/agents/src/harness/think/extensions/`.
-
 ## How it works
 
 An extension is a function. ThinkHarness runs it once when it loads it, and the function registers what it wants before it returns:
@@ -53,24 +51,7 @@ A handler that throws ends the dispatch with its error, which keeps each ThinkHa
 
 ## Extensions Think loads from source
 
-`Think`'s released extensions (a manifest plus source that evaluates to `{ tools, hooks }`, run in a dynamic Worker through `extensionLoader`) are handles of the same core. Each loaded Worker is a `ReleasedWorkerHandle` (`packages/think/src/extensions/manager.ts`): its tools are fixed at load, offered as `<extension>_<tool>` and described as `[<extension>] <description>`, and run over the Worker's `execute` RPC. The public `ExtensionManager` keeps its methods. `getTools()` is the core's `toolsOf` over the loaded handles' entries, so there is one way to turn entries into tools.
-
-Their hooks are the released ones, a second hook map on the same manager until `Think` runs on ThinkHarness:
-
-| Hook                                                         | Sent                  | How they combine                                                                                                                                                                      |
-| ------------------------------------------------------------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `beforeTurn`                                                 | the turn snapshot     | a fold: each extension's serializable `TurnConfig` fields (last write wins; `headers` and `providerOptions` merged) go to the next, which sees the changed `system` and `activeTools` |
-| `beforeToolCall`, `afterToolCall`, `onStepFinish`, `onChunk` | that event's snapshot | observe                                                                                                                                                                               |
-
-Each call has the agent's `hookTimeout`. An extension that fails or passes it is logged and skipped. A snapshot is made only when some extension subscribes to the event. A tool of an unloaded extension answers with an error that says it is no longer available.
-
 A manifest's `network` hosts are enforced by `HostBridgeLoopback`, the binding the app already re-exports for host access. The extension Worker's `globalOutbound` is that binding, so every `fetch()` it makes arrives at the bridge's `fetch`. The bridge checks the URL with the web tools' URL policy (`allowedHosts` from the manifest, private and local addresses refused) and answers `403` when it fails. It forwards a request that passes with `redirect: "manual"`, so each redirect hop comes back through the check. A TCP socket (`connect()`) from the Worker fails, even to a listed host: the bridge has no way to check a socket, so the outbound refuses it. Before the hosts were enforced, such a socket opened to any host. Without the re-export, or with an app's own `createHostBinding`, which may serve the host operations alone, nothing is known to enforce the list. The Worker then keeps the agent's network as before, and the manager warns once. An extension with no hosts has no network at all.
-
-A context block's `type` in the manifest is ignored with a warning, once per manager. An extension writes its blocks with `host.setContext()`, which its `context.write` permission governs.
-
-## The harness-backed Think shell
-
-The shell (`think/src/harness/think.ts`) takes Think's extension members as Think does: `extensionLoader`, `getExtensions()` and `extensionManager`. At start, with a loader, it creates the same released `ExtensionManager`, loads `getExtensions()` and restores what was loaded at run time (its `ext:<name>` rows, as on Think). It also registers each extension's context blocks. The manager's tools join ThinkHarness as one shipped extension, `sandboxed`, after the subclass's own tools. Its released hooks run from the shell's hook options: `beforeTurn` after the subclass's, then the three observers and `onChunk`. `_cfHostBridge` serves `HostBridgeLoopback` over the same host API as Think.
 
 ## Telling the model when the tools change
 

@@ -14,25 +14,6 @@ alongside. `alarm-coordination.md` records the alarm-side model.
 
 ## Storage
 
-Lifecycle owns one timestamp-ordered table, created lazily on first use:
-
-```sql
-CREATE TABLE IF NOT EXISTS cf_agents_jobs (
-  id TEXT PRIMARY KEY NOT NULL,
-  capability TEXT NOT NULL,           -- owning capability id, or 'host'
-  fn TEXT NOT NULL,                   -- serialisable function name
-  time INTEGER NOT NULL,              -- epoch milliseconds
-  payload TEXT,                       -- JSON, opaque to Lifecycle
-  retry_options TEXT,                 -- JSON RetryOptions
-  singleflight INTEGER NOT NULL DEFAULT 0,
-  hung_timeout_seconds INTEGER,       -- single-flight hang cutoff (default 30)
-  exclusive INTEGER NOT NULL DEFAULT 0,
-  running INTEGER NOT NULL DEFAULT 0,
-  execution_started_at INTEGER,       -- epoch milliseconds
-  created_at INTEGER NOT NULL DEFAULT (unixepoch())
-)
-```
-
 `cf_agents_schedules` is migrated into this table by Scheduler on startup
 (rows become jobs with `capability = 'scheduler'`, `fn` = the callback name;
 times convert from seconds to milliseconds; keep-alive heartbeat orphans are
@@ -258,35 +239,11 @@ a constructor that would recreate the deleted schema.
 
 ## Scheduler on the queue
 
-Scheduler keeps its entire public API and loses its storage and loop. A
-schedule is one job whose `fn` is the callback name and whose payload carries
-the timing vocabulary (`{ payload, type, cron?, intervalSeconds?,
-delayInSeconds?, owner_path?, owner_path_key? }`); interval schedules are
-single-flight jobs. `onJob` emits `schedule:execute` / `schedule:retry`,
-dispatches the callback through the host invocation boundary (or routes to
-the owning facet, which applies its own local retry budget), and returns the
-recurrence outcome. `onJobError` emits `schedule:error`, runs the `onError`
-observer, and advances recurring schedules. An idempotent push that
-deduplicates still calls `jobs.rearm()` so a lost alarm recovers.
-
 `schedule:duplicate_warning` is no longer emitted; Lifecycle logs a generic
 `job:backlog_warning` when one capability has an unusually large due batch.
 
 ## Host-owned jobs
 
-Agent's pull contributions became pushed jobs, and then moved into
-capabilities. Agent pushes none now. Jobs earlier releases left under the
-`host` owner complete when they fire; on a facet, which has no alarm, Agent
-drops them on start (#2299):
-
-- `cf:keep-alive` — gone. Keep-alive is the `KeepAlive` capability
-  (`lifecycle/keep-alive.ts`): one `keep-alive:heartbeat` job held while holds
-  are open, re-timed every `keepAliveIntervalMs`, cancelled at zero holds. A
-  routed Lifecycle takes its hold on the root's KeepAlive through
-  `routes.toRoot`.
-- `cf:housekeeping` — no longer pushed. Fiber recovery moved to the
-  `Fibers` capability's own `fibers:recover` job ([fibers.md](./fibers.md));
-  nothing replaces the old job.
 - `cf:destroy` — moved to the internal `DeferredDestroy` capability
   (`lifecycle/deferred-destroy.ts`) as `deferred-destroy:wake`: exclusive,
   re-armed from the durable `cf_agents_destroy_pending` marker on every start

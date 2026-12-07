@@ -24,14 +24,12 @@ When a job is due, the Scheduler reads the group's declaration again (the `run` 
 - Durable: one job per name. In memory: the declaration and `run`.
 - At least once per occurrence. The context carries `occurrenceKey` and `idempotencyKey` for the caller's own dedupe. The default key prefix is `schedule:<class>:<object>`, or `schedule-group:<group>:<class>:<object>` for a named group, so an object name containing colons cannot make one equal the other.
 - One run per name at a time, up to the hung timeout.
-- Root only. On a routed Lifecycle (a facet) `declareSchedules()` arms nothing and warns once.
 - Groups keep a library's names (Think uses `"think"`) apart from the application's on one Scheduler.
 
 ## Key decisions
 
 - **Jobs, not rows.** Think's version kept `cf_think_scheduled_tasks` (hashes, `schedule_id`, `next_run_at`) beside a one-shot Agent schedule and had to repair the states where the two disagreed. With the job as the only record those states do not exist.
 - **Retry through the job queue.** The Lifecycle driver already retries, separates platform failures (kept for the next alarm) from application failures, and lets `onJobError` return the next time. Think wrapped the action in its own in-process retry instead.
-- **Root only, no opt-in.** Think had `getScheduledTasksScope()` because a facet shares the root's alarm and a static declaration armed once per live facet (#1877). Sub-agents that need their own schedules are their own Durable Objects, so the opt-in is gone.
 - **Migration (Scheduler schema version 3).** On start, `cf_think_scheduled_tasks` rows and the root's `_runDeclaredScheduledTask` jobs (its own and its facets') are read, each root task's exact next occurrence (the table's `next_run_at`, else the job payload's `scheduledFor`, never the rounded job time) is kept under `cf_agents:declared_schedules_legacy_next`, the old jobs are deleted and the table dropped. Think's first `declareSchedules()` (group `"think"`) arms each still-declared name at its kept occurrence, so Think's idempotency keys match across the upgrade, then deletes the key. One way.
 
 ## Tradeoffs

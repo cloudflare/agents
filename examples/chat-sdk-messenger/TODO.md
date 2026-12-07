@@ -13,8 +13,6 @@ key.
   debug surfaces, not in messenger output.
 - Decide whether partial responses should end with only an interruption apology,
   a retry button, or provider-specific recovery UI.
-- Generalize the Telegram long-reply policy into provider-aware delivery helpers
-  with documented limits, formatting expansion headroom, and retry semantics.
 
 ## Production Hardening
 
@@ -42,7 +40,6 @@ key.
 
 ## Memory Scope
 
-- Start with per-thread Think memory.
 - Later consider per-channel memory shared across threads.
 - Later consider per-user memory across DMs and groups.
 
@@ -58,12 +55,5 @@ key.
 
 - Continue hardening the Agents-backed Chat SDK `StateAdapter` in `agents/chat-sdk`
   as more examples validate sharding and TTL behavior.
-- Use `src/intelligence/` as the staging area for a future Think-to-Chat-SDK
-  streaming bridge once one more provider validates the cancellation,
-  empty-response, long-reply, and partial-failure semantics.
-- Use `src/provider/telegram.ts` as the reference shape for provider-aware
-  delivery policy, then extract only after another adapter validates the split
-  between editable first streams, overflow chunks, final-edit no-ops, rate
-  limits, and partial delivery failures.
 - Keep admin dashboard shape and Telegram-specific operations in examples until
   there is another consumer with the same product requirements.

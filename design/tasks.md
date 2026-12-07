@@ -1,7 +1,5 @@
 # Tasks: the durable-run engine
 
-Status: the engine the Inbox, Fibers and the Outbox fold into (see the one-engine plan). This file records the internal pieces that are not in the public docs ([docs/agents/tasks.md](../docs/agents/tasks.md)) yet, and the rules they follow.
-
 ## Statuses
 
 `pending | running | completed | error | aborted`. A run that ran and now sleeps or backs off is `pending` with `wait_reason` and `next_at`; there is no separate `waiting` status. Schema 2 renamed the stored values (`failed` to `error`, `cancelled` to `aborted`, `waiting` to `pending`) and the column (`state` to `status`) in one transaction. The runs are in `cf_agents_task_runs` (the same with an instance's suffix), the name agents 0.34 used. 0.34's table has a `state` column with a CHECK of its own words and a UNIQUE on its key column, which no `ALTER` removes, so the upgrade rebuilds it once: a table of this version's shape is created, every row is copied in with the words mapped (`waiting` to `pending`, `failed` to `error`, `cancelled` to `aborted`), 0.34's table is dropped and the new one takes its name. An Agent does this in its one migration of the release's storage, before any capability starts; a host that is not an Agent does it at Tasks' start. The steps table is the same in both versions and is left as it is. Rolling back to 0.34 afterwards is not supported.
@@ -63,10 +61,6 @@ A terminal report must outlive a reset before it returns. A run with a wake job 
 ## Cancel
 
 `cancel(runId)` settles the run `aborted` at once. A live attempt's signal aborts, and nothing that attempt writes afterwards lands (its generation no longer owns the run). A cancel requested while an attempt runs wins over the attempt's result. An attempt left behind by a cancel, or by a delete and a new run under the same id, does not count as the run's live attempt.
-
-## Instances
-
-`new Tasks({ name })` is a second Tasks in the same Durable Object, apart from the default (unnamed) one: its own runs, steps, input pieces, schema version and jobs. The names come from the Lifecycle's capability store, resolved once in the constructor: the default has `cf_agents_task_runs`, `cf_agents_task_steps`, `cf_agents_task_parts`, and the indexes `cf_agents_task_runs_{definition,idempotency_key,lane}` (the runs and steps are not in `cf_agents_task_runs` / `cf_agents_task_steps`, which agents 0.34 owns: see the first section); a named instance `audit` has the same names with `__n_audit` at the end. Each instance's schema version is its entry in the Lifecycle's one schema record (`cf_agents:schema_versions`, under `tasks` or `tasks/audit`); the key each kept before (`cf_agents:tasks_schema_version`, `cf_agents:tasks/audit:tasks_schema_version`) is read once as the legacy version and deleted. Statements put the table name in their text (a `SqlName` the store's `sql` tag writes in place, never a bound value and never built from input), so the default's statements are today's. A named instance starts at the current schema version: the schema 1-3 migrations only ever apply to the default. Run ids, lanes and idempotency keys are unique within an instance, and a named instance's step idempotency keys start with its id (`tasks/audit:<run>:<step>`; the default's stay `<run>:<step>`) so an external service never sees one key for two instances' steps; `get`, `list`, `wait`, `cancel`, `clear(lane)` and `delete` see only that instance. A named instance that a deploy stops installing keeps its rows and its jobs (the job driver keeps an ownerless job and retries it); installed again, its runs continue.
 
 ## Memory
 

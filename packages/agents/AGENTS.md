@@ -26,7 +26,6 @@ Each export maps to a public entry point that users `import` from. These are the
 | `agents/email`                            | `src/email.ts`                                | Email routing, resolvers, header signing                                                                                                      |
 | `agents/workflows`                        | `src/workflows.ts`                            | `AgentWorkflow` — Workflows integrated with Agents                                                                                            |
 | `agents/schedule`                         | `src/schedule.ts`                             | Deprecated scheduling-parser compatibility entry point                                                                                        |
-| `agents/internal`                         | `src/internal/index.ts`                       | Internal sibling-package support for Think and AIChatAgent (Inbox, Approvals, KeepAlive, event logs, declared schedules). Not a public API    |
 | `agents/schedules`                        | `src/schedules/index.ts`                      | Dependency-light Lifecycle Scheduler primitive and runtime types                                                                              |
 | `agents/schedules/parser`                 | `src/schedules/parser.ts`                     | Zod-based natural-language scheduling prompt and schema helpers                                                                               |
 | `agents/observability`                    | `src/observability/index.ts`                  | Observability event types and emitters; `experimental_registerOpenTelemetry()` (OpenTelemetry API on Workers tracing)                         |
@@ -75,8 +74,6 @@ Each export maps to a public entry point that users `import` from. These are the
 ## Source layout
 
 ```
-src/
-  index.ts              # Agent class (~6000 lines) — the core of everything
   client.ts             # AgentClient (browser WebSocket client)
   react.tsx             # useAgent hook
   sub-routing.ts        # Nested /sub/... routing helpers + getSubAgentByName
@@ -94,14 +91,11 @@ src/
     index.ts            # Intentionally small public lifecycle surface
     current-agent.ts    # LifecycleObject host context and getCurrentAgent()
     durable-object-lifecycle.ts # Runtime handlers and capabilities
-    connection.ts       # Hibernating WebSocket connection management
 
   chat/                 # Shared chat toolkit (mostly for sibling packages)
     index.ts            # Barrel for shared chat primitives
     lifecycle.ts        # Shared hook/result types (AIChatAgent + Think)
     protocol.ts         # Chat protocol constants
-    turn-queue.ts       # Serialized chat turns / concurrency strategies
-    resumable-stream.ts # Chunk persistence + replay
     ...                 # Sanitization, tool-state, continuation, etc.
 
   mcp/                  # MCP (Model Context Protocol) subsystem
@@ -237,7 +231,6 @@ src/
       tools/            # pi.ts, ai-sdk.ts, tanstack-ai.ts adapters; input-schema.ts (zod, shared)
 
   voice/                # Voice server, client, React, provider, SFU, and text entries
-  channels/             # Messaging core and Channels: slack/, telegram/, email/, web/
 
   core/                 # Internal utilities
     events.ts           # DisposableStore
@@ -258,15 +251,11 @@ The `check:exports` script at the repo root verifies that every `exports` entry 
 > Repo-wide coverage rollup (feature × layer, CI→layer mapping, skip debt):
 > [`../../design/test-coverage-matrix.md`](../../design/test-coverage-matrix.md).
 
-Multiple separate test suites, each with its own vitest config:
-
 ### Workers tests (`src/tests/`)
 
 ```bash
 pnpm run test:workers   # or: pnpm exec vitest -r src/tests
 ```
-
-Runs inside the Workers runtime via `@cloudflare/vitest-plugin`. Uses a `wrangler.jsonc` to configure Durable Object bindings, queues, workflows, etc. Tests cover: state, scheduling, sub-agent routing, callable methods, WebSocket message handling, email routing, MCP protocol, workflows.
 
 ### Faking HTTP servers in integration tests
 
@@ -312,9 +301,6 @@ and eviction behavior. The browser project covers the React hooks.
 ```bash
 pnpm run test:channels
 ```
-
-The deterministic suite covers the core and each Channel. Live delivery
-checks are serial and stay outside the default test target.
 
 ### Node tests (`src/node-tests/`)
 
@@ -371,10 +357,6 @@ through Local Explorer. Not part of the default `test` target. Unit tests for th
 pnpm exec vitest --project chat
 ```
 
-Low-level tests for shared chat primitives in `src/chat/` (turn queue,
-resumable streams, sanitization, etc.). These back both
-`@cloudflare/ai-chat` and `@cloudflare/think`.
-
 ### Type-level tests (`src/tests-d/`)
 
 Files ending in `.test-d.ts`. These use `expectTypeOf` / `assertType` to verify TypeScript types at compile time. They're checked by the typecheck script, not by vitest directly.
@@ -410,10 +392,10 @@ AI evaluation suite (scheduling accuracy, etc.). Requires API keys in `.env`.
 ## Boundaries
 
 - Every new public export needs: an entry in `package.json` `exports`, a build entry in `scripts/build.ts`, and a changeset
-- `src/index.ts` is very large (~6000 lines) — be surgical with edits, understand the full context before changing
+- `src/index.ts` is very large — be surgical with edits, understand the full context before changing
 - `agents/chat` is published and versioned, but treat it as a sibling-package support layer first, not a broad user-facing surface. Prefer documenting `@cloudflare/ai-chat` / `@cloudflare/think` directly unless a primitive is intentionally shared.
 - The lifecycle substrate is vendored under `src/lifecycle` and ISC-attributed. Keep `agents/lifecycle` small: no alternate WebSocket modes, speculative phases, or second Durable Object base class.
-- Peer dependencies (`ai`, `@ai-sdk/*`, `react`, `zod`) are optional — guard usage with runtime checks or separate entry points
+- Peer dependencies (`ai`, `@ai-sdk/*`, `react`) are optional — guard usage with runtime checks or separate entry points
 
 ## Related
 
