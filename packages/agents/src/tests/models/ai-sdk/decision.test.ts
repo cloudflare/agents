@@ -408,6 +408,26 @@ describe("decision", () => {
     });
   });
 
+  // The AI SDK wants exactly the questions asked, so an answer to one not
+  // asked is left out rather than failing a usable leg.
+  it("leaves out an answer to a question that was not asked", async () => {
+    const binding = fakeBinding(() =>
+      jsonResponse({
+        ...okBody,
+        answers: { ...okBody.answers, extra: { type: "rank" } }
+      })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await decide({
+      model: ai.decision(CLEF),
+      ...oneQuestion(STATE)
+    });
+
+    expect(result.answers).toEqual({
+      ok: { probability: 0.5, type: "boolean" }
+    });
+  });
+
   // Clef's question ids allow `__proto__`, and JSON.parse makes it an own key
   // of the answers; assigning it would set the map's prototype instead.
   it("answers a question whose id is __proto__", async () => {

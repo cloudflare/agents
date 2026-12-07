@@ -228,6 +228,8 @@ function readAnswers(
   const answers: [string, DecisionModelV4Answer][] = [];
   const metadata: [string, JSONObject][] = [];
   for (const [id, value] of Object.entries(raw)) {
+    // The AI SDK wants exactly the questions asked; one not asked is dropped.
+    if (!Object.hasOwn(questions, id)) continue;
     const row = record(value) ?? {};
     const type = text(row.type);
     const probabilities = probabilitiesOf(row.probabilities);
