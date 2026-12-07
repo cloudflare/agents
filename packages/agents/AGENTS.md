@@ -419,7 +419,6 @@ AI evaluation suite (scheduling accuracy, etc.). Requires API keys in `.env`.
 - The lifecycle substrate is vendored under `src/lifecycle` and ISC-attributed. Keep `agents/lifecycle` small: no alternate WebSocket modes, speculative phases, or second Durable Object base class.
 - Peer dependencies (`ai`, `@ai-sdk/*`, `react`, `zod`) are optional — guard usage with runtime checks or separate entry points
 - Keep Voice and Channels out of `src/index.ts`; their explicit subpaths protect core imports from browser, React, provider, and MIME code
-- Keep individual Channels (Slack, Telegram, Email, Web) out of `src/experimental/channels/index.ts`; import internal Voice and chat helpers through relative paths rather than package self-imports
 
 ## Related
 

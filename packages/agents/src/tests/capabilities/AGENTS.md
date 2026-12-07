@@ -37,9 +37,6 @@ per capability, all registered in the shared workers project
   creates per-test managers over shared real storage, simulating hibernation
   wake-ups.
 
-Files here are part of the shared test worker's module graph, so they must
-stay loadable outside the vitest pool (the React project boots the worker
-under `wrangler dev`): never import `cloudflare:test` from this directory.
 Drivers that need it live in `../shared/` instead — `withCapabilityHarness()`,
 `withMcpHarness()`, and `captureDiagnosticsEvents()` (observes a capability's
 events on the real `agents:*` channels). `console-capture.ts` lives here
@@ -70,6 +67,4 @@ Write pure domain rules as dependency-free modules and unit test them
 directly (e.g. `../schedules/timing.test.ts`). Test the capability
 itself with `withCapabilityHarness` — no new wiring needed. Add a dedicated
 harness object here only when tests need real alarms or runtime handlers;
-export it from `../worker.ts` and register it in `../wrangler.jsonc`. Do not
-bind fake `LifecycleServices`; real objects are cheap in the Workers pool and
-fakes drift from Lifecycle semantics.
+export it from `../worker.ts` and register it in `../wrangler.jsonc`.
