@@ -280,8 +280,12 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
           (part) =>
             (part as { toolCallId?: string }).toolCallId === "call-location"
         ) as { state?: string; approval?: { id: string } } | undefined;
+    // The ends of the continuations, not of the request that asked: that
+    // one's end can reach the socket after the agent is idle.
     const ends = () =>
-      seen.filter((m) => isUseChatResponseMessage(m) && m.done).length;
+      seen.filter(
+        (m) => isUseChatResponseMessage(m) && m.done && m.id !== "ask"
+      ).length;
     const errors = () =>
       seen.filter((m) => isUseChatResponseMessage(m) && m.error).length;
     const approvedSent = () =>
@@ -322,6 +326,14 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
       .toBe("approval-requested");
     await agent.waitForIdleForTest();
     expect(await agent.realModelCallsForTest()).toBe(1);
+    // The tab has the request's end before it approves.
+    await expect
+      .poll(() =>
+        seen.some(
+          (m) => isUseChatResponseMessage(m) && m.id === "ask" && m.done
+        )
+      )
+      .toBe(true);
 
     // The user approves.
     const before = ends();
@@ -384,11 +396,12 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
       .poll(async () => JSON.stringify(await stored()), { timeout: 10_000 })
       .toContain("You are in Lisbon.");
     await agent.waitForIdleForTest();
+    // The result's continuation is the one more request that ended, read
+    // from the socket before it closes.
+    await expect.poll(() => ends()).toBe(afterApproval + 1);
+    if (declared) expect(errors()).toBe(0);
     ws.close(1000);
     expect((await call())?.state).toBe("output-available");
     expect(await agent.realModelCallsForTest()).toBe(2);
-    // The result's continuation is the one more request that ended.
-    await expect.poll(() => ends()).toBe(afterApproval + 1);
-    if (declared) expect(errors()).toBe(0);
   }
 });
