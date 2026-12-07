@@ -41,12 +41,12 @@ VAPID_PRIVATE_KEY=abc1...
 VAPID_SUBJECT=mailto:you@example.com
 ```
 
-For production, use `wrangler secret put`:
+Declare them with `bindings.secret()` in `cloudflare.config.ts` (see [Configuration](#configuration)). For production, use `cf workers secrets update`:
 
 ```bash
-wrangler secret put VAPID_PUBLIC_KEY
-wrangler secret put VAPID_PRIVATE_KEY
-wrangler secret put VAPID_SUBJECT
+npx cf workers secrets update VAPID_PUBLIC_KEY --worker push-notifications
+npx cf workers secrets update VAPID_PRIVATE_KEY --worker push-notifications
+npx cf workers secrets update VAPID_SUBJECT --worker push-notifications
 ```
 
 ## Create the Agent
@@ -300,22 +300,34 @@ The agent schedules an alarm for 300 seconds (5 minutes). When it fires, the pus
 
 ## Configuration
 
-### wrangler.jsonc
+### cloudflare.config.ts
 
-```jsonc
-{
-  "name": "push-notifications",
-  "compatibility_date": "2026-01-28",
-  "compatibility_flags": ["nodejs_compat"],
-  "main": "src/server.ts",
-  "durable_objects": {
-    "bindings": [{ "name": "ReminderAgent", "class_name": "ReminderAgent" }]
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "push-notifications",
+  entrypoint,
+  compatibilityDate: "2026-01-28",
+  compatibilityFlags: ["nodejs_compat"],
+  assets: {
+    notFoundHandling: "single-page-application",
+    runWorkerFirst: ["/agents/*"]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReminderAgent"] }],
-  "assets": {
-    "not_found_handling": "single-page-application"
+  exports: {
+    ReminderAgent: exports.durableObject({ storage: "sqlite" })
   }
-}
+});
+
+const env = {
+  VAPID_PUBLIC_KEY: bindings.secret(),
+  VAPID_PRIVATE_KEY: bindings.secret(),
+  VAPID_SUBJECT: bindings.secret(),
+  ReminderAgent: bindings.durableObject({ worker, exportName: "ReminderAgent" })
+};
+
+export default defineConfig({ worker: { ...worker, env } });
 ```
 
 The `nodejs_compat` compatibility flag is required for the `web-push` library.

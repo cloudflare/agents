@@ -283,7 +283,7 @@ Spans flow to Workers Observability and configured OTLP destinations. The
 integration is a no-op when the runtime has no native tracing capability.
 
 **Think agents are traced out of the box.** Enable
-`observability.traces.enabled` in `wrangler.jsonc`; no Think option is required.
+`observability: { traces: { enabled: true } }` in `cloudflare.config.ts`; no Think option is required.
 A turn gets an `invoke_agent {agent class}` operation span, `chat {model}` model
 spans, and `execute_tool {tool}` spans. Think always supplies its durable
 identity: `gen_ai.agent.name` is the class name, `gen_ai.agent.id` is the named
@@ -295,8 +295,10 @@ agent to opt in; these are wrapper settings, not span attributes.
 
 The Agents pages in the Cloudflare dashboard and the agent-traces API list a
 Worker's agent traces only when the Worker opts in. The opt-in is a setting of
-Workers Observability, not of this package: set `observability.agents.enabled`
-to `true` in the Wrangler configuration, beside `traces`:
+Workers Observability, not of this package: `observability.agents.enabled`.
+`cloudflare.config.ts` does not accept this key yet: `cf` rejects it with
+`worker.observability: Unrecognized key: "agents"`. A Worker that needs the
+opt-in sets it in its Wrangler configuration, beside `traces`:
 
 ```jsonc
 {

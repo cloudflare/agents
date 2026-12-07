@@ -6,9 +6,9 @@ This guide shows how to add agents to an existing Cloudflare Workers project. If
 
 ## Prerequisites
 
-- An existing Cloudflare Workers project with `wrangler.jsonc`
-- Node.js 22+ (wrangler 4.145.0 requires it)
-- For local development and tests: `wrangler` 4.145.0 or later and, if you test with Vitest, `@cloudflare/vitest-plugin` 1.9.1 or later. Agents store up to 8 MB in one SQLite row, as production allows. Older local runtimes, including every `@cloudflare/vitest-pool-workers` release, store about 2.2 MB per row and fail larger writes with `SQLITE_TOOBIG`.
+- An existing Cloudflare Workers project with `cloudflare.config.ts`. If it still has `wrangler.jsonc` or `wrangler.toml`, run `npx cf migrate` first; refer to [Migrate a Wrangler project](https://developers.cloudflare.com/cf/wrangler/migrate/).
+- Node.js 22.23+, 24.22+ or 26.12+ (the versions `cf` supports)
+- For local development and tests: `cf` with `@cloudflare/vite-plugin` 2.0 or `wrangler` 4.163.0 or later and, if you test with Vitest, `@cloudflare/vitest-plugin` 1.9.1 or later. Agents store up to 8 MB in one SQLite row, as production allows. Older local runtimes, including every `@cloudflare/vitest-pool-workers` release, store about 2.2 MB per row and fail larger writes with `SQLITE_TOOBIG`.
 
 ---
 
@@ -58,43 +58,45 @@ export class Counter extends Agent<Env, CounterState> {
 
 ---
 
-## 3. Update wrangler.jsonc
+## 3. Update cloudflare.config.ts
 
-Add the Durable Object binding and migration:
+Add the Durable Object export and binding:
 
-```jsonc
-{
-  "name": "my-existing-project",
-  "main": "src/index.ts",
-  "compatibility_date": "2025-01-01",
-  "compatibility_flags": ["nodejs_compat"], // Required for agents
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
-  // Add this section
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "Counter",
-        "class_name": "Counter"
-      }
-    ]
-  },
+const worker = defineWorker({
+  name: "my-existing-project",
+  entrypoint,
+  compatibilityDate: "2025-01-01",
+  compatibilityFlags: ["nodejs_compat"], // Required for agents
 
   // Add this section
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["Counter"]
-    }
-  ]
-}
+  exports: {
+    Counter: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  // Your existing bindings stay here
+
+  // Add this binding
+  Counter: bindings.durableObject({ worker, exportName: "Counter" })
+};
+
+export default defineConfig({
+  worker: { ...worker, env }
+});
 ```
 
 **Key points:**
 
-- `name` in bindings becomes the property on `env` (e.g., `env.Counter`)
-- `class_name` must match your exported class name exactly
-- `new_sqlite_classes` enables SQLite storage for state persistence
+- The key in `env` becomes the property on `env` (e.g., `env.Counter`)
+- `exportName` must match your exported class name exactly
+- `storage: "sqlite"` enables SQLite storage for state persistence
 - The `nodejs_compat` flag is required for the agents package
+- Bind to `worker` (the `defineWorker()` value), not the Worker's name, and keep `env` outside `defineConfig()`, so that `env.Counter` is typed. Refer to [Configuration](./configuration.md)
 
 ---
 
@@ -102,11 +104,15 @@ Add the Durable Object binding and migration:
 
 If you use `@callable()` decorators, you need two build configurations.
 
-**tsconfig.json** — extend `agents/tsconfig` (or add `"target": "ES2021"` manually):
+**tsconfig.json** — extend `agents/tsconfig` (or add `"target": "ES2021"` manually). Set `"module": "esnext"` for the `cf-worker` import in `cloudflare.config.ts`, and include the generated types:
 
 ```json
 {
-  "extends": "agents/tsconfig"
+  "extends": "agents/tsconfig",
+  "include": ["**/*", ".cloudflare/types"],
+  "compilerOptions": {
+    "module": "esnext"
+  }
 }
 ```
 
@@ -219,34 +225,25 @@ export default {
 };
 ```
 
-Make sure your `wrangler.jsonc` has the assets binding:
+Make sure your `cloudflare.config.ts` has the assets binding:
 
-```jsonc
-{
-  "assets": {
-    "binding": "ASSETS"
-  }
-}
+```typescript
+const env = {
+  ASSETS: bindings.assets()
+};
 ```
 
 ---
 
 ## 7. Add TypeScript Types
 
-Update your `Env` type to include the agent namespace. Create or update `env.d.ts`:
+Regenerate your `Env` type so it includes the agent namespace:
 
-```typescript
-import type { Counter } from "./agents/counter";
-
-interface Env {
-  // Your existing bindings
-  MY_KV: KVNamespace;
-  MY_DB: D1Database;
-
-  // Add agent bindings
-  Counter: DurableObjectNamespace<Counter>;
-}
+```bash
+npx cf workers types --no-include-runtime
 ```
+
+This writes `.cloudflare/types/index.d.ts` from `cloudflare.config.ts`. `env.Counter` is now a `DurableObjectNamespace<Counter>`, next to your existing bindings. Add `.cloudflare/` to `.gitignore`.
 
 ---
 
@@ -311,24 +308,23 @@ export class Scheduler extends Agent<Env> {
 }
 ```
 
-Update `wrangler.jsonc`:
+Update `cloudflare.config.ts`:
 
-```jsonc
-{
-  "durable_objects": {
-    "bindings": [
-      { "name": "Counter", "class_name": "Counter" },
-      { "name": "Chat", "class_name": "Chat" },
-      { "name": "Scheduler", "class_name": "Scheduler" }
-    ]
-  },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["Counter", "Chat", "Scheduler"]
-    }
-  ]
-}
+```typescript
+const worker = defineWorker({
+  // ...
+  exports: {
+    Counter: exports.durableObject({ storage: "sqlite" }),
+    Chat: exports.durableObject({ storage: "sqlite" }),
+    Scheduler: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  Counter: bindings.durableObject({ worker, exportName: "Counter" }),
+  Chat: bindings.durableObject({ worker, exportName: "Chat" }),
+  Scheduler: bindings.durableObject({ worker, exportName: "Scheduler" })
+};
 ```
 
 Export all agents from your entry point:
@@ -405,20 +401,17 @@ export default {
 ### "Agent not found" or 404 errors
 
 1. **Check the export** - Agent class must be exported from your main entry point
-2. **Check the binding** - `class_name` in `wrangler.jsonc` must match the exported class name exactly
+2. **Check the binding** - `exportName` in `cloudflare.config.ts` must match the exported class name exactly
 3. **Check the route** - Default route is `/agents/{agent-name}/{instance-name}`
 
 ### "No such Durable Object class" error
 
-Add the migration to `wrangler.jsonc`:
+Add the class to `exports` in `cloudflare.config.ts`:
 
-```jsonc
-"migrations": [
-  {
-    "tag": "v1",
-    "new_sqlite_classes": ["YourAgentClass"]
-  }
-]
+```typescript
+exports: {
+  YourAgentClass: exports.durableObject({ storage: "sqlite" });
+}
 ```
 
 ### WebSocket connection fails

@@ -102,17 +102,21 @@ function VoiceUI() {
 }
 ```
 
-### Wrangler Config
+### cloudflare.config.ts
 
-```jsonc
-// wrangler.jsonc
-{
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "name": "MyAgent", "class_name": "MyAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MyAgent"] }]
-}
+```typescript
+// cloudflare.config.ts
+const worker = defineWorker({
+  // ...
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  AI: bindings.ai(),
+  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+};
 ```
 
 ## How It Works

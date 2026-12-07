@@ -290,12 +290,12 @@ export class MyAgent extends Think<Env> {
 
 Setup checklist:
 
-```jsonc
-// wrangler.jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "browser": { "binding": "BROWSER" } // optional — enables cdp.*
-}
+```typescript
+// cloudflare.config.ts
+const env = {
+  LOADER: bindings.workerLoader(),
+  BROWSER: bindings.browser() // optional — enables cdp.*
+};
 ```
 
 ```typescript
@@ -381,13 +381,13 @@ export class MyAgent extends Think<Env> {
 }
 ```
 
-Add the Browser Rendering and Worker Loader bindings in `wrangler.jsonc`:
+Add the Browser Rendering and Worker Loader bindings in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "browser": { "binding": "BROWSER" },
-  "worker_loaders": [{ "binding": "LOADER" }]
-}
+```typescript
+const env = {
+  BROWSER: bindings.browser(),
+  LOADER: bindings.workerLoader()
+};
 ```
 
 This adds the durable CDP tool plus — whenever a `browser` binding is present — the stateless [Quick Action](https://github.com/cloudflare/agents/blob/main/docs/agents/browse-the-web.md#quick-actions-stateless-browsing) tools by default:
@@ -456,7 +456,7 @@ Extensions are dynamically loaded sandboxed Workers that add tools at runtime. T
 
 ### Setup
 
-Extensions require `extensionLoader` (a `worker_loaders` binding) and the `ExtensionManager`:
+Extensions require `extensionLoader` (a Worker Loader binding, `bindings.workerLoader()`) and the `ExtensionManager`:
 
 ```typescript
 import { Think } from "@cloudflare/think";

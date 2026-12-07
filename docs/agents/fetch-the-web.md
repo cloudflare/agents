@@ -8,14 +8,14 @@ The host decides which URLs can be fetched, how much is read, and how long a fet
 
 ## Quick Start
 
-You need an `AI` binding in `wrangler.jsonc`. The tool fetches pages with the Worker's own `fetch` and uses `env.AI.toMarkdown()` from [Workers AI Markdown Conversion](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/) to turn HTML and documents into Markdown. There is no API token to set up.
+You need an `AI` binding in `cloudflare.config.ts`. The tool fetches pages with the Worker's own `fetch` and uses `env.AI.toMarkdown()` from [Workers AI Markdown Conversion](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/) to turn HTML and documents into Markdown. There is no API token to set up.
 
-```jsonc
-{
-  // No local implementation: under `wrangler dev` or `vite dev`, conversions
+```typescript
+const env = {
+  // No local implementation: under `cf dev` or `vite dev`, conversions
   // run against the account you are logged in to.
-  "ai": { "binding": "AI", "remote": true }
-}
+  AI: bindings.ai({ dev: { remote: true } })
+};
 ```
 
 Pages that are already Markdown, JSON, or plain text never reach the binding. The tool asks for `text/markdown` first, so sites with [Markdown for Agents](https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/) enabled answer in Markdown and skip conversion.
@@ -170,7 +170,7 @@ webFetchTool({
 });
 ```
 
-No DNS lookup is done: a public name that resolves to a private address is the runtime's to refuse. Deployed Workers cannot reach private networks. Under `wrangler dev` they can, which is why the private-host rule exists, and why `allowPrivateHosts` is the switch for testing against a server on `localhost`:
+No DNS lookup is done: a public name that resolves to a private address is the runtime's to refuse. Deployed Workers cannot reach private networks. Under `cf dev` they can, which is why the private-host rule exists, and why `allowPrivateHosts` is the switch for testing against a server on `localhost`:
 
 ```ts
 webFetchTool({

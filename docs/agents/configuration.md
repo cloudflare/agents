@@ -1,127 +1,126 @@
 # Configuration
 
-This guide covers everything you need to configure agents for local development and production deployment, including wrangler.jsonc setup, type generation, environment variables, and the Cloudflare dashboard.
+This guide covers everything you need to configure agents for local development and production deployment, including `cloudflare.config.ts` setup, type generation, environment variables, and the Cloudflare dashboard.
 
-## wrangler.jsonc
+Agents projects use the [Cloudflare CLI](https://developers.cloudflare.com/cf/) (`cf`). If your project still has a `wrangler.jsonc` or `wrangler.toml`, run `npx cf migrate` first. Refer to [Migrate a Wrangler project](https://developers.cloudflare.com/cf/wrangler/migrate/).
 
-The `wrangler.jsonc` file configures your Cloudflare Worker and its bindings. Here's a complete example for an agents project:
+## cloudflare.config.ts
 
-```jsonc
-{
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "my-agent-app",
-  "main": "src/server.ts",
-  "compatibility_date": "2025-01-01",
-  "compatibility_flags": ["nodejs_compat"],
+The `cloudflare.config.ts` file configures your Cloudflare Worker and its bindings. Here's a complete example for an agents project:
 
-  // Static assets (optional)
-  "assets": {
-    "directory": "public",
-    "binding": "ASSETS"
-  },
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
 
+const worker = defineWorker({
+  name: "my-agent-app",
+  entrypoint,
+  compatibilityDate: "2025-01-01",
+  compatibilityFlags: ["nodejs_compat"],
+
+  // Required: every agent class is a Durable Object with SQLite storage
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" }),
+    ChatAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
   // Durable Object bindings for agents
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "MyAgent",
-        "class_name": "MyAgent"
-      },
-      {
-        "name": "ChatAgent",
-        "class_name": "ChatAgent"
-      }
-    ]
-  },
+  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" }),
+  ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" }),
 
-  // Required: Enable SQLite storage for agents
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["MyAgent", "ChatAgent"]
-    }
-  ],
+  // Static assets binding (optional)
+  ASSETS: bindings.assets(),
 
   // AI binding (optional, for Workers AI)
-  "ai": {
-    "binding": "AI"
-  }
-}
+  AI: bindings.ai()
+};
+
+export default defineConfig({
+  worker: { ...worker, env }
+});
 ```
+
+Two things in this shape matter for types:
+
+- The bindings to your own agents pass `worker` (the value from `defineWorker()`), not the Worker's name. With a name, `env.MyAgent` is an untyped `DurableObjectNamespace`, and calls such as `getAgentByName(env.MyAgent, name)` do not typecheck.
+- `env` is built outside `defineConfig()`. Written inline, each `exportName` widens to the union of all exports.
 
 ### Key Fields
 
-#### compatibility_flags
+#### compatibilityFlags
 
 The `nodejs_compat` flag is **required** for agents:
 
-```jsonc
-"compatibility_flags": ["nodejs_compat"]
+```typescript
+compatibilityFlags: ["nodejs_compat"];
 ```
 
 This enables Node.js compatibility mode, which agents depend on for crypto, streams, and other Node.js APIs.
 
-#### durable_objects.bindings
+#### Durable Object bindings
 
-Each agent class needs a binding:
+Each agent class needs a binding in `env`:
 
-```jsonc
-"durable_objects": {
-  "bindings": [
-    {
-      "name": "Counter",      // Property name on `env` (env.Counter)
-      "class_name": "Counter" // Exported class name (must match exactly)
-    }
-  ]
-}
+```typescript
+const env = {
+  // Property name on `env` (env.Counter): exported class name (must match exactly)
+  Counter: bindings.durableObject({ worker, exportName: "Counter" })
+};
 ```
 
-| Field        | Description                                                 |
-| ------------ | ----------------------------------------------------------- |
-| `name`       | The property name on `env`. Use this in code: `env.Counter` |
-| `class_name` | Must match the exported class name exactly                  |
+| Field        | Description                                                      |
+| ------------ | ---------------------------------------------------------------- |
+| key in `env` | The property name on `env`. Use this in code: `env.Counter`      |
+| `worker`     | The Worker that defines the class. For your own agents, `worker` |
+| `exportName` | Must match the exported class name exactly                       |
 
-**When name and class_name differ:**
+**When the binding name and class name differ:**
 
-```jsonc
-{
-  "name": "COUNTER_DO", // env.COUNTER_DO
-  "class_name": "CounterAgent" // export class CounterAgent
-}
+```typescript
+const env = {
+  COUNTER_DO: bindings.durableObject({ worker, exportName: "CounterAgent" }) // env.COUNTER_DO, export class CounterAgent
+};
 ```
 
 This is useful when you want environment variable-style naming (`COUNTER_DO`) but more descriptive class names (`CounterAgent`).
 
-#### migrations
+#### exports
 
-Migrations tell Cloudflare how to set up storage for your Durable Objects:
+`exports` tells Cloudflare how to set up storage for your Durable Objects:
 
-```jsonc
-"migrations": [
-  {
-    "tag": "v1",
-    "new_sqlite_classes": ["MyAgent"]
-  }
-]
+```typescript
+exports: {
+  MyAgent: exports.durableObject({ storage: "sqlite" });
+}
 ```
 
-| Field                | Description                                                   |
-| -------------------- | ------------------------------------------------------------- |
-| `tag`                | Version identifier (e.g., "v1", "v2"). Must be unique         |
-| `new_sqlite_classes` | Agent classes that use SQLite storage (state persistence)     |
-| `deleted_classes`    | Classes being removed                                         |
-| `renamed_classes`    | Classes being renamed (see [Migrations](#migrations-1) below) |
+| Entry                                                    | Description                                                 |
+| -------------------------------------------------------- | ----------------------------------------------------------- |
+| `exports.durableObject({ storage: "sqlite" })`           | Agent classes that use SQLite storage (state persistence)   |
+| `exports.durableObject({ state: "deleted" })`            | Classes being removed                                       |
+| `exports.durableObject({ state: "renamed", renamedTo })` | Classes being renamed (see [Migrations](#migrations) below) |
 
 #### assets
 
-For serving static files (HTML, CSS, JS):
+For serving static files (HTML, CSS, JS), add an assets binding and choose how requests are handled:
 
-```jsonc
-"assets": {
-  "directory": "public",  // Folder containing static files
-  "binding": "ASSETS"     // Optional: binding for programmatic access
-}
+```typescript
+const worker = defineWorker({
+  // ...
+  assets: {
+    notFoundHandling: "single-page-application",
+    runWorkerFirst: ["/agents/*"]
+  }
+});
+
+const env = {
+  ASSETS: bindings.assets() // Optional: binding for programmatic access
+};
 ```
+
+The folder of static files is a build setting, not part of `cloudflare.config.ts`. With the Cloudflare Vite plugin, the client build is the assets directory. With Wrangler's bundler, set `assetsDirectory` in `wrangler.config.ts`.
 
 With a binding, you can serve assets programmatically:
 
@@ -144,11 +143,12 @@ export default {
 
 For Workers AI integration:
 
-```jsonc
-"ai": {
-  "binding": "AI",
-  "remote": true  // Mandatory: use remote inference (for local dev)
-}
+```typescript
+const env = {
+  AI: bindings.ai({
+    dev: { remote: true } // Mandatory: use remote inference (for local dev)
+  })
+};
 ```
 
 Access in your agent:
@@ -197,7 +197,19 @@ This is equivalent to:
 }
 ```
 
-You can override individual options as needed:
+`cloudflare.config.ts` imports your entrypoint with `with { type: "cf-worker" }`, which TypeScript accepts only with `"module": "esnext"` (or `nodenext` or `preserve`). Set it, and include the generated types:
+
+```json
+{
+  "extends": "agents/tsconfig",
+  "include": ["**/*", ".cloudflare/types"],
+  "compilerOptions": {
+    "module": "esnext"
+  }
+}
+```
+
+You can override other options as needed:
 
 ```json
 {
@@ -253,72 +265,59 @@ The starter template and all examples include this plugin by default.
 
 ## Generating Types
 
-Wrangler can generate TypeScript types for your bindings.
+`cf` generates TypeScript types for your bindings from `cloudflare.config.ts`.
 
 ### Automatic Generation
 
 Run the types command:
 
 ```bash
-npx wrangler types
+npx cf workers types
 ```
 
-This creates or updates `worker-configuration.d.ts` with your `Env` type.
-
-### Custom Output Path
-
-Specify a custom path:
-
-```bash
-npx wrangler types env.d.ts
-```
+This creates or updates `.cloudflare/types/index.d.ts` with your `Env` type. Add `.cloudflare/` to `.gitignore`, and include `.cloudflare/types` in `tsconfig.json`. `cf dev` and `cf build` also regenerate the file.
 
 ### Without Runtime Types
 
-For cleaner output (recommended for agents):
+For cleaner output (recommended for agents, which get runtime types from `@cloudflare/workers-types` through `agents/tsconfig`):
 
 ```bash
-npx wrangler types env.d.ts --include-runtime false
+npx cf workers types --no-include-runtime
 ```
 
 This generates just your bindings without Cloudflare runtime types.
 
 ### Example Generated Output
 
+The generated file derives `Env` from `cloudflare.config.ts`, so each binding is typed by its builder:
+
 ```typescript
-// env.d.ts (generated)
+// .cloudflare/types/index.d.ts (generated)
+type __Config = import("cf/config").UnwrapConfig<
+  typeof import("../../cloudflare.config").default
+>;
+type __WorkerConfig = import("cf/config").UnwrapConfig<__Config["worker"]>;
+type __Env = import("cf/config").InferEnv<__WorkerConfig>;
+
 declare namespace Cloudflare {
-  interface Env {
-    OPENAI_API_KEY: string;
-    Counter: DurableObjectNamespace<import("./src/server").Counter>;
-    ChatAgent: DurableObjectNamespace<import("./src/server").ChatAgent>;
-  }
+  interface Env extends __Env {}
 }
 interface Env extends Cloudflare.Env {}
 ```
 
+With the configuration above, `env.MyAgent` is a `DurableObjectNamespace<MyAgent>`, `env.AI` is `Ai`, and a `bindings.secret()` named `OPENAI_API_KEY` is a `string`.
+
 ### Manual Type Definition
 
-You can also define types manually:
+For values that are not in `cloudflare.config.ts`, such as an optional secret, add them to `Cloudflare.Env` in a file of your own:
 
 ```typescript
 // env.d.ts
-import type { Counter } from "./src/agents/counter";
-import type { ChatAgent } from "./src/agents/chat";
-
-interface Env {
-  // Secrets
-  OPENAI_API_KEY: string;
-  WEBHOOK_SECRET: string;
-
-  // Agent bindings
-  Counter: DurableObjectNamespace<Counter>;
-  ChatAgent: DurableObjectNamespace<ChatAgent>;
-
-  // Other bindings
-  AI: Ai;
-  ASSETS: Fetcher;
-  MY_KV: KVNamespace;
+declare namespace Cloudflare {
+  interface Env {
+    // Optional secret: bindings.secret() would make it required at deploy
+    WEBHOOK_SECRET?: string;
+  }
 }
 ```
 
@@ -329,7 +328,7 @@ Add a script for easy regeneration:
 ```json
 {
   "scripts": {
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   }
 }
 ```
@@ -359,35 +358,43 @@ class MyAgent extends Agent<Env> {
 
 ### Production Secrets
 
-Use `wrangler secret` for production:
+Declare each secret in `cloudflare.config.ts`, so that it is typed and a deploy without it fails:
+
+```typescript
+const env = {
+  OPENAI_API_KEY: bindings.secret()
+};
+```
+
+Set its value with `cf workers secrets`:
 
 ```bash
 # Add a secret
-wrangler secret put OPENAI_API_KEY
+npx cf workers secrets update OPENAI_API_KEY --worker my-agent-app
 # Enter value when prompted
 
 # List secrets
-wrangler secret list
+npx cf workers secrets list --worker my-agent-app
 
 # Delete a secret
-wrangler secret delete OPENAI_API_KEY
+npx cf workers secrets delete OPENAI_API_KEY --worker my-agent-app
 ```
+
+In CI, pipe the value in: `echo "$OPENAI_API_KEY" | npx cf workers secrets update OPENAI_API_KEY --worker my-agent-app --type secret_text`.
 
 ### Non-Secret Variables
 
-For non-sensitive configuration, use `vars` in wrangler.jsonc:
+For non-sensitive configuration, use `bindings.text()` in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "vars": {
-    "API_BASE_URL": "https://api.example.com",
-    "MAX_RETRIES": "3",
-    "DEBUG_MODE": "false"
-  }
-}
+```typescript
+const env = {
+  API_BASE_URL: bindings.text("https://api.example.com"),
+  MAX_RETRIES: bindings.text("3"),
+  DEBUG_MODE: bindings.text("false")
+};
 ```
 
-Note: All values must be strings. Parse numbers/booleans in code:
+Text values are strings. Parse numbers/booleans in code, or use `bindings.json()` for structured values:
 
 ```typescript
 const maxRetries = parseInt(process.env.MAX_RETRIES, 10);
@@ -396,35 +403,29 @@ const debugMode = process.env.DEBUG_MODE === "true";
 
 ### Environment-Specific Variables
 
-Use `[env.{name}]` sections for different environments (e.g. staging, production):
+Export a function from `cloudflare.config.ts` and choose values by mode (e.g. staging, production):
 
-```jsonc
-{
-  "name": "my-agent",
-  "vars": {
-    "API_URL": "https://api.example.com"
-  },
-
-  "env": {
-    "staging": {
-      "vars": {
-        "API_URL": "https://staging-api.example.com"
-      }
-    },
-    "production": {
-      "vars": {
-        "API_URL": "https://api.example.com"
-      }
+```typescript
+export default defineConfig(({ mode }) => ({
+  worker: {
+    name: mode === "staging" ? "my-agent-staging" : "my-agent",
+    // ...
+    env: {
+      API_URL: bindings.text(
+        mode === "staging"
+          ? "https://staging-api.example.com"
+          : "https://api.example.com"
+      )
     }
   }
-}
+}));
 ```
 
-Deploy to specific environment:
+Deploy to specific mode:
 
 ```bash
-wrangler deploy --env staging
-wrangler deploy --env production
+npx cf deploy --mode staging
+npx cf deploy --mode production
 ```
 
 ## Local Development
@@ -440,35 +441,31 @@ npx vite dev
 Without Vite:
 
 ```bash
-npx wrangler dev
+npx cf dev
 ```
 
 ### Local State Persistence
 
-Durable Object state is persisted locally in `.wrangler/state/`:
+Durable Object state is persisted locally in `.cloudflare/state/`, next to `cloudflare.config.ts`:
 
 ```
-.wrangler/
+.cloudflare/
 └── state/
     └── v3/
-        └── d1/
-            └── miniflare-D1DatabaseObject/
-                └── ... (SQLite files)
+        └── do/
+            └── my-agent-app-MyAgent/
+                └── ... (one SQLite file per agent instance)
 ```
 
 ### Clearing Local State
 
-To reset all local Durable Object state:
+To reset all local Durable Object state, stop the dev server and run:
 
 ```bash
-rm -rf .wrangler/state
+rm -rf .cloudflare/state
 ```
 
-Or restart with fresh state:
-
-```bash
-npx wrangler dev --persist-to=""
-```
+Or keep state somewhere else with `npx cf dev --persist-to <dir>`.
 
 ### Inspecting Local SQLite
 
@@ -476,10 +473,10 @@ You can inspect agent state directly:
 
 ```bash
 # Find the SQLite file
-ls .wrangler/state/v3/d1/
+ls .cloudflare/state/v3/do/my-agent-app-MyAgent/
 
 # Open with sqlite3
-sqlite3 .wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite
+sqlite3 .cloudflare/state/v3/do/my-agent-app-MyAgent/*.sqlite
 ```
 
 ## Dashboard Setup
@@ -511,8 +508,10 @@ Here you can:
 View live logs from your agents:
 
 ```bash
-npx wrangler tail
+npx cf observability tail --worker my-agent-app
 ```
+
+This streams events from [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/), so turn them on first with `observability: { enabled: true }` in `defineWorker()`.
 
 Or in the dashboard:
 
@@ -541,42 +540,38 @@ The dashboard shows:
 ### Basic Deploy
 
 ```bash
-npx wrangler deploy
+npx cf deploy
 ```
 
 This:
 
 1. Bundles your code
 2. Uploads to Cloudflare
-3. Applies migrations
+3. Applies `exports` changes (new, renamed, and deleted classes)
 4. Makes it live on `*.workers.dev`
 
 ### Custom Domain
 
-Add a route in wrangler.jsonc:
+Add a route in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "routes": [
-    {
-      "pattern": "agents.example.com/*",
-      "zone_name": "example.com"
-    }
+```typescript
+import { triggers } from "cf/config";
+
+const worker = defineWorker({
+  // ...
+  triggers: [
+    triggers.fetch({ pattern: "agents.example.com/*", zone: "example.com" })
   ]
-}
+});
 ```
 
 Or use a custom domain (simpler):
 
-```jsonc
-{
-  "routes": [
-    {
-      "pattern": "agents.example.com",
-      "custom_domain": true
-    }
-  ]
-}
+```typescript
+const worker = defineWorker({
+  // ...
+  domains: ["agents.example.com"]
+});
 ```
 
 ### Preview Deployments
@@ -584,17 +579,28 @@ Or use a custom domain (simpler):
 Deploy without affecting production:
 
 ```bash
-npx wrangler deploy --dry-run    # See what would be uploaded
-npx wrangler versions upload     # Upload new version
-npx wrangler versions deploy     # Gradually roll out
+npx cf deploy --dry-run              # See what would be uploaded
+npx cf workers versions create       # Upload new version
+npx cf workers deployments create \
+  --worker my-agent-app --strategy percentage \
+  --versions '[{"version_id":"<NEW_VERSION_ID>","percentage":10},{"version_id":"<CURRENT_VERSION_ID>","percentage":90}]'
+                                     # Gradually roll out
 ```
+
+To try a branch in isolation, `npx cf previews deploy` deploys a [Worker Preview](https://developers.cloudflare.com/cf/projects/#deploy-a-preview).
 
 ### Rollbacks
 
 Roll back to a previous version:
 
 ```bash
-npx wrangler rollback
+# Find the version to go back to
+npx cf workers versions list --worker my-agent-app
+
+# Send all traffic to it
+npx cf workers deployments create \
+  --worker my-agent-app --strategy percentage \
+  --versions '[{"version_id":"<PREVIOUS_VERSION_ID>","percentage":100}]'
 ```
 
 Rolling back to a version that ran `agents` 0.34, `@cloudflare/ai-chat` 0.12 or `@cloudflare/think` 0.24 (or earlier), after a version on a later release of them has run, is not supported: the upgrade migrates an agent's storage in place. See [Upgrading from @cloudflare/ai-chat 0.12](./chat-agents.md#rolling-back) and [Upgrading Think from 0.24](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#rolling-back).
@@ -603,171 +609,131 @@ Rolling back to a version that ran `agents` 0.34, `@cloudflare/ai-chat` 0.12 or 
 
 ### Environment Configuration
 
-Define environments in wrangler.jsonc:
+`cloudflare.config.ts` has no environment blocks to merge. Export a function instead: it receives the mode and returns one complete configuration for it.
 
-```jsonc
-{
-  "name": "my-agent",
-  "main": "src/server.ts",
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
 
-  // Base configuration (shared)
-  "compatibility_date": "2025-01-01",
-  "compatibility_flags": ["nodejs_compat"],
-  "durable_objects": {
-    "bindings": [{ "name": "MyAgent", "class_name": "MyAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MyAgent"] }],
+export default defineConfig(({ mode }) => {
+  const isStaging = mode === "staging";
 
-  // Environment overrides
-  "env": {
-    "staging": {
-      "name": "my-agent-staging",
-      "durable_objects": {
-        "bindings": [{ "name": "MyAgent", "class_name": "MyAgent" }]
-      },
-      "vars": {
-        "ENVIRONMENT": "staging"
-      }
-    },
-    "production": {
-      "name": "my-agent-production",
-      "durable_objects": {
-        "bindings": [{ "name": "MyAgent", "class_name": "MyAgent" }]
-      },
-      "vars": {
-        "ENVIRONMENT": "production"
-      }
+  const worker = defineWorker({
+    name: isStaging ? "my-agent-staging" : "my-agent-production",
+    entrypoint,
+    compatibilityDate: "2025-01-01",
+    compatibilityFlags: ["nodejs_compat"],
+    exports: {
+      MyAgent: exports.durableObject({ storage: "sqlite" })
     }
-  }
-}
+  });
+
+  const env = {
+    MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" }),
+    ENVIRONMENT: bindings.text(isStaging ? "staging" : "production")
+  };
+
+  return { worker: { ...worker, env } };
+});
 ```
 
 ### Deploying to Environments
 
 ```bash
 # Deploy to staging
-npx wrangler deploy --env staging
+npx cf deploy --mode staging
 
 # Deploy to production
-npx wrangler deploy --env production
+npx cf deploy --mode production
 
-# Set secrets per environment
-npx wrangler secret put OPENAI_API_KEY --env staging
-npx wrangler secret put OPENAI_API_KEY --env production
+# Set secrets per environment (each mode is its own Worker)
+npx cf workers secrets update OPENAI_API_KEY --worker my-agent-staging
+npx cf workers secrets update OPENAI_API_KEY --worker my-agent-production
 ```
+
+Without `--mode`, Vite projects use `development` for `cf dev` and `production` for `cf deploy`. Pass the same `--mode` to every command that should see the same configuration.
 
 ### Separate Durable Objects
 
-Durable Object bindings are not inherited by named environments, so repeat them in every environment as shown above. Each environment gets its own Durable Objects. Staging agents do not share state with production agents.
+Each mode above deploys a Worker with its own name, and its bindings point at that Worker (`worker`), so each environment gets its own Durable Objects. Staging agents do not share state with production agents.
 
-To explicitly separate:
+To bind a namespace that another Worker defines, name that Worker:
 
-```jsonc
-{
-  "env": {
-    "staging": {
-      "durable_objects": {
-        "bindings": [
-          {
-            "name": "MyAgent",
-            "class_name": "MyAgent",
-            "script_name": "my-agent-staging" // Different namespace
-          }
-        ]
-      }
-    }
-  }
-}
+```typescript
+const env = {
+  MyAgent: bindings.durableObject({
+    worker: "my-agent-staging", // Different namespace
+    exportName: "MyAgent"
+  })
+};
 ```
 
 ## Migrations
 
-Migrations manage Durable Object storage schema changes.
+`exports` in `defineWorker()` describes the Durable Object classes your Worker has now. On deploy, Cloudflare compares it with what is deployed and creates, renames, or deletes namespaces to match. There is no ordered list of migrations to maintain.
 
 ### Adding a New Agent
 
-Add to `new_sqlite_classes` in a new migration:
+Add it to `exports`:
 
-```jsonc
-"migrations": [
-  {
-    "tag": "v1",
-    "new_sqlite_classes": ["ExistingAgent"]
-  },
-  {
-    "tag": "v2",
-    "new_sqlite_classes": ["NewAgent"]
-  }
-]
+```typescript
+exports: {
+  ExistingAgent: exports.durableObject({ storage: "sqlite" }),
+  NewAgent: exports.durableObject({ storage: "sqlite" })
+}
 ```
 
 ### Renaming an Agent Class
 
-Use `renamed_classes`:
+Mark the old name as renamed and add the new one:
 
-```jsonc
-"migrations": [
-  {
-    "tag": "v1",
-    "new_sqlite_classes": ["OldName"]
-  },
-  {
-    "tag": "v2",
-    "renamed_classes": [
-      {
-        "from": "OldName",
-        "to": "NewName"
-      }
-    ]
-  }
-]
+```typescript
+exports: {
+  OldName: exports.durableObject({ state: "renamed", renamedTo: "NewName" }),
+  NewName: exports.durableObject({ storage: "sqlite" })
+}
 ```
 
 **Important:** Also update:
 
 1. The class name in code
-2. The `class_name` in bindings
+2. The `exportName` in bindings
 3. Export statements
+
+After the rename has been deployed, remove the `OldName` entry. The deploy reports it as stale.
 
 ### Deleting an Agent Class
 
-Use `deleted_classes`:
+Mark it as deleted:
 
-```jsonc
-"migrations": [
-  {
-    "tag": "v1",
-    "new_sqlite_classes": ["AgentToDelete", "AgentToKeep"]
-  },
-  {
-    "tag": "v2",
-    "deleted_classes": ["AgentToDelete"]
-  }
-]
+```typescript
+exports: {
+  AgentToDelete: exports.durableObject({ state: "deleted" }),
+  AgentToKeep: exports.durableObject({ storage: "sqlite" })
+}
 ```
 
 **Warning:** This permanently deletes all data for that class.
 
 ### Migration Best Practices
 
-1. **Never modify existing migrations** - Always add new ones
-2. **Use sequential tags** - v1, v2, v3 (or use dates: 2025-01-15)
-3. **Test locally first** - Migrations run on deploy
+1. **Keep `exports` matching what is deployed** - Every live class needs an entry with its storage
+2. **Remove a rename or delete entry once it is deployed** - It is only needed for the deploy that applies it
+3. **Test locally first** - `exports` changes apply on deploy
 4. **Back up production data** - Before renaming or deleting
+
+A Durable Object class change cannot be rolled back to a version from before the change. Use `cf deploy`, not `cf workers versions create`, for versions that add, rename, or delete a class.
 
 ## Troubleshooting
 
 ### "No such Durable Object class"
 
-The class isn't in migrations:
+The class isn't in `exports`:
 
-```jsonc
-"migrations": [
-  {
-    "tag": "v1",
-    "new_sqlite_classes": ["MissingClassName"]  // Add it here
-  }
-]
+```typescript
+exports: {
+  MissingClassName: exports.durableObject({ storage: "sqlite" }); // Add it here
+}
 ```
 
 ### "Cannot find module" in types
@@ -775,7 +741,7 @@ The class isn't in migrations:
 Regenerate types:
 
 ```bash
-npx wrangler types env.d.ts --include-runtime false
+npx cf workers types --no-include-runtime
 ```
 
 ### Secrets not loading locally
@@ -787,20 +753,6 @@ cat .env
 # Should show: MY_SECRET=value
 ```
 
-### Migration tag conflict
+### `env.MyAgent` is not typed
 
-Migration tags must be unique. If you see conflicts:
-
-```jsonc
-// Wrong - duplicate tags
-"migrations": [
-  { "tag": "v1", "new_sqlite_classes": ["A"] },
-  { "tag": "v1", "new_sqlite_classes": ["B"] }  // Error!
-]
-
-// Correct - sequential tags
-"migrations": [
-  { "tag": "v1", "new_sqlite_classes": ["A"] },
-  { "tag": "v2", "new_sqlite_classes": ["B"] }
-]
-```
+If `getAgentByName(env.MyAgent, name)` fails to typecheck, the binding names its Worker with a string. Bind to the `defineWorker()` value instead, and build `env` outside `defineConfig()`, as in the [complete example](#cloudflareconfigts).

@@ -90,20 +90,32 @@ function Chat() {
 }
 ```
 
-### Wrangler Config
+### cloudflare.config.ts
 
-```jsonc
-// wrangler.jsonc
-{
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "name": "ChatAgent", "class_name": "ChatAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatAgent"] }]
-}
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-chat",
+  entrypoint,
+  compatibilityDate: "2025-01-01",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    ChatAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  AI: bindings.ai(),
+  ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" })
+};
+
+export default defineConfig({ worker: { ...worker, env } });
 ```
 
-The `new_sqlite_classes` migration is required — `AIChatAgent` uses SQLite for message persistence and stream chunk buffering.
+`storage: "sqlite"` is required — `AIChatAgent` uses SQLite for message persistence and stream chunk buffering.
 
 ## How It Works
 

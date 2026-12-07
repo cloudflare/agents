@@ -21,6 +21,9 @@ This creates a project with:
 - `src/server.ts` - Your agent code
 - `src/client.tsx` - React frontend
 - `wrangler.jsonc` - Cloudflare configuration
+
+The starter template still uses Wrangler and `wrangler.jsonc`, and this guide follows it. To move the project to the [Cloudflare CLI](https://developers.cloudflare.com/cf/) and `cloudflare.config.ts`, run `npx cf migrate`; the [Configuration](./configuration.md) guide shows the result for an agents project.
+
 - `tsconfig.json` - Extends `agents/tsconfig` for correct decorator and module settings
 - `vite.config.ts` - Includes the `agents/vite` plugin for decorator support
 
@@ -127,6 +130,29 @@ Update `wrangler.jsonc` to register the agent:
     }
   ]
 }
+```
+
+If you moved the project to `cf`, register the agent in `cloudflare.config.ts` instead:
+
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-agent",
+  entrypoint,
+  compatibilityDate: "2025-01-01",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    Counter: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  Counter: bindings.durableObject({ worker, exportName: "Counter" })
+};
+
+export default defineConfig({ worker: { ...worker, env } });
 ```
 
 ---
@@ -266,7 +292,7 @@ Now that you have a working agent, explore these topics:
 Make sure:
 
 1. Agent class is exported from your server file
-2. `wrangler.jsonc` has the binding and migration
+2. `wrangler.jsonc` (or `cloudflare.config.ts`) has the binding and the SQLite migration (or export)
 3. Agent name in client matches the class name (case-insensitive)
 
 ### State not syncing

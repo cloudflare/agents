@@ -570,23 +570,22 @@ export default {
 };
 ```
 
-```jsonc
-// wrangler.jsonc
-{
-  "durable_objects": {
-    "bindings": [
-      { "name": "Counter", "class_name": "Counter" },
-      { "name": "ChatRoom", "class_name": "ChatRoom" },
-      { "name": "UserProfile", "class_name": "UserProfile" }
-    ]
-  },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["Counter", "ChatRoom", "UserProfile"]
-    }
-  ]
-}
+```typescript
+// cloudflare.config.ts
+const worker = defineWorker({
+  // ...
+  exports: {
+    Counter: exports.durableObject({ storage: "sqlite" }),
+    ChatRoom: exports.durableObject({ storage: "sqlite" }),
+    UserProfile: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  Counter: bindings.durableObject({ worker, exportName: "Counter" }),
+  ChatRoom: bindings.durableObject({ worker, exportName: "ChatRoom" }),
+  UserProfile: bindings.durableObject({ worker, exportName: "UserProfile" })
+};
 ```
 
 Each agent is accessed via its own path:
@@ -766,7 +765,7 @@ Here's how a request flows through the system:
 The error message lists available agents. Check:
 
 1. Agent class is exported from your entry point
-2. Class name in code matches `class_name` in `wrangler.jsonc`
+2. Class name in code matches `exportName` in `cloudflare.config.ts`
 3. URL uses correct kebab-case name
 
 ### Request returns 404
