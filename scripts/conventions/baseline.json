@@ -1,1 +1,8 @@
-{}
+{
+  "wrangler-config": [
+    "examples/mcp-server/wrangler.jsonc#nodejs_compat",
+    "guides/anthropic-patterns/wrangler.json#format",
+    "guides/human-in-the-loop/wrangler.toml#format",
+    "packages/agents/conformance/wrangler.jsonc#compatibility_date"
+  ]
+}
