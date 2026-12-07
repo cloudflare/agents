@@ -1092,6 +1092,114 @@ describe("Think — auto-continuation", () => {
     await closeWS(ws);
   });
 
+  // Think decides who runs each approved call itself (#3968), not the chat
+  // core's `waitOnApprovedClientCalls`: the approval's continuation runs,
+  // asks no model and ends `completed`. Pinned for a tool the client
+  // declared with its request, approved by a client that asks to continue.
+  it("waits on the client at the approval of a call to a tool it declared, and its result continues the reply", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const frames: Array<Record<string, unknown>> = [];
+    ws.addEventListener("message", (e: MessageEvent) => {
+      frames.push(JSON.parse(e.data as string) as Record<string, unknown>);
+    });
+
+    // The client declares its tool with a request; its reply calls it, and
+    // the client answers that call.
+    const first = waitForDone(ws);
+    sendChatRequest(ws, [makeUserMessage("use client tool")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    await first;
+    await settled(agent);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "done"
+      })
+    );
+    await handled(agent, MSG_TOOL_RESULT);
+    // A later reply asks the user to approve a call to the client's tool.
+    const toolCallId = "tc-approved-client";
+    await agent.persistToolCallMessage([
+      makeUserMessage("again"),
+      makeToolMessage(toolCallId, "client_action", "approval-requested", {
+        approval: { id: "ap-client" }
+      })
+    ]);
+
+    // Approved by a client that asks to continue: the call waits on the
+    // client's result, so the continuation asks no model and sends no
+    // error. It ends as a continuation.
+    const dropped = frames.length;
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId,
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await waitUntil(
+      async () =>
+        frames
+          .slice(dropped)
+          .some(
+            (m) =>
+              m.type === MSG_CHAT_RESPONSE &&
+              m.done === true &&
+              m.continuation === true
+          ),
+      8000
+    );
+    await settled(agent);
+    const afterApproval = frames.slice(dropped);
+    expect(
+      afterApproval.filter((m) => m.type === MSG_CHAT_RESPONSE && m.done)
+    ).toMatchObject([{ outcome: "completed", continuation: true }]);
+    expect(
+      afterApproval.filter((m) => m.type === MSG_CHAT_RESPONSE && m.error)
+    ).toEqual([]);
+    // The model was not asked: it answers any later call with this text.
+    expect(JSON.stringify(await agent.getMessages())).not.toContain(
+      "Continuation after tool"
+    );
+    const callsAtApproval = await agent.continuationTurnCountForTest();
+    const approvedPart = async () =>
+      ((await agent.getMessages()) as UIMessage[])
+        .flatMap((m) => m.parts)
+        .find(
+          (p) => (p as { toolCallId?: string }).toolCallId === toolCallId
+        ) as Record<string, unknown> | undefined;
+    expect((await approvedPart())?.state).toBe("approval-responded");
+
+    // The client's result continues the reply, once.
+    const continued = waitForDone(ws, 15000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId,
+        toolName: "client_action",
+        output: "approved and done",
+        autoContinue: true
+      })
+    );
+    await continued;
+    await settled(agent);
+    expect((await approvedPart())?.state).toBe("output-available");
+    expect(await agent.continuationTurnCountForTest()).toBe(
+      callsAtApproval + 1
+    );
+    expect(JSON.stringify(await agent.getMessages())).toContain(
+      "Continuation after tool"
+    );
+    await closeWS(ws);
+  });
+
   it("names an approved server tool's result in onChunk, though its call streamed in an earlier turn", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
