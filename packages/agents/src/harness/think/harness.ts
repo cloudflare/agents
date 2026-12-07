@@ -167,6 +167,7 @@ import {
 } from "./tools";
 import type { ToolInvoke } from "./extensions/types";
 import {
+  beforeLastStep,
   hasContent,
   isToolCallPart,
   lastStep,
@@ -840,6 +841,28 @@ function refusedFinish(error: unknown): string | undefined {
     typeof finishReason === "string"
     ? finishReason
     : undefined;
+}
+
+/**
+ * The messages a server tool's call is given (its `execute`, its
+ * `needsApproval` and the tool hooks): as the AI SDK gives a call the
+ * request of the step that made it, the history before the reply, then
+ * the reply's steps before the call's own (`earlier`). Both places that
+ * decide a call's approval build them here, so they decide alike.
+ */
+async function toolMessages(
+  call: ChatModelCall,
+  built: SessionBuild,
+  replyId: string,
+  earlier: UIMessage | undefined
+): Promise<ModelMessage[]> {
+  const history = [...call.messages];
+  if (history.at(-1)?.id === replyId) history.pop();
+  if (earlier) history.push(earlier);
+  return convertToModelMessages(history, {
+    tools: toolsForResults(built.tools, built.overrides, history),
+    ignoreIncompleteToolCalls: true
+  });
 }
 
 /**
@@ -6278,17 +6301,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       if (typeof tool.needsApproval !== "function") {
         return tool.needsApproval === true;
       }
-      const history = [...call.messages];
-      if (history.at(-1)?.id === replyId) history.pop();
-      // The reply as it stood before this model call (its earlier steps)
-      // was sent with it: this call's own chunks are not in it yet.
-      if (reply) history.push(reply);
       return toolNeedsApproval(tool, chunk.input, {
         toolCallId: chunk.toolCallId,
-        messages: await convertToModelMessages(history, {
-          tools: toolsForResults(tools, built.overrides, history),
-          ignoreIncompleteToolCalls: true
-        })
+        // The reply as it stood before this model call: this call's own
+        // chunks are not in it yet.
+        messages: await toolMessages(call, built, replyId, reply)
       });
     };
     const needsApproval = Boolean(
@@ -6326,15 +6343,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): AsyncGenerator<UIMessageChunk, UIMessage> {
     const { session, operationId, built } = turn;
     const { tools } = built;
-    const history = [...call.messages];
-    if (history.at(-1)?.id === message.id) history.pop();
-    // The reply's earlier steps were sent to the model with this call.
-    const earlier = beforeLastStep(message);
-    if (earlier) history.push(earlier);
-    const modelMessages = await convertToModelMessages(history, {
-      tools: toolsForResults(tools, built.overrides, history),
-      ignoreIncompleteToolCalls: true
-    });
+    // The reply's last step holds these calls: the model was sent the
+    // steps before it.
+    const modelMessages = await toolMessages(
+      call,
+      built,
+      message.id,
+      beforeLastStep(message)
+    );
     // Named by the reply's model step, which every attempt rebuilds the
     // same: a provider may reuse a tool-call id in a later step.
     const stepIndex = message.parts.filter(
@@ -8302,20 +8318,6 @@ function toolOf(
  * tool's formatter. With no override now and no such call in `messages`
  * these are `tools` themselves.
  */
-/**
- * The reply as the model call that made its last step was sent it: the
- * steps before that one. Undefined when the reply has only that step.
- */
-function beforeLastStep(message: UIMessage): UIMessage | undefined {
-  let start = -1;
-  message.parts.forEach((part, index) => {
-    if (part.type === "step-start") start = index;
-  });
-  return start > 0
-    ? { ...message, parts: message.parts.slice(0, start) }
-    : undefined;
-}
-
 function toolsForResults(
   tools: ToolSet,
   overrides: Overrides,
