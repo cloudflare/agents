@@ -1,4 +1,8 @@
 {
+  "docs-layout": [
+    "docs/experimental/webmcp.md#folder",
+    "docs/experimental/webmcp.md#index"
+  ],
   "docs-links": [
     "docs/agents/codemode.md#link:https://github.com/cloudflare/agents/blob/main/docs/agents/human-in-the-loop.md",
     "docs/agents/harnesses/pi.md#link:../../think/index.md#agent-skills",
