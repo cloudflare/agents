@@ -2030,6 +2030,26 @@ describe("ThinkHarness durability", () => {
     ]);
   });
 
+  it("reports a beforeTurn tool's call an eviction cut short as interrupted", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.giveGateSafeFromBeforeTurn();
+    const receipt = await stub.submit("gate-safe");
+    await stub.gateStarted(1);
+
+    stub = await crash(name);
+    await stub.release();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const result = await stub.wait(receipt.operationId);
+    // The call is repaired before `beforeTurn` gives its tool again: it
+    // was cut short, not withdrawn, so it is not rerun either.
+    expect(result.status).toBe("done");
+    expect(text(result)).toMatch(
+      /^tool said: error: The tool call was interrupted/
+    );
+    expect(await stub.gateRuns()).toBe(1);
+  });
+
   it("answers a call to a tool the next attempt no longer has, instead of waiting for it", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

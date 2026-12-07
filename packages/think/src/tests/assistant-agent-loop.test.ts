@@ -777,6 +777,25 @@ describe("Think — agentic loop", () => {
       });
     });
 
+    it("shows a beforeTurn tool's result with its formatter after proactive compaction", async () => {
+      const agent = await getAgentByName(
+        env.OverflowRecoveryTestAgent,
+        crypto.randomUUID()
+      );
+
+      const result = await agent.testProactiveWithTurnTool("use the echo tool");
+      expect(result.error).toBeUndefined();
+      expect(result.done).toBe(true);
+      expect(result.compactionEvents).toBe(1);
+      // The compacted prompt carries the live reply's result as the tool
+      // formats it, not as the raw output.
+      const prompts = await agent.getProactiveStepPrompts();
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1].hasSummary).toBe(true);
+      expect(prompts[1].prompt).toContain("formatted ");
+      expect(prompts[1].prompt).not.toContain('"said"');
+    });
+
     it("beforeStep can append context without undoing proactive compaction", async () => {
       const agent = await getAgentByName(
         env.OverflowRecoveryTestAgent,

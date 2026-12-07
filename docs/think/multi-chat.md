@@ -456,6 +456,11 @@ export class MyAssistant extends Think<Env> {
 }
 ```
 
+Returning tools from `beforeTurn` is supported for backward compatibility but
+not advised: a tool list that changes between turns misses the provider's
+prompt cache. See [Per-turn Tool Overrides](./tools.md#per-turn-tool-overrides)
+for what to do instead.
+
 `SharedMCPClient.getAITools()` (in `agents/assistant/shared-mcp-client.ts`)
 converts each descriptor's JSON Schema with `z.fromJSONSchema`, uses the same
 `tool_<serverId>_<name>` key format as `MCPClientManager`, and routes each

@@ -23,6 +23,7 @@ import type {
   StepContext,
   PrepareStepContext,
   StepConfig,
+  TurnConfig,
   TurnContext
 } from "../../think";
 
@@ -998,8 +999,28 @@ export class OverflowRecoveryTestAgent extends Think {
 
   override maxSteps = 3;
 
-  override beforeTurn(ctx: TurnContext): void {
+  /** `echo` comes from `beforeTurn`, with its own formatter. */
+  echoFromBeforeTurn = false;
+
+  override beforeTurn(ctx: TurnContext): TurnConfig | void {
     this.beforeTurnContinuations.push(ctx.continuation);
+    if (this.echoFromBeforeTurn) {
+      return {
+        tools: {
+          echo: tool({
+            description: "Echo a message back",
+            inputSchema: z.object({ message: z.string() }),
+            execute: async ({ message }: { message: string }) => ({
+              said: message
+            }),
+            toModelOutput: ({ output }) => ({
+              type: "text",
+              value: `formatted ${output.said}`
+            })
+          })
+        }
+      };
+    }
   }
 
   override beforeStep(
@@ -1061,6 +1082,7 @@ export class OverflowRecoveryTestAgent extends Think {
     // Only used in proactive / combined mode to drive a multi-step turn so
     // `beforeStep` sees a prior step's model-reported usage and the guard fires.
     if (!this.proactiveMode && !this.combinedProactiveReactive) return {};
+    if (this.echoFromBeforeTurn) return {};
     return {
       echo: tool({
         description: "Echo a message back",
@@ -1385,6 +1407,18 @@ export class OverflowRecoveryTestAgent extends Think {
       beforeTurnContinuations: this.beforeTurnContinuations,
       promptIncludedSeedMarker: this.promptIncludedSeedMarker
     };
+  }
+
+  /** `testProactive` with `echo` given by `beforeTurn`, not `getTools()`. */
+  async testProactiveWithTurnTool(
+    message: string
+  ): Promise<OverflowChatResult> {
+    this.echoFromBeforeTurn = true;
+    try {
+      return await this.testProactive(message);
+    } finally {
+      this.echoFromBeforeTurn = false;
+    }
   }
 
   /**

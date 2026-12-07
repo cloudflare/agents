@@ -3644,6 +3644,109 @@ export class ThinkTestAgent extends Think {
     this._turnConfigOverride = config;
   }
 
+  /** Tool names `beforeToolCall` and `afterToolCall` saw, while set. */
+  private _toolHookCalls: string[] | undefined;
+
+  override beforeToolCall(ctx: ToolCallContext): void {
+    this._toolHookCalls?.push(`before:${ctx.toolName}`);
+  }
+
+  override afterToolCall(ctx: ToolCallResultContext): void {
+    this._toolHookCalls?.push(`after:${ctx.toolName}`);
+  }
+
+  async testBeforeTurnToolsForTest(): Promise<{
+    runs: number;
+    offered: string[][];
+    hooks: string[];
+  }> {
+    let runs = 0;
+    const offered: string[][] = [];
+    const hooks: string[] = [];
+    this._toolHookCalls = hooks;
+    const inner = createToolCallingMockModel() as unknown as {
+      doStream(options: Record<string, unknown>): Promise<unknown>;
+    };
+    this._turnConfigOverride = {
+      model: {
+        ...inner,
+        doStream(options: Record<string, unknown>) {
+          offered.push(
+            ((options.tools ?? []) as { name: string }[]).map(
+              (entry) => entry.name
+            )
+          );
+          return inner.doStream(options);
+        }
+      } as unknown as LanguageModel,
+      tools: {
+        echo: tool({
+          inputSchema: z.object({ message: z.string() }),
+          execute: async ({ message }) => {
+            runs++;
+            return message;
+          }
+        })
+      }
+    };
+    try {
+      await this.testChat("Use the turn tool");
+      return { runs, offered, hooks };
+    } finally {
+      this._turnConfigOverride = null;
+      this._toolHookCalls = undefined;
+    }
+  }
+
+  /**
+   * A turn whose `beforeTurn` rewrites the prompt and gives a tool with its
+   * own formatter: each model call's tool results, as sent.
+   */
+  async testBeforeTurnToolFormatterForTest(): Promise<string[][]> {
+    const results: string[][] = [];
+    const inner = createToolCallingMockModel() as unknown as {
+      doStream(options: Record<string, unknown>): Promise<unknown>;
+    };
+    this._turnConfigOverride = {
+      model: {
+        ...inner,
+        doStream(options: Record<string, unknown>) {
+          const prompt = (options.prompt ?? []) as {
+            role: string;
+            content: unknown;
+          }[];
+          results.push(
+            prompt
+              .filter((message) => message.role === "tool")
+              .flatMap((message) =>
+                (message.content as { output?: unknown }[]).map((part) =>
+                  JSON.stringify(part.output)
+                )
+              )
+          );
+          return inner.doStream(options);
+        }
+      } as unknown as LanguageModel,
+      messages: [{ role: "user", content: "Use the turn tool" }],
+      tools: {
+        echo: tool({
+          inputSchema: z.object({ message: z.string() }),
+          execute: async ({ message }) => ({ said: message }),
+          toModelOutput: ({ output }) => ({
+            type: "text",
+            value: `formatted ${output.said}`
+          })
+        })
+      }
+    };
+    try {
+      await this.testChat("Use the turn tool");
+      return results;
+    } finally {
+      this._turnConfigOverride = null;
+    }
+  }
+
   async setSendReasoningDefault(sendReasoning: boolean): Promise<void> {
     this.sendReasoning = sendReasoning;
   }
