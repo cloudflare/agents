@@ -1,14 +1,9 @@
 # Test coverage matrix
 
-Living design doc. A single place to answer "what proves feature X works, at which
-layer, and which CI run guards it?" — and to track the gaps and quarantined tests
-we still owe.
-
 This doc does **not** redefine the testing philosophy. The layer model, scenario
 lists, and release-gate reasoning live in
 [`rfc-chat-recovery-foundation.md`](./rfc-chat-recovery-foundation.md) (§Testing
-strategy, Layers 1–6). This doc is the operational rollup across the whole repo,
-including non-recovery features.
+strategy, Layers 1–6).
 
 ## How to use / maintain this doc
 
@@ -30,57 +25,7 @@ including non-recovery features.
 | **5**   | Deployed (real edge)            | `wrangler deploy` + HTTP to `*.workers.dev`                    | `deployed-recovery.test.ts`                                | **nightly schedule** / opt-in                 |
 | **6**   | Release gates                   | composite                                                      | RFC checklist                                              | PR = L0–3; nightly = L4                       |
 
-### CI → layer mapping
-
-| Workflow          | Command                                        | Layers                                      |
-| ----------------- | ---------------------------------------------- | ------------------------------------------- |
-| `pullrequest.yml` | `check` + `nx affected -t test`                | 0, 1/2, 3, 3b (per-package default `test`)  |
-| `release.yml`     | `check` + `nx run-many -t test`                | same as PR, all packages (drift safety net) |
-| `conformance.yml` | `test:conformance:*` (on `packages/agents/**`) | MCP client + server conformance             |
-| `nightly.yml`     | per-package `test:e2e` / Playwright / deployed | 4, 4b (ai-chat), 5 (schedule/opt-in)        |
-
-> `test:e2e` and `test:browser` are **deliberately excluded** from the default
-> `test` script in `agents`/`ai-chat`/`think`, so PR/release do not run Layers
-> 3c/4/4b/5. Those are nightly-only (or not wired at all — see hygiene below).
-
 ## Feature × layer matrix
-
-Legend: ✅ covered · ⚠️ partial / indirect · — none · 🚫 gated (opt-in env)
-
-| Feature / area                                                |             L0 type             |                                                                  L1/2 unit                                                                  |                                                                                                     L3 workers-pool                                                                                                     |                L3b react                 |              L4 local-e2e              | L4b playwright | L5 deployed |
-| ------------------------------------------------------------- | :-----------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :--------------------------------------: | :------------------------------------: | :------------: | :---------: |
-| Core Agent (state sync, RPC, routing, basePath)               |          ✅ `tests-d/`          |                                                                     ✅                                                                      |                                                                                                 ✅ `agents/src/tests/`                                                                                                  | ✅ `useAgent.test.tsx`, `client.test.ts` |                   —                    |       —        |      —      |
-| Durable Object lifecycle composition                          | ✅ `lifecycle-export.test-d.ts` |                                                                      —                                                                      |                    ✅ `agents/src/tests/lifecycle/` (composition, context, phases, shared alarm contributions, identity, routing, hibernating WebSockets, failed-fetch responses and `onFetchError`)                    |                    —                     |                   —                    |       —        |      —      |
-| Cold native RPC initialization                                |                —                |                                                                      —                                                                      | ✅ `agents/src/tests/native-rpc-initialization.test.ts`, `think/src/tests/cold-rpc-initialization.test.ts` (startup before async subclass and `_cf_*` RPC, sync methods stay sync, legacy name migration, cold destroy) |                    —                     |                   —                    |       —        |      —      |
-| Scheduler Lifecycle primitive and Agent alarm arbitration     | ✅ `schedules-export.test-d.ts` | ✅ `tests/schedules/timing.test.ts` (pure timing), `tests/schedules/capability.test.ts` (capability alone on a real harness Durable Object) |                                    ✅ `tests/lifecycle/`, `schedule.test.ts`, `alarms.test.ts`, `migration.test.ts`, `keep-alive.test.ts`, `run-fiber.test.ts`, `sub-agent.test.ts`                                     |                    —                     | ⚠️ indirect through fiber/recovery e2e |       —        |      —      |
-| Chat recovery engine (shared)                                 |               ✅                |                                                                     ✅                                                                      |                                                                                                           ✅                                                                                                            |                    —                     |      ✅ agents/ai-chat/think e2e       |       —        | ✅ ai-chat  |
-| Channels (policy re-apply across recovery)                    |               ✅                |                                                                     ✅                                                                      |                                                                                              ✅ `channel-recovery.test.ts`                                                                                              |                    —                     |                   —                    |       —        |      —      |
-| Actions / HITL (durable pause × recovery)                     |               ✅                |                                                                     ✅                                                                      |                                                                                           ✅ `action-pause-recovery.test.ts`                                                                                            |                    —                     |        ✅ think `action-*` e2e         |       —        |      —      |
-| Turns / `runTurn` × recovery                                  |               ✅                |                                                                     ✅                                                                      |                                                                                             ✅ `run-turn-recovery.test.ts`                                                                                              |                    —                     |              ✅ think e2e              |       —        |      —      |
-| Durable execution / fibers (eviction, poison rows, deadlines) |               ✅                |                                                                     ✅                                                                      |                                                                                                           ✅                                                                                                            |                    —                     |       ✅ `agents/src/e2e-tests/`       |       —        |      —      |
-| Workflows (durable steps, error reporting)                    |               ✅                |                          ✅ `workflow.test.ts`, `workflow-integration.test.ts`, `workflow-error-reporting.test.ts`                          |                                                                                                           ✅                                                                                                            |                    —                     |                   —                    |       —        |      —      |
-
-### MCP coverage detail
-
-MCP has a dedicated official-referee matrix outside the layer table. It covers
-Stateless client and server behavior, Legacy compatibility, the Legacy handler,
-and `McpAgent`. `packages/agents/src/tests/mcp/v2-lifecycle.test.ts` also walks
-discovery or initialization, catalogs, a tool call, a prompt, a resource, and
-close through both the Stateless and Legacy compatibility client paths. Refer
-to [`packages/agents/conformance/README.md`](../packages/agents/conformance/README.md)
-for scenario counts and expected-failure rationale.
-
-The MCP client's OAuth and connection recovery run end to end in
-`packages/agents/src/tests/mcp/integration/`: an Agent with its default
-transport against an OAuth-protected MCP server served through msw, with
-callbacks routed through the worker, Lifecycle jobs driven by alarms, and
-object restarts between steps. It covers mid-session step-up, refused
-refreshes, the step-up round limit, removal and re-registration races,
-connection failures that stay failed until reconnected, and waiting links
-that stay until reconnected.
-`packages/agents/src/tests/mcp/client-capability.test.ts` covers the same
-failures and links for a standalone `MCPClientManager` on a plain
-Lifecycle object.
 
 ### Accepted coverage gaps
 

@@ -14,64 +14,10 @@ alongside. `alarm-coordination.md` records the alarm-side model.
 
 ## Storage
 
-`cf_agents_schedules` is migrated into this table by Scheduler on startup
-(rows become jobs with `capability = 'scheduler'`, `fn` = the callback name;
-times convert from seconds to milliseconds; keep-alive heartbeat orphans are
-dropped) and the legacy table is then dropped.
-
 There are no lanes today. A lane, if it arrives, is just a named queue —
 the `capability` column already partitions the table into one lane per
 owner, and a finer queue-name field can subdivide later without schema
 upheaval.
-
-## Capability surface
-
-`LifecycleServices.alarms` (`rearm()` / `disabled()`) is gone. In its place
-every capability receives `jobs`, scoped to its capability id; the host uses
-the same surface through `lifecycle.jobs`:
-
-```ts
-type LifecycleJobs = {
-  push(options: {
-    fn: string; // serialisable callback name
-    time: number; // epoch ms
-    payload?: unknown;
-    id?: string; // provided id upserts (replace)
-    retry?: RetryOptions;
-    singleflight?: boolean; // skip while a prior run is in flight
-    hungTimeoutSeconds?: number; // single-flight hang cutoff
-    exclusive?: boolean; // suppress ordinary alarm candidates
-  }): Promise<LifecycleJob>;
-  cancel(id: string): Promise<boolean>;
-  reschedule(id: string, time: number): Promise<boolean>;
-  get(id: string): LifecycleJob | undefined; // sync SQL read
-  list(): LifecycleJob[]; // sync SQL read
-  rearm(): Promise<void>; // recover a lost alarm for existing jobs
-};
-
-// Available on Lifecycle and every capability's LifecycleServices:
-trackAlarmWork(work: Promise<unknown>): boolean; // current alarm only
-```
-
-Every queue mutation re-arms the physical alarm automatically (deferred and
-coalesced during startup). Hooks replace `onAlarm`/`getNextAlarm`:
-
-```ts
-onJob?(context: { job: LifecycleJob; attempt: number }):
-  MaybePromise<LifecycleJobOutcome | void>;
-onJobError?(context, error): MaybePromise<LifecycleJobOutcome | void>;
-
-type LifecycleJobOutcome =
-  | undefined                 // completed: delete the job
-  | { rescheduleAt: number }  // suspended: wake at that time (epoch ms)
-  | "yield";                  // yielded: leave due, wake again immediately
-```
-
-The host implements `onJob` for host-owned jobs (dispatched inside the
-host invocation boundary; there is no host `onJobError` — a host job's
-terminal failure completes it, and the host re-derives its jobs from
-durable state); capability jobs dispatch outside ambient host context. Host `onAlarm()` survives: it runs once per alarm invocation after
-due jobs are driven. Host `getNextAlarm()` is removed.
 
 ## The dispatch contract
 
@@ -172,83 +118,3 @@ not depend on cross-owner ordering; lanes, fairness, or parallel dispatch
 of independent owners can arrive later without a contract change. At-least-once
 delivery is the only delivery guarantee: a crash between a job's side
 effects and its outcome re-runs the job, so `onJob` must be replay-safe.
-
-## The event loop
-
-The loop lives in its own module: `lifecycle/job-queue.ts` holds the pure
-SQL queue, `lifecycle/job-driver.ts` holds the drive policy (`JobDriver`),
-and `Lifecycle` wires them to the host and capabilities through the narrow
-`JobDriverOptions` contract while keeping only the alarm entry point.
-
-`Lifecycle.alarm()`:
-
-1. If the queue holds jobs: arm a **startup fallback alarm** at the next
-   job's time, but no sooner than now + 30s, so a startup that throws (or an
-   isolate that dies mid-startup) still leaves a wake, whether or not the
-   platform's own alarm retries run, and is retried then. Then ensure
-   startup. Queue mutations during startup defer their re-arm until startup
-   ends; if startup throws after one, `Lifecycle` arms the same fallback from
-   the current queue (on alarm and request paths alike), so jobs pushed
-   during a failed startup keep a wake.
-2. If jobs are due: arm the **deadman pre-alarm** (now + 30s) so an isolate
-   death mid-drive still wakes the object; the final re-arm overwrites it.
-3. Drive due jobs (`time <= now`, ordered by time). For each:
-   - stop if alarms were disabled mid-phase (host teardown);
-   - a single-flight job whose previous run is in flight is skipped until it
-     crosses its hung timeout, then forcibly re-run;
-   - a job with `max(maxAttempts, 3)` unreported attempts goes to
-     `onJobError` (or, with no `onJobError`, is backed off and run once);
-   - dispatch `onJob` inside `tryN` using the job's retry options (defaults
-     3 attempts / 100 ms base / 3000 ms cap), counting each attempt in the
-     row and yielding one macrotask first;
-   - a reset or memory-limit failure preserves the job and re-throws so a
-     fresh invocation runs the rest or the breaker engages; any other
-     platform-class failure (on exhaustion) holds back that job's owner for
-     30 s, keeping its jobs' times, and the loop goes on with other owners;
-     the alarm re-throws it after re-arming. A job held back this way for
-     15 minutes in a row goes to its owner's `onJobError` instead (an owner
-     without the hook stays held);
-   - terminal application failures reach `onJobError`, whose drive result
-     decides advancement (recurring schedules reschedule; one-shots
-     complete);
-   - the drive result is applied: delete, retime, or leave due.
-4. Run host `onAlarm()`.
-5. Clear the memory-limit strike counter, unless work registered through
-   `trackAlarmWork()` is still outstanding.
-6. Re-arm the physical alarm from queue state.
-
-Startup and steps 3–5 run inside the alarm memory-limit circuit breaker
-(initialization included because a severe reset can be thrown during boot
-hydration, before any job runs — the original #1825 case), moved here from
-`Agent.alarm()`. Registered work extends that boundary past the alarm's
-return: a memory reset it reports records a strike against the job that
-registered it (one strike per reset, however many flows observe it), and the
-strike counter clears only once no registered work is outstanding and the last
-of it settled clean. The durable strike counter
-(`cf_agents:oom_alarm_strikes`)
-tolerates `maxAlarmMemoryLimitStrikes` consecutive resets (composition-root
-aperture; default 3), backs off the executing job, then seals — purging the
-executing job and invoking the host's `onAlarmMemoryLimit()` hook. After a
-strike is fully recorded (writes synced), the breaker schedules an isolate
-reset via `ctx.abort(reason, { retryAlarm: false })` so the next attempt
-runs with a reclaimed memory footprint and the platform does not retry the
-handled alarm — the backoff alarm owns the next wake. Agent keeps only the
-pending-destroy preamble in its own `alarm()`, and its `destroy()` uses the
-same no-retry abort so a completed teardown's alarm is never re-run against
-a constructor that would recreate the deleted schema.
-
-## Scheduler on the queue
-
-`schedule:duplicate_warning` is no longer emitted; Lifecycle logs a generic
-`job:backlog_warning` when one capability has an unusually large due batch.
-
-## Host-owned jobs
-
-- `cf:destroy` — moved to the internal `DeferredDestroy` capability
-  (`lifecycle/deferred-destroy.ts`) as `deferred-destroy:wake`: exclusive,
-  re-armed from the durable `cf_agents_destroy_pending` marker on every start
-  (markers written by earlier releases included), so a keepAlive-holding
-  agent cannot delay its own condemnation. The marker stays authoritative:
-  Agent's alarm preamble reads it before Lifecycle startup.
-- `think:workflow-notifications` — gone; Think's notifications are Outbox
-  deliveries.

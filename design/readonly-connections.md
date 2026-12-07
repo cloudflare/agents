@@ -16,24 +16,6 @@ We need a way to mark certain connections as "readonly" and enforce that restric
 4. **Survives hibernation** — readonly status persists when the Durable Object goes to sleep and wakes up
 5. **Invisible to user code** — the internal flag can't be accidentally read, overwritten, or leaked through `connection.state`
 
-## API surface
-
-### Server-side (Agent class)
-
-| Method                                         | Purpose                                                 |
-| ---------------------------------------------- | ------------------------------------------------------- |
-| `shouldConnectionBeReadonly(connection, ctx)`  | Hook called on connect. Return `true` to mark readonly. |
-| `setConnectionReadonly(connection, readonly?)` | Dynamically change readonly status at any time.         |
-| `isConnectionReadonly(connection)`             | Check a connection's current readonly status.           |
-
-### Client-side (useAgent / AgentClient)
-
-| Option                      | Purpose                                             |
-| --------------------------- | --------------------------------------------------- |
-| `onStateUpdateError(error)` | Callback when client-side `setState()` is rejected. |
-
-RPC errors from blocked callables surface as rejected promises from `agent.call()`.
-
 ## How enforcement works
 
 Readonly is enforced in two places:
@@ -69,10 +51,6 @@ We chose **D** because it matches the mental model: "readonly" means "cannot cha
 
 This also means `validateStateChange` (data validity) and the readonly check (access control) live at different levels. Access control comes first, before we even look at the data.
 
-### What about workflows?
-
-`_workflow_updateState` calls `this.setState()`. But workflows don't have a connection in `agentContext` — the store's `connection` is `undefined`. So the readonly check passes harmlessly.
-
 ## Storage: connection state wrapping
 
 ### Evolution
@@ -83,12 +61,6 @@ The readonly flag storage went through three designs:
 2. **`connection.setState({ _readonly: true })`** (first refactor) — leveraged lifecycle-managed per-connection state, which survives hibernation. Much simpler. But had a fatal flaw: any call to `connection.setState({ ... })` without the callback form would overwrite `_readonly`.
 3. **Namespaced connection attachment** (current) — wraps `connection.state` and `connection.setState()` on each connection to hide the `_cf_readonly` key from user code.
 
-### Lifecycle connection requirement
-
-Partyserver defines `state` and `setState` on connection objects via `Object.defineProperties` — and prior to our patch, both properties had `configurable: false` (the default). This prevented us from redefining them with `Object.defineProperty`.
-
-The lifecycle connection wrapper marks both the `state` and `setState` descriptors as `configurable`. The default behavior is unchanged — `configurable` only means the property _can_ be redefined, not that it behaves differently.
-
 ### Why `_cf_readonly` and not `_readonly`?
 
 The `_cf_` prefix namespaces the key to avoid collisions. Without it, a user storing `{ _readonly: false }` in their connection state would accidentally disable the feature. The prefix makes accidental collision vanishingly unlikely. The key name is defined once as the module-level constant `CF_READONLY_KEY` so it stays consistent across `setConnectionReadonly` and `isConnectionReadonly`.
@@ -98,12 +70,6 @@ The `_cf_` prefix namespaces the key to avoid collisions. Without it, a user sto
 We considered storing all user state under a `_user` sub-key so there could be zero collision. But this breaks when user state is `null` or a primitive (you'd need to wrap it in an object). It also means MCP transport code — which stores `_standaloneSse` and `requestIds` in connection state — would need to be rewritten to use the `_user` namespace.
 
 The single-key approach (`_cf_readonly` alongside user keys) is simpler, handles all state types, and doesn't require changes to existing code that uses `connection.state`.
-
-### What about `getConnections()`?
-
-Connections returned by `getConnections()` are the same JavaScript objects that were wrapped in `onConnect`/`onMessage` (the lifecycle connection wrapper returns an already-wrapped socket unchanged). So our `Object.defineProperty` overrides persist.
-
-After hibernation, the Durable Object creates new wrapper objects for rehydrated WebSockets. The first `onMessage` call re-wraps them via `_ensureConnectionWrapped`.
 
 ## Caveats
 
@@ -154,19 +120,3 @@ This is by design:
 If your `onRequest` handler calls `this.setState()`, it will always succeed. Protect HTTP endpoints with authentication/authorization in your `onRequest` implementation — this is standard practice and not something the readonly feature should absorb.
 
 A future extension could add `shouldRequestBeReadonly(request)` to set a flag in the agent context for HTTP requests too, but that's essentially HTTP middleware/auth, which most frameworks leave to the developer.
-
-## Testing
-
-Tests live in `packages/agents/src/tests/readonly-connections.test.ts` and cover:
-
-- `shouldConnectionBeReadonly` hook marking connections based on query params
-- Client-side `setState()` blocked for readonly, allowed for writable
-- Mutating RPCs (`incrementCount` → `this.setState()`) blocked for readonly
-- Non-mutating RPCs (`getState`) allowed for readonly
-- Mutating RPCs allowed for writable connections
-- Dynamic readonly status changes at runtime
-- State broadcasts reaching readonly connections (they can still observe)
-- Readonly status restored after reconnection (hibernation survival)
-- Multiple connections with mixed readonly states
-
-The test agent (`TestReadonlyAgent` in `agents/readonly.ts`) has `incrementCount` (mutating) and `getState` (non-mutating) callables, plus `checkReadonly` and `setReadonly` for dynamic status changes.

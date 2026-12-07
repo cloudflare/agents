@@ -28,7 +28,3 @@ There is no automated sync workflow. Changes here must be manually ported to `cl
 ## Adding a new doc
 
 If it documents a design decision, consider whether a companion entry in `/design` is warranted
-
-## TODO backlog
-
-`agents/index.md` has entries marked `TODO` — these are known gaps. When filling one, remove the TODO marker and follow the steps above.
