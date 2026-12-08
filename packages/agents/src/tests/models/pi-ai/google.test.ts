@@ -35,6 +35,8 @@ import {
   workersAITextStream
 } from "./helpers";
 
+const encoder = new TextEncoder();
+
 /** A thought signature: opaque, but base64, as pi-ai checks before replaying one. */
 const SIGNATURE = "c2lnbmF0dXJlLTE=";
 
@@ -59,6 +61,19 @@ function geminiText(text = "Hi there"): Record<string, unknown> {
     responseId: "resp-1",
     usageMetadata: USAGE
   };
+}
+
+/** A streamed piece of text, before the one that finishes the answer. */
+function geminiTextDelta(text: string): Record<string, unknown> {
+  return {
+    candidates: [{ content: { parts: [{ text }], role: "model" }, index: 0 }],
+    responseId: "resp-1"
+  };
+}
+
+/** One Generate Content event, framed as Vertex frames it: `\r\n\r\n`. */
+function geminiEvent(answer: Record<string, unknown>): string {
+  return `data: ${JSON.stringify(answer)}\r\n\r\n`;
 }
 
 /** A streamed answer: a thought summary, then the text. */
@@ -278,6 +293,98 @@ describe("pi-ai: Gemini on /run through the binding", () => {
       },
       { text: "Hi there", type: "text" }
     ]);
+  });
+
+  // Every streamed `/run` answer names its run, so the transport reads it
+  // through the resume wrapper, which has to split Gemini's `\r\n\r\n`.
+  it("passes the first delta on while the stream that names its run is still open", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Never left hanging: a wrapper that holds the event back sees the rest.
+    const fallback = setTimeout(release, 2000);
+    let released = false;
+    void held.then(() => {
+      released = true;
+    });
+    const binding = fakeBinding(() => {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (sent++ === 0) {
+            controller.enqueue(
+              encoder.encode(geminiEvent(geminiTextDelta("Hi")))
+            );
+            return;
+          }
+          await held;
+          controller.enqueue(encoder.encode(geminiEvent(geminiText(" there"))));
+          controller.close();
+        }
+      });
+      return new Response(body, {
+        headers: {
+          "cf-aig-run-id": "run-1",
+          "content-type": "text/event-stream"
+        }
+      });
+    });
+    const ai = createAI({ binding: asAi(binding) });
+    const stream = ai.streamSimple(
+      ai("google/gemini-4-neon"),
+      userContext("hi")
+    );
+
+    let releasedAtFirstDelta: boolean | undefined;
+    for await (const event of stream) {
+      if (event.type === "text_delta" && releasedAtFirstDelta === undefined) {
+        releasedAtFirstDelta = released;
+        release();
+      }
+    }
+    clearTimeout(fallback);
+    expect(releasedAtFirstDelta).toBe(false);
+    expect((await stream.result()).content).toEqual([
+      { text: "Hi there", type: "text" }
+    ]);
+  });
+
+  it("resumes a dropped stream after the events it already received", async () => {
+    const events = [geminiTextDelta("Hi"), geminiText(" there")];
+    const binding = fakeBinding((call) => {
+      if (call.kind === "native") {
+        const from = Number(/from=(\d+)/.exec(call.endpoint)?.[1]);
+        return new Response(events.slice(from).map(geminiEvent).join(""), {
+          headers: { "content-type": "text/event-stream" }
+        });
+      }
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent++ === 0) {
+            controller.enqueue(encoder.encode(geminiEvent(events[0] ?? {})));
+            return;
+          }
+          controller.error(new TypeError("Network connection lost."));
+        }
+      });
+      return new Response(body, {
+        headers: {
+          "cf-aig-run-id": "run-1",
+          "content-type": "text/event-stream"
+        }
+      });
+    });
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.streamSimple(ai("google/gemini-4-neon"), userContext("hi"))
+    );
+
+    expect(message.content).toEqual([{ text: "Hi there", type: "text" }]);
+    expect(
+      binding.native.map((call) => `${call.provider}/${call.endpoint}`)
+    ).toEqual(["run/run-1/resume?from=1"]);
   });
 
   it("still reads a whole answer in the REST API's envelope", async () => {
