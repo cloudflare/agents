@@ -2,6 +2,12 @@
 
 ## 0.25.1
 
+This release fixes tools returned from `beforeTurn`, gives tools and tool hooks the turn's earlier steps again, and keeps the files of evicted media and fetched responses inside their own folders.
+
+### Upgrading
+
+1. **Update `agents` to 0.35.1** with Think. Think now requires `agents` >=0.35.1.
+
 ### Patch Changes
 
 - [#3993](https://github.com/cloudflare/agents/pull/3993) [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
