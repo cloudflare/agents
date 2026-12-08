@@ -288,7 +288,7 @@ export async function addMcpServer<T extends McpRpcAgent>(
   if (typeof httpOptions === "object" && httpOptions !== null) {
     callbackHost = httpOptions.callbackHost;
     callbackPath = httpOptions.callbackPath;
-    prefix = normalizePrefix(httpOptions.agentsPrefix ?? "agents");
+    prefix = httpOptions.agentsPrefix ?? "agents";
     resolved = {
       client: httpOptions.client,
       transport: httpOptions.transport,
@@ -296,7 +296,7 @@ export async function addMcpServer<T extends McpRpcAgent>(
     };
   } else {
     callbackHost = httpOptions;
-    prefix = normalizePrefix(agentsPrefix ?? "agents");
+    prefix = agentsPrefix ?? "agents";
     resolved = options;
   }
 
@@ -317,6 +317,9 @@ export async function addMcpServer<T extends McpRpcAgent>(
       callbackHost = `${url.protocol}//${url.host}`;
     }
   }
+
+  // Untyped callers may pass a non-string; it is used as it is.
+  if (typeof prefix === "string") prefix = normalizePrefix(prefix);
 
   // Needed for OAuth, optional for servers without it.
   let callbackUrl: string | undefined;

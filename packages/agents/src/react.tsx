@@ -799,9 +799,9 @@ export function useAgent<State>(options: UseAgentOptions<unknown>): Omit<
         path: combinedPath || undefined,
         query: socketQuery,
         ...restOptions,
-        ...(options.prefix === undefined
-          ? {}
-          : { prefix: normalizePrefix(options.prefix) }),
+        ...(typeof options.prefix === "string"
+          ? { prefix: normalizePrefix(options.prefix) }
+          : {}),
         ...reconnectTimingFor(restOptions, reconnectTiming),
         ...socketClass,
         shouldReconnectOnClose: classifyReconnect

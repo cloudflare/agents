@@ -673,9 +673,9 @@ export class AgentClient<
           room: options.name || "default",
           path: options.path,
           ...options,
-          ...(options.prefix === undefined
-            ? {}
-            : { prefix: normalizePrefix(options.prefix) }),
+          ...(typeof options.prefix === "string"
+            ? { prefix: normalizePrefix(options.prefix) }
+            : {}),
           ...reconnectTimingFor(options, timingDefaults),
           ...socketClass,
           shouldReconnectOnClose: classifyReconnect
@@ -969,9 +969,9 @@ export function agentFetch(opts: AgentClientFetchOptions, init?: RequestInit) {
       prefix: "agents",
       room: opts.name || "default",
       ...opts,
-      ...(opts.prefix === undefined
-        ? {}
-        : { prefix: normalizePrefix(opts.prefix) })
+      ...(typeof opts.prefix === "string"
+        ? { prefix: normalizePrefix(opts.prefix) }
+        : {})
     },
     init
   );
