@@ -1115,6 +1115,43 @@ describe("useAgent hook", () => {
       expect(onIdentity).toHaveBeenCalledWith(instanceName, "test-state-agent");
     });
 
+    it("should drop a trailing slash from prefix", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+      const instanceName = `prefix-trailing-slash-hook-${Date.now()}`;
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "TestStateAgent",
+              name: instanceName,
+              host,
+              protocol,
+              // The path is /agents/test-state-agent/..., not
+              // /agents//test-state-agent/..., which routeAgentRequest
+              // does not match
+              prefix: "agents/",
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      expect(onIdentity).toHaveBeenCalledWith(instanceName, "test-state-agent");
+    });
+
     it("should connect to the site root when basePath is /", async () => {
       const { host, protocol } = getTestWorkerHost();
       const onIdentity = vi.fn();

@@ -70,11 +70,13 @@ export function normalizeBasePath(basePath: string): string {
 }
 
 /**
- * Drop the leading slashes from a client `prefix` or an MCP `agentsPrefix`,
- * for the same reason as `normalizeBasePath`. A prefix made only of slashes
- * is returned unchanged: no `routeAgentRequest` prefix matches it, with the
- * slashes or without them.
+ * Drop the leading and trailing slashes from a client `prefix` or an MCP
+ * `agentsPrefix`. The URL is built as `host/${prefix}/agent/name`, so a
+ * slash at either end would make an empty segment (`//agents/...` or
+ * `/agents//...`), which `routeAgentRequest` does not match. A prefix made
+ * only of slashes is returned unchanged: no `routeAgentRequest` prefix
+ * matches it, with the slashes or without them.
  */
 export function normalizePrefix(prefix: string): string {
-  return prefix.replace(/^\/+/, "") || prefix;
+  return prefix.replace(/^\/+|\/+$/g, "") || prefix;
 }

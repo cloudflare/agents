@@ -83,7 +83,7 @@ describe("A user clicking authorization links", () => {
   });
 });
 
-describe("An app whose agentsPrefix starts with a slash", () => {
+describe("An app whose agentsPrefix starts or ends with a slash", () => {
   it("gets a callback URL with one slash, and the callback is handled", async () => {
     const agent = await newAgent();
     const added = await agent.connectServer(MCP_URL, {
@@ -94,6 +94,24 @@ describe("An app whose agentsPrefix starts with a slash", () => {
 
     const callback = server.authorize(added.authUrl);
     // Not //agents/..., which routeAgentRequest does not match
+    expect(new URL(callback).pathname).toBe(
+      `/agents/mcp-integration-agent/${agentName(agent)}/callback`
+    );
+    expect(await followCallback(callback)).toEqual({ authorized: true });
+    await agent.settle();
+    expect((await agent.server(added.id))?.state).toBe("ready");
+  });
+
+  it("drops a trailing slash from the callback URL, and the callback is handled", async () => {
+    const agent = await newAgent();
+    const added = await agent.connectServer(MCP_URL, {
+      callbackHost: CLIENT_ORIGIN,
+      agentsPrefix: "agents/"
+    });
+    if (added.state !== "authenticating") throw new Error("expected a link");
+
+    const callback = server.authorize(added.authUrl);
+    // Not /agents//..., which routeAgentRequest does not match
     expect(new URL(callback).pathname).toBe(
       `/agents/mcp-integration-agent/${agentName(agent)}/callback`
     );
