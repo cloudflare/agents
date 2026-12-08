@@ -15,9 +15,10 @@
  * React's commit loop, not from the transport.
  */
 import type { UIMessage } from "ai";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render as _render } from "vitest-browser-react";
-import { useAgentChat } from "../chat/react";
+import { useAgentChat, type OnToolCallCallback } from "../chat/react";
 import type { useAgent } from "../react";
 
 const render: typeof _render = async (...args) => {
@@ -97,12 +98,47 @@ function replayFrames(requestId: string, deltaCount: number) {
 
 type Harness = {
   read: (id: string) => string | null | undefined;
+  send: (text: string) => void;
   sentMessages: string[];
   target: EventTarget;
 };
 
-async function mount(name: string): Promise<Harness> {
+type MountOptions = {
+  onToolCall?: OnToolCallCallback;
+  /**
+   * Called from the effects of a child of the component that calls the
+   * hook, at the first render whose status is `submitted`. React runs a
+   * child's effects before its parent's, so this runs after that render is
+   * committed and before the hook's own effects for it.
+   */
+  onSubmittedCommitted?: (target: EventTarget) => void;
+};
+
+function OnSubmittedCommitted({
+  status,
+  run
+}: {
+  status: string;
+  run: () => void;
+}) {
+  useEffect(() => {
+    if (status === "submitted") run();
+  }, [status, run]);
+  return null;
+}
+
+async function mount(
+  name: string,
+  options: MountOptions = {}
+): Promise<Harness> {
   const { agent, sentMessages, target } = createFakeAgent(name);
+  let ranOnSubmitted = false;
+  const runOnSubmitted = () => {
+    if (ranOnSubmitted) return;
+    ranOnSubmitted = true;
+    options.onSubmittedCommitted?.(target);
+  };
+  let sendMessage: ((text: string) => void) | undefined;
 
   function TestComponent() {
     const chat = useAgentChat({
@@ -110,8 +146,10 @@ async function mount(name: string): Promise<Harness> {
       getInitialMessages: null,
       messages: [
         { id: "u1", parts: [{ text: "hi", type: "text" }], role: "user" }
-      ] as UIMessage[]
+      ] as UIMessage[],
+      onToolCall: options.onToolCall
     });
+    sendMessage = (text) => void chat.sendMessage({ text });
     const assistantText = chat.messages
       .filter((m) => m.role === "assistant")
       .flatMap((m) => m.parts)
@@ -123,6 +161,7 @@ async function mount(name: string): Promise<Harness> {
         <div data-testid="status">{chat.status}</div>
         <div data-testid="error">{String(chat.error?.message ?? "")}</div>
         <div data-testid="chars">{assistantText.length}</div>
+        <OnSubmittedCommitted status={chat.status} run={runOnSubmitted} />
       </div>
     );
   }
@@ -131,6 +170,7 @@ async function mount(name: string): Promise<Harness> {
   return {
     read: (id) =>
       container.querySelector(`[data-testid="${id}"]`)?.textContent ?? null,
+    send: (text) => sendMessage?.(text),
     sentMessages,
     target
   };
@@ -249,6 +289,43 @@ describe("#1913 — resume replay burst", () => {
     });
   });
 
+  it("keeps replayed content when the socket closes after the resume's status is drawn", async () => {
+    // On a slow browser the close can arrive after React draws the resume's
+    // `submitted` status and before the hook's effects for that render run.
+    // It is still a reconnect, not an error. This puts the close exactly
+    // there, so the test does not depend on the machine's speed.
+    const h = await mount("replay-close-before-effects", {
+      onSubmittedCommitted: (target) => {
+        for (const frame of replayFrames("req-late", 120)) {
+          dispatch(target, frame);
+        }
+        target.dispatchEvent(new Event("close"));
+      }
+    });
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+
+    dispatch(h.target, { id: "req-late", type: RESUMING });
+    // The socket is back. The tab asks again only once the cut resume has
+    // ended, so by then the close has had its full effect.
+    await vi.waitFor(() => expect(h.read("chars")).not.toBe("0"));
+    h.target.dispatchEvent(new Event("open"));
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(2)
+    );
+
+    expect({
+      chars: h.read("chars"),
+      error: h.read("error"),
+      status: h.read("status")
+    }).toEqual({
+      chars: String(expectedChars(120)),
+      error: "",
+      status: "submitted"
+    });
+  });
+
   it("keeps replayed content when the resumed turn ends in an error", async () => {
     const h = await mount("replay-error");
     await vi.waitFor(() =>
@@ -331,5 +408,79 @@ describe("#1913 — resume replay burst", () => {
       error: "",
       status: "ready"
     });
+  });
+});
+
+describe("a request this tab sends while it reconnects to a cut reply", () => {
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+    cleanup();
+  });
+
+  it("gets its tool calls to onToolCall before the reconnect is answered", async () => {
+    // The tab holds `onToolCall` while the reply that was cut may still be
+    // running on the server. Server turns run one at a time, so a request
+    // the tab sends runs after it, and the new reply's tool calls are the
+    // page's to run, also while the reconnect waits for its answer.
+    const toolCalls: string[] = [];
+    const h = await mount("send-while-reconnecting", {
+      onToolCall: ({ toolCall }) => {
+        toolCalls.push(toolCall.toolCallId);
+      }
+    });
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+
+    dispatch(h.target, { id: "req-cut", type: RESUMING });
+    for (const frame of replayFrames("req-cut", 3)) {
+      dispatch(h.target, frame);
+    }
+    await vi.waitFor(() =>
+      expect(h.read("chars")).toBe(String(expectedChars(3)))
+    );
+    h.target.dispatchEvent(new Event("close"));
+    h.target.dispatchEvent(new Event("open"));
+    // The reconnect asks for the cut reply; no answer comes in this test.
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(2)
+    );
+
+    h.send("where am I?");
+    let requestId: string | undefined;
+    await vi.waitFor(() => {
+      const request = h.sentMessages
+        .map((m) => JSON.parse(m) as { id?: string; type?: string })
+        .find((m) => m.type === "cf_agent_use_chat_request");
+      expect(request?.id).toBeDefined();
+      requestId = request?.id;
+    });
+    const respond = (body: Record<string, unknown> | null) =>
+      dispatch(h.target, {
+        body: body ? JSON.stringify(body) : "",
+        done: body === null,
+        id: requestId,
+        type: CHAT_RESPONSE
+      });
+    respond({ messageId: "asst-2", type: "start" });
+    respond({
+      input: {},
+      toolCallId: "tc-client",
+      toolName: "getLocation",
+      type: "tool-input-available"
+    });
+    respond({ type: "finish" });
+    respond(null);
+
+    await vi.waitFor(() => expect(toolCalls).toEqual(["tc-client"]));
   });
 });
