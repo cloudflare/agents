@@ -40,15 +40,6 @@ do not get the hook yet. If one needs to shape failure responses, it can join
 the same dispatch the way `onRequest` does: first response wins, then the
 host.
 
-Only `fetch` has a hook that chooses a failure response, because only `fetch`
-has a caller waiting for one. The other entry points have no response to
-choose. A failed alarm rethrows so that the platform retries it, except for a
-memory-limit reset, which the memory-limit circuit breaker handles instead. A
-failed WebSocket message is logged and dropped. A job's final failure goes to
-its capability's `onJobError`, if it has one, which decides the job's outcome;
-otherwise the job completes. A new entry point gets a hook that chooses a
-response only if a caller waits for its result.
-
 A failed Agent request (from `onStart`, `onRequest`, or `onConnect`) passes
 through two hooks: `onError` observes it and can replace it by throwing, then,
 if `onError` returns, the original error continues to `onFetchError`, which
@@ -66,21 +57,7 @@ host) returns immediately instead of waiting on itself; an async-context marker
 tells those nested calls apart from independent ones. `lifecycle.isStarted()`
 reports whether startup has finished.
 
-## What is a capability
-
-Code is a capability when it needs its own storage (tables, keys), or an alarm
-or scheduled work (it pushes Lifecycle jobs or must be woken). Anything else is
-a plain internal module: functions or a small class that takes what it needs.
-A harness is a capability too, as the unit a host installs
-([rfc-capability-instances.md](./rfc-capability-instances.md)).
-
 ## Alarm ownership and scheduling
-
-Capabilities publish best-effort telemetry through
-`this.lifecycle.events.emit()`. Lifecycle sends plain Lifecycle Object events to
-the existing diagnostics channels. Agent adapts the terminal sink to its
-existing observability implementation. The bus is not durable; a capability
-that requires guaranteed delivery owns an outbox.
 
 Capability hooks and capability-event delivery run outside
 ambient host context.
@@ -89,10 +66,6 @@ the host invocation boundary in Lifecycle Object or Agent context as
 appropriate.
 
 ## Testing capabilities
-
-Capabilities are testable at every layer without module mocks or fake
-services. Harness Durable Objects live one-per-capability in `tests/capabilities/`, with
-their pool-only drivers in `tests/shared/` (see `tests/capabilities/AGENTS.md`), so every capability follows the same pattern:
 
 1. **Pure domain logic** (timing parsers, selection rules) lives in
    dependency-free modules and is unit tested directly, e.g.
@@ -112,9 +85,6 @@ their pool-only drivers in `tests/shared/` (see `tests/capabilities/AGENTS.md`),
 4. **Host surface** tests exercise the capability through the complete
    `Agent` class and its public API — `tests/schedule.test.ts`, the MCP
    agent suites, and the think/ai-chat packages.
-
-A new capability should arrive with layers 2 and 3; layer 1 applies when it
-owns non-trivial pure rules.
 
 ## Host context
 
@@ -150,9 +120,3 @@ What the platform does to these sockets, measured on deployed Workers (22 Nov 20
 - A code deploy keeps them connected, and the new version serves them with the attachments the old one wrote. `ctx.abort()`, a crash or the memory-limit breaker closes all of them (the client sees 1006).
 - Idle sockets are not closed for idleness (30 minutes measured).
 - A message over 33,554,359 bytes (32 MiB less 73, measured) is dropped silently: `send()` returns normally and the peer gets nothing, not even a close. `rpc` responses go through `serializeRpcResponse` (`websockets/frame-limit.ts`), which answers an over-limit result or stream chunk with an error response for the same call, so the caller is not left waiting. That error ends the call: a `StreamingResponse` reports closed and a `ReadableStream` result is cancelled, with no further frame for the call. The check uses `WEBSOCKET_MESSAGE_BYTES` (`internal/platform-limits.ts`), 1 KiB under 32 MiB. Other senders must keep their frames under the limit themselves.
-
-## History
-
-- [Alarm coordination](./alarm-coordination.md)
-- [Durable Object lifecycle composition](./rfc-durable-object-lifecycle.md)
-- [Tasks (née Fibers): durable replayable execution as a Lifecycle capability](./rfc-fibers.md)

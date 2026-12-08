@@ -73,32 +73,6 @@ The single-key approach (`_cf_readonly` alongside user keys) is simpler, handles
 
 ## Caveats
 
-### Side effects in callables still run
-
-The readonly check happens inside `this.setState()`, not at the start of the callable. If a method does work before calling `setState()`, that work still executes:
-
-```typescript
-@callable()
-async processOrder(orderId: string) {
-  await sendEmail(orderId);      // runs
-  await chargePayment(orderId);  // runs
-  this.setState({ ... });        // throws — but damage is done
-}
-```
-
-The recommended pattern is to put the state write first:
-
-```typescript
-@callable()
-async processOrder(orderId: string) {
-  this.setState({ ... });        // throws immediately for readonly
-  await sendEmail(orderId);      // only runs if setState succeeded
-  await chargePayment(orderId);
-}
-```
-
-This is an inherent tradeoff of enforcing at the `setState` level rather than at the RPC handler level. We chose this approach because it doesn't require developers to annotate every callable, and most callables are simple state machines where `setState` is the primary operation. For the rare case of callables with expensive side effects, the "state write first" pattern is straightforward.
-
 ### Readonly is per-connection, not per-user
 
 There's no built-in mapping from readonly status to user identity. If a user opens two tabs — one readonly, one writable — they have full write access from the second tab. Authentication and authorization are the developer's responsibility; readonly connections are a transport-level primitive.

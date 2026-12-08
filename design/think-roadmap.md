@@ -26,16 +26,6 @@ Think has shipped as an experimental package. Treat the sections below as design
 | **4** | Durability (`chatRecovery`, `onChatRecovery`)              | **Done** | —          |
 | **5** | Polish (`messageConcurrency`, `resetTurnState`)            | **Done** | —          |
 
-## Table of Contents
-
-3. [What Think Has That AIChatAgent Doesn't](#what-think-has-that-aichatagent-doesnt)
-4. [Remaining Gaps](#remaining-gaps)
-5. [Deliberately Skipped](#deliberately-skipped)
-6. [Client-Side Improvements](#client-side-improvements)
-7. [Open Questions](#open-questions)
-
----
-
 ## What Think Has That AIChatAgent Doesn't
 
 These are genuine advantages — features Think provides that AIChatAgent does not:

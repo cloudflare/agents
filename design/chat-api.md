@@ -1,26 +1,5 @@
 # Chat API Analysis: AIChatAgent + useAgentChat
 
-A critical analysis of the current `@cloudflare/ai-chat` API surface — both the server-side `AIChatAgent` class and the client-side `useAgentChat` React hook. Identifies pain points, awkward patterns, missing capabilities, and opportunities for improvement.
-
-Related:
-
-- [think-vs-aichat.md](./think-vs-aichat.md) — feature gap analysis between Think and AIChatAgent
-- [sessions.md](./sessions.md) — Session integration design for Think
-- [think-roadmap.md](./think-roadmap.md) — completed implementation plan, kept as a historical record
-
----
-
-## Table of Contents
-
-2. [What Works Well](#what-works-well)
-3. [Server-Side Issues](#server-side-issues)
-4. [Client-Side Issues](#client-side-issues)
-5. [Cross-Cutting Issues](#cross-cutting-issues)
-6. [Implications for Think](#implications-for-think)
-7. [Summary: Prioritized Improvements](#summary-prioritized-improvements)
-
----
-
 ## What Works Well
 
 ### Tool execution model
@@ -369,14 +348,6 @@ See [think-vs-aichat.md](./think-vs-aichat.md) for the full gap analysis. The hi
 - `continueLastTurn()` (continuation as message append)
 - `saveMessages()` (programmatic turn entry)
 - `onChatResponse` (post-turn lifecycle hook)
-
-### What Think should NOT adopt
-
-1. **The `onFinish` parameter.** If Think adds post-turn metadata, it should go through `onChatResponse` or a dedicated hook, not a callback parameter.
-
-2. **The `Response` return type.** Think's `StreamableResult` is the right abstraction. If backward compat with `Response` is needed, accept both via duck typing.
-
-3. **Deprecated-on-arrival options.** Think should not add `tools` (client tool schemas in hook), `toolsRequiringConfirmation`, or `experimental_automaticToolResolution`. The `onToolCall` + `needsApproval` pattern is the right API.
 
 ### Where Think can lead
 
