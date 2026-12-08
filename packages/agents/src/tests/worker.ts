@@ -388,6 +388,15 @@ import {
   TestMcpAgent as McpAgentImpl
 } from "./agents";
 
+/** The history `/get-messages` returns, for a chat socket at the site root. */
+const SITE_ROOT_MESSAGES = [
+  {
+    id: "site-root-message",
+    role: "user",
+    parts: [{ type: "text", text: "hello from the site root" }]
+  }
+];
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -498,6 +507,14 @@ export default {
         { pathname: url.pathname },
         { headers: { "Access-Control-Allow-Origin": "*" } }
       );
+    }
+
+    // The chat history for a socket at the site root: useAgentChat's default
+    // loader adds /get-messages to the socket's path.
+    if (url.pathname === "/get-messages") {
+      return Response.json(SITE_ROOT_MESSAGES, {
+        headers: { "Access-Control-Allow-Origin": "*" }
+      });
     }
 
     return (
