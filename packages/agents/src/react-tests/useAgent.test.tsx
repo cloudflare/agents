@@ -1044,6 +1044,41 @@ describe("useAgent hook", () => {
       expect(onIdentity).toHaveBeenCalledWith("auth-user", "test-state-agent");
     });
 
+    it("should drop a leading slash from basePath", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+      const instanceName = `basepath-slash-hook-${Date.now()}`;
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "ignored",
+              host,
+              protocol,
+              // The path is /agents/..., not //agents/..., which
+              // routeAgentRequest does not match
+              basePath: `/agents/test-state-agent/${instanceName}`,
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      expect(onIdentity).toHaveBeenCalledWith(instanceName, "test-state-agent");
+    });
+
     it("should connect to the site root when basePath is /", async () => {
       const { host, protocol } = getTestWorkerHost();
       const onIdentity = vi.fn();
