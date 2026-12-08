@@ -13,7 +13,11 @@ import type {
 } from "./serializable";
 import { MessageType } from "./types";
 import { reconnectDefaults, reconnectTimingFor } from "./reconnect-timing";
-import { camelCaseToKebabCase, isInternalJsStubProp } from "./utils";
+import {
+  camelCaseToKebabCase,
+  isInternalJsStubProp,
+  normalizeBasePath
+} from "./utils";
 import {
   boundCapnWebSocket,
   type CapnWebSocket
@@ -655,9 +659,9 @@ export class AgentClient<
     const timingDefaults = reconnectDefaults();
     const socketOptions = options.basePath
       ? {
-          basePath: options.basePath,
           path: options.path,
           ...options,
+          basePath: normalizeBasePath(options.basePath),
           ...reconnectTimingFor(options, timingDefaults),
           ...socketClass,
           shouldReconnectOnClose: classifyReconnect
@@ -947,7 +951,10 @@ export function agentFetch(opts: AgentClientFetchOptions, init?: RequestInit) {
   // When basePath is set, room/party aren't used by PartySocket (basePath replaces the URL)
   if (opts.basePath) {
     return PartySocket.fetch(
-      { basePath: opts.basePath, ...opts } as unknown as PartyFetchOptions,
+      {
+        ...opts,
+        basePath: normalizeBasePath(opts.basePath)
+      } as unknown as PartyFetchOptions,
       init
     );
   }

@@ -39,7 +39,7 @@ import {
 } from "./websockets/transport-protocol";
 import { buildSubAgentPathUnchecked } from "./sub-routing";
 import { SOCKET_ADDRESS_PENDING } from "./socket-address";
-import { camelCaseToKebabCase } from "./utils";
+import { camelCaseToKebabCase, normalizeBasePath } from "./utils";
 import { MessageType } from "./types";
 
 export type { AgentTransport } from "./websockets/transport-protocol";
@@ -780,10 +780,10 @@ export function useAgent<State>(options: UseAgentOptions<unknown>): Omit<
 
   const socketOptions = options.basePath
     ? {
-        basePath: options.basePath,
         path: combinedPath || undefined,
         query: socketQuery,
         ...restOptions,
+        basePath: normalizeBasePath(options.basePath),
         ...reconnectTimingFor(restOptions, reconnectTiming),
         ...socketClass,
         shouldReconnectOnClose: classifyReconnect

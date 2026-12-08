@@ -907,6 +907,7 @@ describe("AgentClient", () => {
         agent: "ignored", // Should be ignored when basePath is set
         host,
         protocol: protocol === "ws" ? "http" : "https",
+        // A leading slash is dropped, so the path is /agents/..., not //agents/...
         basePath: "/agents/test-state-agent/basepath-test/state"
       });
 
@@ -1229,6 +1230,7 @@ describe("AgentClient", () => {
         agent: "ignored",
         host,
         protocol,
+        // A leading slash is dropped, so the path is /agents/..., not //agents/...
         basePath: "/agents/test-state-agent/basepath-ws-test"
       });
 
