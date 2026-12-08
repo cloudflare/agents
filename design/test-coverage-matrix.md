@@ -5,11 +5,6 @@ lists, and release-gate reasoning live in
 [`rfc-chat-recovery-foundation.md`](./rfc-chat-recovery-foundation.md) (§Testing
 strategy, Layers 1–6).
 
-## How to use / maintain this doc
-
-- When you `skip`/quarantine a test, add it to [Skipped & quarantined](#skipped--quarantined-test-debt)
-  with a reason and a target layer — don't let it rot silently.
-
 ## Layer model (recap)
 
 | Layer   | Name                            | Runtime                                                        | Where                                                      | Runs in                                       |
@@ -79,14 +74,6 @@ limitations.
 > (`think/src/react-tests/stream-resume.test.tsx`, in the default `test` run), so
 > it needs **no** new Playwright/`nightly.yml` job — unlike the original plan's
 > Vite+Playwright sketch.
-
-### Already-good patterns to keep
-
-- ai-chat Playwright jobs split deterministic vs Workers-AI suites, each with a
-  Playwright `globalTimeout` < the 30-min job ceiling, so a flaky edge can't sink
-  the deterministic signal or produce a no-output cancel.
-- Deployed jobs are opt-in (`schedule` / repo var / `workflow_dispatch`), keeping
-  billable runs off PRs.
 
 ## History
 

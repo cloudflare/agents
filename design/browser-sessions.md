@@ -12,10 +12,6 @@ Keeping the browser alive is the host's job. Every run should land in the same b
 
 A `Browser` is one browser that outlives agent runs. It powers `browserTool`, which lets the model drive the browser by writing CDP code ([browser-tools.md](./browser-tools.md#persistent-browser-tool)). The host can also use it directly.
 
-### The host observer
-
-- **A provider must say whether a second connection reaches the same browser.** Browser Run's does: it accepts several connections to one session. Kitesurf's doesn't: a Kitesurf browser is its WebSocket, so a second socket would be a second browser. `browserRun()` is the only `Browser` provider today; a provider added later has to declare this, and `Browser` must skip the observer when it can't have one.
-
 ## Key decisions
 
 - **The model still writes raw CDP.** A typed set of browser actions was prototyped and parked until tests show it beats raw CDP (see the `park/browser-interaction-contract` branch).

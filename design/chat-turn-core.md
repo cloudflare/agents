@@ -193,9 +193,3 @@ On Anthropic's own API (Claude Opus 5.5, Opus 5, Sonnet 5, Opus 4.8, Sonnet 4.5)
 The core is composed into each host, not inherited, and the two classes were converged on it before either moves onto `ThinkHarness`. What that gave up, from the RFC's alternatives:
 
 **A shared base class.** `AIChatAgent` and `Think` would extend a common `ChatAgent`. It makes every shared method part of each class's inheritance chain, where subclasses can override it, and it ties the core to `Agent`. `ThinkHarness` is a Lifecycle capability and could never use it. Composition keeps the core usable from a capability.
-
-## History
-
-- [rfc-chat-turn-core.md](./rfc-chat-turn-core.md): the accepted proposal, with the problem, the phases as planned, the first twelve differences (D1 to D12) and the alternatives.
-- [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md): the recovery engine the turn core's Phase 4 builds on.
-- [rfc-think-turns.md](./rfc-think-turns.md): `TurnSpec` and `_admitTurn`, the starting shape for one admission path.

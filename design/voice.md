@@ -1,9 +1,5 @@
 # Voice Pipeline — Design (Experimental)
 
-> **Status: experimental.** The voice API is in `agents/voice` and will break between releases. See `docs/agents/voice.md` for user-facing docs.
-
-How the voice pipeline works and why it is built this way.
-
 ## Architecture
 
 ### Why WebSocket-native (no SFU)

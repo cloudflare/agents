@@ -68,8 +68,6 @@ The actors library has a `tryWhile(condition, fn)` that retries as long as a con
 
 Once a Durable Object is reset (`ctx.abort()`, a crash, the memory-limit breaker, a code update), every call through a stub obtained before the reset rejects with the same error, on that request and on later ones. A new stub from the namespace works at once. An error the callee throws itself does not break a stub. (Measured on a deployed Worker, 22 Nov 2026.)
 
-So code that retries a call, or keeps a stub for a long time, must open a new stub after a failure.
-
 ## Tradeoffs
 
 **Queue callbacks still dequeue on failure.** After all retry attempts are exhausted, the task is dequeued. We do not have a dead-letter queue. If a task fails permanently, it is logged and routed through `onError()`, but the item is removed. This matches the existing behavior (before retries, tasks were dequeued immediately after one attempt). A dead-letter mechanism could be added later.

@@ -11,12 +11,6 @@ capability implemented `getNextAlarm()` and `onAlarm()` and Scheduler was
 deliberately reversed: Lifecycle is now the general work service, and
 capabilities push jobs instead of contributing wake times.
 
-## Domain model
-
-- **Physical alarm** — the single timestamp stored by the Durable Object
-  runtime. Only Lifecycle reads or writes it, always derived from queue
-  state; queue mutations re-arm it automatically.
-
 ## How the alarm is derived
 
 Startup also runs a wake check: when the queue holds jobs and no alarm is set,

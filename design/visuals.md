@@ -6,11 +6,8 @@ The playground (and eventually all examples) uses [Kumo](https://kumo-ui.com/), 
 
 ### Standard UI patterns
 
-Each example includes these UI elements, inlined per-example rather than from a shared package:
-
 | Pattern               | Source              | Purpose                                                                           |
 | --------------------- | ------------------- | --------------------------------------------------------------------------------- |
-| `CloudflareLogo`      | `@cloudflare/kumo`  | Cloudflare logo component with glyph/full variants                                |
 | `ModeToggle`          | Inlined per example | Light/dark toggle using `localStorage` + `data-mode` attribute                    |
 | `ConnectionIndicator` | Inlined per example | Colored dot + label for WebSocket state (`connecting`/`connected`/`disconnected`) |
 

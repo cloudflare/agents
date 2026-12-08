@@ -57,9 +57,6 @@ read path, here, and storage keeps the full result. A cap is then a policy that 
 month without having destroyed anything, which is the same reason retention lives with hosts rather
 than with the store.
 
-Sessions stays lossless; context shapes. That line holds everywhere else in the design and it holds
-here.
-
 ## Open questions
 
 - Interaction with prompt caching: a cap that trims at a _sliding_ boundary rewrites the prompt

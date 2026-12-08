@@ -1,10 +1,5 @@
 # Think Durable Submissions
 
-Durable programmatic chat turns for `Think`, exposed through
-`submitMessages()`.
-
-**Status:** implemented.
-
 ## Problem
 
 `saveMessages()` injects messages and waits for the model turn to finish. That

@@ -28,17 +28,7 @@ Six named rules define what a job owner can and cannot rely on:
    owner's job; a push whose id belongs to another owner throws instead
    of clobbering. (Tasks additionally prefixes its wake jobs `task:` so
    caller-selected run ids stay inside its own namespace.)
-2. **Dispatch must be bounded.** The event loop drives due jobs inline
-   and in order, so one long `onJob` delays every other job on the
-   object — this is the queue's biggest behavioral bet, learned the hard
-   way in the chat replatform. Detach unbounded work (start it, persist
-   durable evidence, return) rather than awaiting it in the hook. The
-   driver cannot safely abandon owner code, so the rule is enforced by
-   visibility: a dispatch that outlives the job's `hungTimeoutSeconds`
-   (default 30s) logs a warning and emits `job:slow_dispatch`. Work that must
-   continue after a bounded handoff registers its promise with
-   `trackAlarmWork()` so it remains part of the current alarm's breaker domain.
-3. **Newer pushes win over drive results.** Every change of a job's
+2. **Newer pushes win over drive results.** Every change of a job's
    durable intent (`push()`, `reschedule()`, `cancel()`, the breaker's
    retimes), and a takeover of a hung single-flight job, bumps its
    in-memory revision, which exists only while a dispatch of that job is
@@ -54,7 +44,7 @@ Six named rules define what a job owner can and cannot rely on:
    pushed mid-drive. Owners that both push and return outcomes for the
    same job (Tasks) should derive both from the same durable state so
    they always agree.
-4. **A reset stops the drive loop; a transient failure holds back only
+3. **A reset stops the drive loop; a transient failure holds back only
    its owner.** A superseded isolate, a storage reset or a memory-limit
    reset condemns the isolate: the driver preserves the failing job and
    re-throws, and the remaining due jobs wait for a fresh invocation (or
@@ -74,7 +64,7 @@ Six named rules define what a job owner can and cannot rely on:
    being held; their job may be their only wake. Before this rule, one
    such job stopped every job behind it, of every owner, for as long as the
    downstream kept failing.
-5. **Unreported attempts are counted durably.** Before each dispatch
+4. **Unreported attempts are counted durably.** Before each dispatch
    attempt the driver adds one to the row's `attempts` column and yields
    one macrotask so the write starts; when the attempt ends in any way the
    driver sees (a result, an application error, a platform failure) it
@@ -98,7 +88,7 @@ Six named rules define what a job owner can and cannot rely on:
    is tried again, so a job that keeps resetting the isolate (a memory-limit
    reset takes every job in flight with it) no longer holds other owners
    back until it is given up.
-6. **A job whose owner is not installed is kept.** The owner may come back
+5. **A job whose owner is not installed is kept.** The owner may come back
    (a rollback, a capability installed conditionally), and the job may be
    its only record of the work. The driver does not claim it and writes
    nothing to it, so its time, attempts and hold survive and its owner's
@@ -111,10 +101,3 @@ Six named rules define what a job owner can and cannot rely on:
    removes it; until it does, each leftover wakes the object once per
    hold. Exhaustion and the hold limit emit `job:exhausted` and
    `job:hold_limit`, so a host can count crash loops.
-
-Everything else about drive order — in particular the interleaving of
-different owners' jobs within one alarm cycle — is unspecified. Owners may
-not depend on cross-owner ordering; lanes, fairness, or parallel dispatch
-of independent owners can arrive later without a contract change. At-least-once
-delivery is the only delivery guarantee: a crash between a job's side
-effects and its outcome re-runs the job, so `onJob` must be replay-safe.

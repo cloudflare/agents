@@ -1,11 +1,5 @@
 # Think
 
-An opinionated `Agent` base class for AI assistants. Think owns the chat lifecycle — the agentic loop, message persistence, streaming, client tools, resumable streams, durable recovery, and extensions — on Durable Object SQLite.
-
-**Status:** experimental (`@cloudflare/think`).
-
-This file records how Think is put together and why. For API usage see [`docs/think/index.md`](../docs/think/index.md) and the pages it links; for recovery behavior shared with `AIChatAgent` see [`docs/agents/chat-agents.md#stream-recovery`](../docs/agents/chat-agents.md#stream-recovery).
-
 ## Problem
 
 Every chat agent needs the same infrastructure: durable message storage, streaming with cancellation, a tool loop with step limits, client-side tools and approvals, stream resumption after reconnect, and recovery when the Durable Object is evicted mid-turn. `Agent` provides the Durable Object primitives but no opinion on how to run a chat. `AIChatAgent` provides the protocol plumbing but leaves the model call to the subclass.
@@ -88,9 +82,3 @@ Extension Workers loaded through `WorkerLoader` can only receive `Fetcher` / `Se
 ## Inspiration
 
 Think's design — skills, extensions, tree-structured sessions, compaction, and context engineering — was inspired by [pi](https://pi.dev), a minimal terminal coding agent by Mario Zechner / Earendil Inc.
-
-## History
-
-- [think-roadmap.md](./think-roadmap.md) — the original five-phase implementation plan (historical)
-- [rfc-think-multi-session.md](./rfc-think-multi-session.md) (rejected) and [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md) (accepted) — multi-chat topology
-- [workspace.md](./workspace.md) — the deprecated Shell Workspace that Think used before `@cloudflare/computer`, kept for data migration

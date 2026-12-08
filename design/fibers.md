@@ -1,7 +1,5 @@
 # Fibers
 
-**Internal.** Not a public API. Nothing new from the slim-hosts work is exposed to apps until it has shipped inside `Think` and `AIChatAgent` for a release and is shown correct ([rfc-slim-hosts.md](./rfc-slim-hosts.md#exposure)).
-
 A fiber is a closure that runs once, checkpoints with `stash()`, and hands an interruption to a recovery hook. `Agent.runFiber()`, `startFiber()`, `stash()`, `inspectFiber()`, `listFibers()`, `cancelFiber()`, `resolveFiber()`, `deleteFibers()` and the `onFiberRecovered()` hook are the public API and keep their signatures.
 
 **A fiber is a one-step [Task](./tasks.md) run.** There is no Fibers engine, table or recovery scan. `packages/agents/src/fiber-runs.ts` is a plain module with no storage of its own: two framework definitions, the functions behind Agent's fiber methods, and the one-way import of rows from older releases.

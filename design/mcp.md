@@ -12,15 +12,6 @@ Exact protocol-version strings remain at wire and conformance boundaries, but ar
 
 ## Public package boundaries
 
-Stateless server constructors and protocol helpers remain owned by `@modelcontextprotocol/server`:
-
-```ts
-import { McpServer } from "@modelcontextprotocol/server";
-import { createMcpHandler } from "agents/mcp/server";
-```
-
-Agents does not re-export `McpServer`. Keeping the ownership boundary explicit has three benefits:
-
 1. applications declare and can audit the exact SDK release they use;
 2. upstream SDK documentation and types map directly to the import;
 3. multiple installed SDK copies are less likely to be hidden behind an Agents alias.
@@ -31,8 +22,6 @@ The tradeoff is one additional import and direct peer installation. That is pref
 
 ### Client
 
-`MCPClientManager` (`src/mcp/client/manager.ts`) is the public API and the Lifecycle hooks; it decides nothing itself. It keeps one `MCPClientConnection` per server and hands every controller one `McpClientContext` (`context.ts`): the connections, the store, the lanes, storage, and the manager's events. Dependencies point one way, top to bottom:
-
 | Module                      | Owns                                                                                                                                                                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `servers.ts`                | Each server's life: register, connect, discover, restore, settle, reconnect, close, remove, migrate. `afterFailure` is the one place that decides retry or stop.                                                  |
@@ -40,7 +29,6 @@ The tradeoff is one additional import and direct peer installation. That is pref
 | `status.ts`                 | The transitions both share: stop with a recorded failure, ready, save the session                                                                                                                                 |
 | `elicitation.ts`            | Elicitation handlers and the capabilities they advertise                                                                                                                                                          |
 | `legacy-connect.ts`         | The deprecated `connect()`                                                                                                                                                                                        |
-| `server-store.ts`           | Every SQL statement over `cf_agents_mcp_servers`                                                                                                                                                                  |
 | `server-lanes.ts`           | One queue of connection work per server; re-entrant for nested calls                                                                                                                                              |
 | `authorization-turns.ts`    | One OAuth flow at a time per connection, so concurrent 401s share one client and one link                                                                                                                         |
 | `authorization-rounds.ts`   | The step-up round count, as pure functions                                                                                                                                                                        |

@@ -1,7 +1,5 @@
 # Think HITL Bridge for Durable Executions
 
-**Status:** experimental (`@cloudflare/think` + `@cloudflare/codemode`)
-
 ## Problem
 
 A `requiresApproval` connector call inside the execute tool pauses the codemode run durably. Something has to carry that pause to a human, collect the decision, and resume the run — without parking the chat turn, pinning the isolate, or inventing a second approval protocol next to the AI SDK's per-tool one.

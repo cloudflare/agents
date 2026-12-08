@@ -1,9 +1,5 @@
 # Workspace
 
-Durable file storage for Agents. A virtual filesystem backed by Durable Object SQLite with optional R2 spillover for large files. Includes symlinks, glob, diff, and streaming I/O.
-
-**Status:** deprecated (`@cloudflare/shell`). The source was removed from this repo; the last released source is at the git tag `@cloudflare/shell@0.5.0`. Agent workspaces are now a `Workspace` from [`@cloudflare/computer`](https://github.com/cloudflare/computer); Think and Agent Skills accept only that. This record describes the Shell design for anyone migrating data out of it. See [Migrating to `@cloudflare/computer`](../docs/shell/migrating-to-computer.md).
-
 ## Problem
 
 Agents that do code generation, document editing, or file management need a persistent filesystem. Durable Objects provide SQLite, but SQLite has a 2 MB row size limit and no filesystem abstraction. R2 can store large files but has per-request latency. Neither alone is a good fit for a general-purpose agent workspace.

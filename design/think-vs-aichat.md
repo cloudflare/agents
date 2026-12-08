@@ -1,7 +1,5 @@
 # Think vs AIChatAgent
 
-A comparison of `@cloudflare/think` (`Think`) and `@cloudflare/ai-chat` (`AIChatAgent`), the two chat base classes built on the Agents SDK. Both extend `Agent`, speak the same `cf_agent_chat_*` WebSocket protocol, and use the same `useAgentChat` hook implementation from `agents/chat/react`. Both are supported; [rfc-ai-chat-maintenance.md](./rfc-ai-chat-maintenance.md) records that `AIChatAgent` is first-class and not a legacy API.
-
 ## Philosophical difference
 
 **AIChatAgent is a protocol adapter.** You override `onChatMessage(onFinish, options) → Response | undefined` and are responsible for calling `streamText`, wiring tools, converting messages, and building the system prompt. AIChatAgent handles the plumbing: persistence, streaming, abort, resume, recovery, and client sync.
