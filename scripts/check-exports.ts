@@ -110,7 +110,7 @@ async function main() {
     );
     if (unbuilt) {
       console.error(
-        "Files under dist/ are built output: run `pnpm run build` first, then check again."
+        "Files under dist/ are built output. `pnpm run check` and `pnpm run check:exports` build the packages first; if a file is still missing after that, the package's build does not write it."
       );
     }
     process.exit(1);
