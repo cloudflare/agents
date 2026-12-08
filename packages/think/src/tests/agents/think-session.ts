@@ -18803,6 +18803,24 @@ export class ThinkMediaEvictionAgent extends Think {
     };
   }
 
+  /** Write a text file to the Workspace. */
+  async writeWorkspaceFileForTest(path: string, text: string): Promise<void> {
+    await new WorkspaceFiles(this.workspace).write(path, text);
+  }
+
+  /** A Workspace file as text, or `null` when it does not exist. */
+  async readWorkspaceTextForTest(path: string): Promise<string | null> {
+    return new WorkspaceFiles(this.workspace).readText(path);
+  }
+
+  /** The names of the files in `/workspace/attachments/evicted`. */
+  async listEvictedFilesForTest(): Promise<string[]> {
+    const entries = await new WorkspaceFiles(this.workspace).list(
+      "/workspace/attachments/evicted"
+    );
+    return entries.map((entry) => entry.name);
+  }
+
   /** What the model would see for a message: the reconstructed parts. */
   async getModelVisibleTextForTest(id: string): Promise<string> {
     return JSON.stringify(await this.session.getMessage(id));
