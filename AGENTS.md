@@ -4,18 +4,6 @@
 
 Cloudflare Agents SDK — a framework for building stateful AI agents on Cloudflare Workers. This is a monorepo containing the core SDK packages, examples, guides, sites, and documentation.
 
-## Nested AGENTS.md files
-
-Some directories have their own AGENTS.md with deeper guidance:
-
-| File                        | Scope                                                                    |
-| --------------------------- | ------------------------------------------------------------------------ |
-| `packages/agents/AGENTS.md` | Core SDK internals — exports, testing, architecture                      |
-| `examples/AGENTS.md`        | Example conventions — consistency rules                                  |
-| `guides/AGENTS.md`          | Guide conventions — how guides differ from examples, README expectations |
-| `docs/AGENTS.md`            | Writing user-facing docs — Diátaxis framework, upstream sync, style      |
-| `design/AGENTS.md`          | Design records and RFCs — format, workflow, relationship to docs         |
-
 ## Setup
 
 Node 24 required. Uses pnpm workspaces with [Nx](https://nx.dev) for task orchestration, caching, and affected detection.
@@ -38,7 +26,7 @@ Example apps will normally hot reload when the dev server is running. When the d
 
 ## Testing
 
-Integration tests fake HTTP servers with [msw](https://mswjs.io), not by mocking `globalThis.fetch` or injecting a fake `fetch`. See "Faking HTTP servers in integration tests" in `packages/agents/AGENTS.md`.
+Integration tests fake HTTP servers with [msw](https://mswjs.io), not by mocking `globalThis.fetch` or injecting a fake `fetch`.
 
 ## Contributing
 
