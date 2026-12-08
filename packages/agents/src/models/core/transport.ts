@@ -32,11 +32,16 @@ interface FetchingBinding {
 /**
  * The shape of a run-path request body, and of its answer, for a model AI
  * Gateway's `/run` serves. A request in a model's native format is not
- * converted, streams included.
+ * converted, streams included. `generate-content` is Google's Generate
+ * Content format, which the catalog's Gemini models take as their own input.
  *
  * @experimental This surface is experimental and may change.
  */
-export type RunRequestFormat = "chat-completions" | "messages" | "responses";
+export type RunRequestFormat =
+  | "chat-completions"
+  | "messages"
+  | "responses"
+  | "generate-content";
 
 /** One request on the Cloudflare run path. */
 export interface TransportRequest {
@@ -146,6 +151,12 @@ export interface NativeRequest {
 export interface Transport {
   /** A stable identifier for the endpoint, used in error reporting. */
   readonly url: string;
+  /**
+   * Whether `/run` streams a catalog model's answer when its input asks for
+   * one. The binding does. The REST API's `/ai/run` answers in its JSON
+   * envelope only, and streaming REST clients use the `/ai/v1/*` endpoints.
+   */
+  readonly runStreams: boolean;
   run(request: TransportRequest): Promise<Response>;
   /**
    * Sends a vendor's own request to AI Gateway's provider-native path. It
@@ -425,13 +436,23 @@ function withResume(
 
 /**
  * What `/run` calls each request format in the binding's `openaiEndpoint`
- * option, which `aig-entry` turns into `/run`'s `requestFormat`.
+ * option, which `aig-entry` turns into `/run`'s `requestFormat`. Google's
+ * Generate Content has none: the catalog documents it as a Gemini model's own
+ * input, sent with no `openaiEndpoint` and, over HTTP, to `/ai/run` as
+ * `{ model, input }`.
  */
-const OPENAI_ENDPOINTS: Record<RunRequestFormat, string> = {
+const OPENAI_ENDPOINTS: Partial<Record<RunRequestFormat, string>> = {
   "chat-completions": "/v1/chat/completions",
   messages: "/v1/messages",
   responses: "/v1/responses"
 };
+
+/** The `openaiEndpoint` for a request format, when it has one. */
+function openaiEndpointFor(
+  format: RunRequestFormat | undefined
+): string | undefined {
+  return OPENAI_ENDPOINTS[format ?? "chat-completions"];
+}
 
 /**
  * Whether a parsed body is the gateway's own error envelope rather than a
@@ -592,12 +613,12 @@ function bindingTransport(binding: Ai): Transport {
           // by AI Gateway's `/run`, which reads the body and answers in the
           // format named here. Without it `/run` guesses the format from the
           // body and wraps an answer it cannot place in `{ state, result }`.
-          ...(isWorkersAIId(request.model)
+          // Generate Content has no name here: it is a Gemini model's own
+          // input, as the catalog documents `env.AI.run` for one.
+          ...(isWorkersAIId(request.model) ||
+          openaiEndpointFor(request.format) === undefined
             ? {}
-            : {
-                openaiEndpoint:
-                  OPENAI_ENDPOINTS[request.format ?? "chat-completions"]
-              }),
+            : { openaiEndpoint: openaiEndpointFor(request.format) }),
           returnRawResponse: true,
           signal: request.signal
         });
@@ -648,7 +669,8 @@ function bindingTransport(binding: Ai): Transport {
         });
       }
     },
-    url: "workers-ai-binding"
+    url: "workers-ai-binding",
+    runStreams: true
   };
 }
 
@@ -668,12 +690,12 @@ function withCredential(
 }
 
 /**
- * A Workers AI answer as the binding returns it. The REST API wraps a JSON
+ * An `/ai/run` answer as the binding returns it. The REST API wraps a JSON
  * answer in the `{ success, result }` envelope where the binding returns the
  * bare result, so a successful envelope is unwrapped; anything else is left
  * for the caller, as it is on the binding.
  */
-async function bareWorkersAIAnswer(response: Response): Promise<Response> {
+async function bareRunAnswer(response: Response): Promise<Response> {
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.ok || !contentType.includes("application/json")) {
     return response;
@@ -746,7 +768,7 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
         method: "POST",
         signal: request.signal
       });
-      return await bareWorkersAIAnswer(response);
+      return await bareRunAnswer(response);
     } catch (error) {
       throw normalizeThrownError(error, {
         model: request.model,
@@ -775,7 +797,7 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
         method: "POST",
         signal: request.signal
       });
-      return await bareWorkersAIAnswer(response);
+      return await bareRunAnswer(response);
     } catch (error) {
       throw normalizeThrownError(error, {
         model: request.model,
@@ -796,15 +818,22 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
         return runRawAudio(request, request.audio);
       const workersAI = isWorkersAIId(request.model);
       const run = runOptions(request);
+      // A format with an OpenAI-style endpoint names the model in its body; any
+      // other goes to `/ai/run` as `{ model, input }`, the model's own input.
+      const endpoint = openaiEndpointFor(request.format);
       const url = workersAI
         ? `${runBase}/run/${request.model}`
-        : `${runBase}${OPENAI_ENDPOINTS[request.format ?? "chat-completions"]}`;
+        : endpoint === undefined
+          ? `${runBase}/run`
+          : `${runBase}${endpoint}`;
       try {
         const response = await fetch(url, {
           body: JSON.stringify(
             workersAI
               ? request.input
-              : { ...request.input, model: request.model }
+              : endpoint === undefined
+                ? { input: request.input, model: request.model }
+                : { ...request.input, model: request.model }
           ),
           headers: withCredential(
             {
@@ -819,7 +848,9 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
           method: "POST",
           signal: request.signal
         });
-        return workersAI ? await bareWorkersAIAnswer(response) : response;
+        return workersAI || endpoint === undefined
+          ? await bareRunAnswer(response)
+          : response;
       } catch (error) {
         throw normalizeThrownError(error, {
           model: request.model,
@@ -856,7 +887,8 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
         });
       }
     },
-    url: runBase
+    url: runBase,
+    runStreams: false
   };
 }
 

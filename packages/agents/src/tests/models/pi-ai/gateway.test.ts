@@ -11,6 +11,8 @@ import {
   fakeBinding,
   jsonResponse,
   field,
+  geminiTextStream,
+  googleModel,
   groqModel,
   openaiModel,
   responsesTextStream,
@@ -401,7 +403,8 @@ describe("pi-ai: onResponse sees every response, failures included", () => {
   const wires = [
     ["Anthropic Messages", anthropicModel("claude-haiku-4-5")],
     ["chat completions", groqModel("openai/gpt-oss-20b")],
-    ["Responses", openaiModel("gpt-5-mini")]
+    ["Responses", openaiModel("gpt-5-mini")],
+    ["Generate Content", googleModel("gemini-4-neon")]
   ] as const;
 
   async function reported(
@@ -457,7 +460,8 @@ describe("pi-ai: onResponse sees every response, failures included", () => {
     const answers = [
       () => sseEventResponse(anthropicTextEvents()),
       () => sseResponse(workersAITextStream()),
-      () => sseResponse(responsesTextStream())
+      () => sseResponse(responsesTextStream()),
+      () => sseResponse(geminiTextStream())
     ];
     for (const [index, [, model]] of wires.entries()) {
       const binding = fakeBinding(answers[index] ?? (() => new Response()));
@@ -475,11 +479,14 @@ describe("pi-ai: onResponse sees every response, failures included", () => {
   });
 
   // The Anthropic wire hands the response to pi-ai's own implementation,
-  // which calls onResponse itself.
+  // which calls onResponse itself. The Generate Content wire reports it
+  // itself, as the other two do: pi-ai's Google implementation does not.
   for (const [wire, model] of [
     ["chat completions", groqModel("openai/gpt-oss-20b")],
     ["Responses", openaiModel("gpt-5-mini")],
-    ["catalog /run", "openai/gpt-5.4"]
+    ["Generate Content", googleModel("gemini-4-neon")],
+    ["catalog /run", "openai/gpt-5.4"],
+    ["catalog /run for Gemini", "google/gemini-4-neon"]
   ] as const) {
     it(`cancels the body when onResponse throws on the ${wire} path`, async () => {
       let cancelled = false;
@@ -567,6 +574,13 @@ describe("pi-ai: onResponse sees every response, failures included", () => {
 
   it("reports a /run failure for a catalog model", async () => {
     const seen = await reported("anthropic/claude-opus-4.8", () =>
+      jsonResponse(billingError(), { status: 402 })
+    );
+    expect(seen.map((response) => response.status)).toEqual([402]);
+  });
+
+  it("reports a /run failure for a catalog Gemini model", async () => {
+    const seen = await reported("google/gemini-4-neon", () =>
       jsonResponse(billingError(), { status: 402 })
     );
     expect(seen.map((response) => response.status)).toEqual([402]);

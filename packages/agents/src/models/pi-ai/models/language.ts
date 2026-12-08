@@ -35,6 +35,7 @@ import { failStream } from "../errors";
 import { type StreamConfig, type WireRequest, buildRequest } from "../settings";
 import { streamAnthropic } from "../wires/anthropic";
 import { streamCompletions } from "../wires/chat-completions";
+import { streamGoogle } from "../wires/google";
 import { streamResponses } from "../wires/responses";
 import { startMessage } from "../wires/shared";
 import { streamWithFallback } from "./fallback";
@@ -66,11 +67,13 @@ function dispatchOne(
       return streamAnthropic(request, transport);
     case "openai-responses":
       return streamResponses(request, transport);
+    case "google-generative-ai":
+      return streamGoogle(request, transport);
     default:
       return failedStream(
         request,
         new TypeError(
-          `agents/models/pi-ai cannot route the "${request.model.api}" API. AI Gateway serves anthropic-messages, openai-responses and openai-completions models; Workers AI models use "${CLOUDFLARE_AI_API}".`
+          `agents/models/pi-ai cannot route the "${request.model.api}" API. AI Gateway serves anthropic-messages, openai-responses, openai-completions and google-generative-ai models; Workers AI models use "${CLOUDFLARE_AI_API}".`
         )
       );
   }
