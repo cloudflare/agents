@@ -964,7 +964,7 @@ describe("useAgent hook", () => {
     });
   });
 
-  describe("basePath routing", () => {
+  describe("basePath and prefix routing", () => {
     it("should connect and receive identity via basePath", async () => {
       const { host, protocol } = getTestWorkerHost();
       const onIdentity = vi.fn();
@@ -1059,6 +1059,42 @@ describe("useAgent hook", () => {
               // The path is /agents/..., not //agents/..., which
               // routeAgentRequest does not match
               basePath: `/agents/test-state-agent/${instanceName}`,
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      expect(onIdentity).toHaveBeenCalledWith(instanceName, "test-state-agent");
+    });
+
+    it("should drop a leading slash from prefix", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+      const instanceName = `prefix-slash-hook-${Date.now()}`;
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "TestStateAgent",
+              name: instanceName,
+              host,
+              protocol,
+              // The path is /agents/..., not //agents/..., which
+              // routeAgentRequest does not match
+              prefix: "/agents",
               onIdentity
             }}
             onAgent={() => {}}

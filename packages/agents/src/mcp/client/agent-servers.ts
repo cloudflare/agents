@@ -14,7 +14,7 @@ import type {
 import { nanoid } from "nanoid";
 import { getCurrentAgent } from "../../lifecycle/current-agent";
 import type { RetryOptions } from "../../retries";
-import { camelCaseToKebabCase } from "../../utils";
+import { camelCaseToKebabCase, normalizePrefix } from "../../utils";
 import { RPC_DO_PREFIX, type McpRpcAgent } from "../rpc";
 import type { McpClientOptions, TransportType } from "../types";
 import { MCPConnectionState } from "./connection";
@@ -288,7 +288,7 @@ export async function addMcpServer<T extends McpRpcAgent>(
   if (typeof httpOptions === "object" && httpOptions !== null) {
     callbackHost = httpOptions.callbackHost;
     callbackPath = httpOptions.callbackPath;
-    prefix = httpOptions.agentsPrefix ?? "agents";
+    prefix = normalizePrefix(httpOptions.agentsPrefix ?? "agents");
     resolved = {
       client: httpOptions.client,
       transport: httpOptions.transport,
@@ -296,7 +296,7 @@ export async function addMcpServer<T extends McpRpcAgent>(
     };
   } else {
     callbackHost = httpOptions;
-    prefix = agentsPrefix ?? "agents";
+    prefix = normalizePrefix(agentsPrefix ?? "agents");
     resolved = options;
   }
 

@@ -16,7 +16,8 @@ import { reconnectDefaults, reconnectTimingFor } from "./reconnect-timing";
 import {
   camelCaseToKebabCase,
   isInternalJsStubProp,
-  normalizeBasePath
+  normalizeBasePath,
+  normalizePrefix
 } from "./utils";
 import {
   boundCapnWebSocket,
@@ -672,6 +673,9 @@ export class AgentClient<
           room: options.name || "default",
           path: options.path,
           ...options,
+          ...(options.prefix === undefined
+            ? {}
+            : { prefix: normalizePrefix(options.prefix) }),
           ...reconnectTimingFor(options, timingDefaults),
           ...socketClass,
           shouldReconnectOnClose: classifyReconnect
@@ -964,7 +968,10 @@ export function agentFetch(opts: AgentClientFetchOptions, init?: RequestInit) {
       party: agentNamespace,
       prefix: "agents",
       room: opts.name || "default",
-      ...opts
+      ...opts,
+      ...(opts.prefix === undefined
+        ? {}
+        : { prefix: normalizePrefix(opts.prefix) })
     },
     init
   );

@@ -930,6 +930,25 @@ describe("AgentClient", () => {
       expect(await response.json()).toEqual({ pathname: "/" });
     });
 
+    it("should drop a leading slash from prefix", async () => {
+      const { host, protocol } = getTestWorkerHost();
+
+      const response = await agentFetch({
+        agent: "TestStateAgent",
+        name: "prefix-slash-fetch",
+        host,
+        protocol: protocol === "ws" ? "http" : "https",
+        // The path is /agents/..., not //agents/..., which
+        // routeAgentRequest does not match
+        prefix: "/agents",
+        path: "state"
+      });
+
+      expect(response.ok).toBe(true);
+      const data = await response.json();
+      expect(data).toHaveProperty("state");
+    });
+
     it("should append path to the site root when basePath is /", async () => {
       const { host, protocol } = getTestWorkerHost();
 
@@ -1252,7 +1271,7 @@ describe("AgentClient", () => {
     });
   });
 
-  describe("basePath routing", () => {
+  describe("basePath and prefix routing", () => {
     it("should connect via custom basePath", async () => {
       const { host, protocol } = getTestWorkerHost();
 
@@ -1269,6 +1288,25 @@ describe("AgentClient", () => {
       // Should connect and identify
       expect(client.identified).toBe(true);
       expect(client.name).toBe("basepath-ws-test");
+    });
+
+    it("should drop a leading slash from prefix", async () => {
+      const { host, protocol } = getTestWorkerHost();
+
+      client = new AgentClient({
+        agent: "TestStateAgent",
+        name: "prefix-slash-ws",
+        host,
+        protocol,
+        // The path is /agents/..., not //agents/..., which
+        // routeAgentRequest does not match
+        prefix: "/agents"
+      });
+
+      await client.ready;
+
+      expect(client.identified).toBe(true);
+      expect(client.name).toBe("prefix-slash-ws");
     });
 
     it("should connect to the site root when basePath is /", async () => {
