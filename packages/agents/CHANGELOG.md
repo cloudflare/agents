@@ -1,5 +1,27 @@
 # @cloudflare/agents
 
+## 0.35.1
+
+### Patch Changes
+
+- [#3967](https://github.com/cloudflare/agents/pull/3967) [`f4247d0`](https://github.com/cloudflare/agents/commit/f4247d0a38aae4801b6fa84b194b59c725d87b52) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `useAgentChat` runs a client tool that needs approval once the user approves it, in the tab that approved, when the tool is declared in `tools`; the reply continues once with its result. See [Combining with `needsApproval`](https://github.com/cloudflare/agents/blob/main/docs/agents/client-tools-continuation.md#combining-with-needsapproval).
+
+- [#4008](https://github.com/cloudflare/agents/pull/4008) [`7510a65`](https://github.com/cloudflare/agents/commit/7510a65464da6fe785f4bd4554716a950be29387) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `createAI` adds experimental `ai.decision()` for Clef (`@cf/cloudflare/clef`, `@cf/cloudflare/clef-flash`) with the AI SDK's `experimental_decide`. See [Decisions with Clef](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#decisions-with-clef). The optional `@ai-sdk/provider` peer range is now `^4.0.22`, because the `agents/models/ai-sdk` types name `Experimental_DecisionModelV4`.
+
+- [#4010](https://github.com/cloudflare/agents/pull/4010) [`b1c689c`](https://github.com/cloudflare/agents/commit/b1c689c26bf5cf6b8f3b079ee9865d4ff26a97da) Thanks [@aron-cf](https://github.com/aron-cf)! - `agents/models/pi-ai` runs Gemini in Google's own Generate Content format, so a function call's thought signature goes back with its result: `ai("google/gemini-4-neon")` and the other `google/` ids AI Gateway's catalog serves run on `/run`, and a Google model object from pi-ai's registry goes to AI Gateway's `google-ai-studio` path. See [Models for pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+- [#4021](https://github.com/cloudflare/agents/pull/4021) [`9d88b36`](https://github.com/cloudflare/agents/commit/9d88b36759154c675deb140526f5c4e703e29a34) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `useAgentChat` no longer shows a lasting "WebSocket closed mid-stream" error when the socket closes while a resumed reply is replaying, as happened on slow browsers: it reconnects and resumes the reply. See [Resumable Streaming](https://github.com/cloudflare/agents/blob/main/docs/agents/resumable-streaming.md).
+
+- [#4020](https://github.com/cloudflare/agents/pull/4020) [`e18be96`](https://github.com/cloudflare/agents/commit/e18be96ea966bffaf26fdd93aeca38c780cac979) Thanks [@aron-cf](https://github.com/aron-cf)! - `routeAgentRequest()` no longer routes paths with an empty segment before the instance name, such as `//agents/...`, and returns `null` for them. `AgentClient`, `agentFetch()` and `useAgent()` now drop leading slashes from `basePath`, and leading and trailing slashes from `prefix`, as `addMcpServer()` does from `agentsPrefix`. Older releases of these clients, and PartySocket used directly, do not, so on an upgraded server a `basePath` that starts with `/` and points at an Agent, such as `/agents/my-agent/alice`, or a `prefix` that starts or ends with `/`, no longer reaches it: update the client or remove the slash. An MCP server added before this release with an `agentsPrefix` that starts or ends with `/` and no `callbackPath` keeps its old callback URL, which no longer routes: once it next needs authorizing, remove it with `removeMcpServer()` and add it again. See [Routing with Authentication](https://github.com/cloudflare/agents/blob/main/docs/agents/routing.md#routing-with-authentication).
+
+- [#3993](https://github.com/cloudflare/agents/pull/3993) [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
+
+- [#3994](https://github.com/cloudflare/agents/pull/3994) [`3e7cc13`](https://github.com/cloudflare/agents/commit/3e7cc134d98dd759576e448b42df4dcc6f2e9c04) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Think: a turn stopped while its `beforeTurn` hook is still running no longer makes a model call when the hook returns.
+
+- [#4001](https://github.com/cloudflare/agents/pull/4001) [`bf678fa`](https://github.com/cloudflare/agents/commit/bf678fa929d7420256c63c97a00b4febdfe6719d) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think's `beforeTurn` tools reach the model again, run, and keep their approvals across an eviction. See [Per-turn tool overrides](https://developers.cloudflare.com/agents/harnesses/think/tools/).
+
+- [#4005](https://github.com/cloudflare/agents/pull/4005) [`8536663`](https://github.com/cloudflare/agents/commit/8536663454abf421a5425289276533f68ba03cc6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: the `messages` a tool's `execute`, its `needsApproval` and the `beforeToolCall`/`afterToolCall` hooks get include the turn's earlier steps again, as in 0.24.
+
 ## 0.35.0
 
 ### Minor Changes
