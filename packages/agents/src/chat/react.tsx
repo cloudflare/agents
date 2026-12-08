@@ -1007,7 +1007,11 @@ export function useAgentChat<
       return [];
     }
     const getMessagesUrl = new URL(url);
-    getMessagesUrl.pathname += "/get-messages";
+    // A socket at the site root ("/") gets /get-messages, not //get-messages.
+    getMessagesUrl.pathname =
+      getMessagesUrl.pathname === "/"
+        ? "/get-messages"
+        : `${getMessagesUrl.pathname}/get-messages`;
     const response = await fetch(getMessagesUrl.toString(), {
       credentials: options.credentials,
       headers: options.headers

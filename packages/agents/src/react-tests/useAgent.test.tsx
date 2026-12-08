@@ -964,7 +964,7 @@ describe("useAgent hook", () => {
     });
   });
 
-  describe("basePath routing", () => {
+  describe("basePath and prefix routing", () => {
     it("should connect and receive identity via basePath", async () => {
       const { host, protocol } = getTestWorkerHost();
       const onIdentity = vi.fn();
@@ -1042,6 +1042,147 @@ describe("useAgent hook", () => {
       expect(capturedAgent!.identified).toBe(true);
       // Server routes /user to "auth-user" instance
       expect(onIdentity).toHaveBeenCalledWith("auth-user", "test-state-agent");
+    });
+
+    it("should drop a leading slash from basePath", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+      const instanceName = `basepath-slash-hook-${Date.now()}`;
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "ignored",
+              host,
+              protocol,
+              // The path is /agents/..., not //agents/..., which
+              // routeAgentRequest does not match
+              basePath: `/agents/test-state-agent/${instanceName}`,
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      expect(onIdentity).toHaveBeenCalledWith(instanceName, "test-state-agent");
+    });
+
+    it("should drop a leading slash from prefix", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+      const instanceName = `prefix-slash-hook-${Date.now()}`;
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "TestStateAgent",
+              name: instanceName,
+              host,
+              protocol,
+              // The path is /agents/..., not //agents/..., which
+              // routeAgentRequest does not match
+              prefix: "/agents",
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      expect(onIdentity).toHaveBeenCalledWith(instanceName, "test-state-agent");
+    });
+
+    it("should drop a trailing slash from prefix", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+      const instanceName = `prefix-trailing-slash-hook-${Date.now()}`;
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "TestStateAgent",
+              name: instanceName,
+              host,
+              protocol,
+              // The path is /agents/test-state-agent/..., not
+              // /agents//test-state-agent/..., which routeAgentRequest
+              // does not match
+              prefix: "agents/",
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      expect(onIdentity).toHaveBeenCalledWith(instanceName, "test-state-agent");
+    });
+
+    it("should connect to the site root when basePath is /", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "TestStateAgent",
+              host,
+              protocol,
+              basePath: "/",
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      // The test worker sends a WebSocket at / to the "site-root" instance
+      expect(onIdentity).toHaveBeenCalledWith("site-root", "test-state-agent");
     });
   });
 

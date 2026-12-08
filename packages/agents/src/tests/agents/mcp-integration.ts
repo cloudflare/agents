@@ -256,6 +256,7 @@ export class McpIntegrationAgent extends Agent {
     options: {
       /** Without one, the agent has no way to ask the user to authorize. */
       callbackHost?: string;
+      agentsPrefix?: string;
       id?: string;
       name?: string;
       transport?: "auto" | "streamable-http" | "sse";
@@ -267,6 +268,7 @@ export class McpIntegrationAgent extends Agent {
     try {
       const result = await this.addMcpServer(options.name ?? "files", url, {
         callbackHost: options.callbackHost,
+        agentsPrefix: options.agentsPrefix,
         id: options.id,
         retry: { maxAttempts: options.maxAttempts ?? 1 },
         transport: {

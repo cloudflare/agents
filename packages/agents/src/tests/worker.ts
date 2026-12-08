@@ -388,6 +388,15 @@ import {
   TestMcpAgent as McpAgentImpl
 } from "./agents";
 
+/** The history `/get-messages` returns, for a chat socket at the site root. */
+const SITE_ROOT_MESSAGES = [
+  {
+    id: "site-root-message",
+    role: "user",
+    parts: [{ type: "text", text: "hello from the site root" }]
+  }
+];
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -485,6 +494,27 @@ export default {
       const simulatedUserId = "auth-user";
       const agent = await getAgentByName(env.TestStateAgent, simulatedUserId);
       return agent.fetch(request);
+    }
+
+    // The site root, for clients whose basePath is "/". A WebSocket goes to
+    // the "site-root" TestStateAgent; any other request gets its path back.
+    if (url.pathname === "/") {
+      if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+        const agent = await getAgentByName(env.TestStateAgent, "site-root");
+        return agent.fetch(request);
+      }
+      return Response.json(
+        { pathname: url.pathname },
+        { headers: { "Access-Control-Allow-Origin": "*" } }
+      );
+    }
+
+    // The chat history for a socket at the site root: useAgentChat's default
+    // loader adds /get-messages to the socket's path.
+    if (url.pathname === "/get-messages") {
+      return Response.json(SITE_ROOT_MESSAGES, {
+        headers: { "Access-Control-Allow-Origin": "*" }
+      });
     }
 
     return (

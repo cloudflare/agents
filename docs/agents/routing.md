@@ -721,7 +721,7 @@ export default {
 };
 ```
 
-Set both hooks: `onBeforeConnect` runs for WebSocket upgrades and `onBeforeRequest` for every other request.
+Set both hooks: `onBeforeConnect` runs for WebSocket upgrades and `onBeforeRequest` for every other request, except that when `cors` is `true` or a headers object, the router answers `OPTIONS` requests itself, before either hook and without reaching the Agent.
 
 Check the `className` and `name` the hooks receive rather than parsing `request.url` yourself. They are what the router resolved, so the check and the routing always agree on which Agent a request reaches. A check that reads the URL separately has to match the router's reading exactly. For example, `routeAgentRequest()` does not match a path with an empty segment before the instance name, such as `//agents/user-agent/alice`.
 
