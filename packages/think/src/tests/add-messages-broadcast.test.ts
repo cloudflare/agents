@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
 
@@ -30,6 +30,8 @@ async function connectTab(room: string) {
     for (const wake of waiters.splice(0)) wake();
   });
   ws.accept();
+  // Registered before any wait, so the socket closes even if a wait fails.
+  onTestFinished(() => ws.close());
   await onConnect;
   /** Wait until a transcript holding `id` has been sent. */
   const transcriptWith = async (id: string) => {
@@ -37,7 +39,7 @@ async function connectTab(room: string) {
       await new Promise<void>((resolve) => waiters.push(resolve));
     }
   };
-  return { ws, seen, transcriptWith };
+  return { seen, transcriptWith };
 }
 
 function message(id: string): UIMessage {
@@ -47,7 +49,7 @@ function message(id: string): UIMessage {
 describe("Think addMessages broadcast option", () => {
   it("sends no transcript when broadcast is false", async () => {
     const room = `add-quiet-${crypto.randomUUID()}`;
-    const { ws, seen, transcriptWith } = await connectTab(room);
+    const { seen, transcriptWith } = await connectTab(room);
     const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
     await agent.addMessages([message("quiet")], { broadcast: false });
     // A broadcast write after it: its transcript is the barrier, and the
@@ -55,16 +57,14 @@ describe("Think addMessages broadcast option", () => {
     await agent.addMessages([message("loud")]);
     await transcriptWith("loud");
     expect(seen).toEqual([["quiet", "loud"]]);
-    ws.close();
   });
 
   it("sends the transcript by default", async () => {
     const room = `add-loud-${crypto.randomUUID()}`;
-    const { ws, seen, transcriptWith } = await connectTab(room);
+    const { seen, transcriptWith } = await connectTab(room);
     const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
     await agent.addMessages([message("loud")]);
     await transcriptWith("loud");
     expect(seen.at(-1)).toContain("loud");
-    ws.close();
   });
 });
