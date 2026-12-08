@@ -5641,6 +5641,20 @@ export class Think<
     await this.#refresh();
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
+    if (options?.broadcast === false) {
+      await this.#chat.withoutBroadcast(
+        resolved.map((message) => message.id),
+        () => this.#addResolved(resolved, options)
+      );
+    } else {
+      await this.#addResolved(resolved, options);
+    }
+  }
+
+  async #addResolved(
+    resolved: UIMessage[],
+    options?: AddMessagesOptions
+  ): Promise<void> {
     const handle = await this.#rootHandle();
     // As in 0.24: an unknown explicit parent fails here; the session would
     // attach the message to the root instead.
