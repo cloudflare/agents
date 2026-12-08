@@ -1043,6 +1043,39 @@ describe("useAgent hook", () => {
       // Server routes /user to "auth-user" instance
       expect(onIdentity).toHaveBeenCalledWith("auth-user", "test-state-agent");
     });
+
+    it("should connect to the site root when basePath is /", async () => {
+      const { host, protocol } = getTestWorkerHost();
+      const onIdentity = vi.fn();
+
+      const { container } = await render(
+        <SuspenseWrapper>
+          <TestAgentComponent
+            options={{
+              agent: "TestStateAgent",
+              host,
+              protocol,
+              basePath: "/",
+              onIdentity
+            }}
+            onAgent={() => {}}
+          />
+        </SuspenseWrapper>
+      );
+
+      await vi.waitFor(
+        () => {
+          const status = container.querySelector(
+            '[data-testid="agent-status"]'
+          );
+          expect(status?.textContent).toBe("connected");
+        },
+        { timeout: 10000 }
+      );
+
+      // The test worker sends a WebSocket at / to the "site-root" instance
+      expect(onIdentity).toHaveBeenCalledWith("site-root", "test-state-agent");
+    });
   });
 
   describe("stub proxy behavior", () => {

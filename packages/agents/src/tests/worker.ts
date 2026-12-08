@@ -487,6 +487,19 @@ export default {
       return agent.fetch(request);
     }
 
+    // The site root, for clients whose basePath is "/". A WebSocket goes to
+    // the "site-root" TestStateAgent; any other request gets its path back.
+    if (url.pathname === "/") {
+      if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+        const agent = await getAgentByName(env.TestStateAgent, "site-root");
+        return agent.fetch(request);
+      }
+      return Response.json(
+        { pathname: url.pathname },
+        { headers: { "Access-Control-Allow-Origin": "*" } }
+      );
+    }
+
     return (
       (await routeAgentRequest(request, env, { cors: true })) ||
       new Response("Not found", { status: 404 })

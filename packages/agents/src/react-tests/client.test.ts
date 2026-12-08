@@ -915,6 +915,36 @@ describe("AgentClient", () => {
       const data = await response.json();
       expect(data).toHaveProperty("state");
     });
+
+    it("should request the site root when basePath is /", async () => {
+      const { host, protocol } = getTestWorkerHost();
+
+      const response = await agentFetch({
+        agent: "ignored",
+        host,
+        protocol: protocol === "ws" ? "http" : "https",
+        basePath: "/"
+      });
+
+      expect(response.ok).toBe(true);
+      expect(await response.json()).toEqual({ pathname: "/" });
+    });
+
+    it("should append path to the site root when basePath is /", async () => {
+      const { host, protocol } = getTestWorkerHost();
+
+      const response = await agentFetch({
+        agent: "ignored",
+        host,
+        protocol: protocol === "ws" ? "http" : "https",
+        basePath: "/",
+        path: "agents/test-state-agent/basepath-root-path/state"
+      });
+
+      expect(response.ok).toBe(true);
+      const data = await response.json();
+      expect(data).toHaveProperty("state");
+    });
   });
 
   describe("setState server verification", () => {
@@ -1239,6 +1269,23 @@ describe("AgentClient", () => {
       // Should connect and identify
       expect(client.identified).toBe(true);
       expect(client.name).toBe("basepath-ws-test");
+    });
+
+    it("should connect to the site root when basePath is /", async () => {
+      const { host, protocol } = getTestWorkerHost();
+
+      client = new AgentClient({
+        agent: "ignored",
+        host,
+        protocol,
+        basePath: "/"
+      });
+
+      await client.ready;
+
+      // The test worker sends a WebSocket at / to the "site-root" instance
+      expect(client.identified).toBe(true);
+      expect(client.name).toBe("site-root");
     });
   });
 });

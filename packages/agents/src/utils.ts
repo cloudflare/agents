@@ -60,9 +60,11 @@ export function camelCaseToKebabCase(str: string): string {
  * Drop the leading slashes from a client `basePath`. PartySocket adds its
  * own slash after the host, so `"/agents/a/b"` would otherwise become
  * `//agents/a/b`, which `routeAgentRequest` does not match.
+ *
+ * A `basePath` of only slashes means the site root. PartySocket treats an
+ * empty `basePath` as missing, so the root is `"."`: the URL parser turns
+ * `host/.` into `host/` and `host/./path` into `host/path`.
  */
-export function normalizeBasePath(
-  basePath: string | undefined
-): string | undefined {
-  return basePath?.replace(/^\/+/, "");
+export function normalizeBasePath(basePath: string): string {
+  return basePath.replace(/^\/+/, "") || ".";
 }
