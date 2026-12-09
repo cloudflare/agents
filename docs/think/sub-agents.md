@@ -195,7 +195,7 @@ Returns `{ requestId, status, error?, reason? }` where `status` is `"completed"`
 An `aborted` result carries a `reason`:
 
 - `"stopped"`: something stopped the turn (`options.signal`, `chat-request-cancel`, `abortAllRequests()`). No reply will follow.
-- `"interrupted"`: the reply was cut off, for example by a stalled or dropped provider stream, and handed to [chat recovery](/agents/api-reference/durable-execution/). Nobody stopped it, and the reply may still arrive, because recovery continues or retries the turn on its own. Do not treat this as a user cancel.
+- `"interrupted"`: the reply was cut off, for example by a stalled or dropped provider stream, and handed to [chat recovery](https://developers.cloudflare.com/agents/api-reference/durable-execution/). Nobody stopped it, and the reply may still arrive, because recovery continues or retries the turn on its own. Do not treat this as a user cancel.
 
 ### Static messages
 
