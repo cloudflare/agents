@@ -90,8 +90,9 @@ Wrangler bindings — the shape itself is non-negotiable.
 
 If the bug needs extras (`@cloudflare/think`, `worker_loaders` for the execute
 tool, `ai`/KV bindings, …), add them to `package.json`, `wrangler.jsonc`, and
-`Env` on top of the base recipe. Use **today's `compatibility_date`**
-(`date +%Y-%m-%d`) unless the issue pins a version where the date matters.
+`Env` on top of the base recipe. Keep the recipe's `compatibility_date`
+(`2026-06-11`, the one every Worker in this repository uses) unless the issue
+needs a different date to reproduce.
 
 ### Minimal frontend (required)
 
@@ -117,7 +118,7 @@ Every repro deploy MUST ship a minimal Vite + React page at the Worker's root UR
     "deploy": "vite build && wrangler deploy --temporary"
   },
   "dependencies": {
-    "agents": "<VERSION_UNDER_TEST e.g. ^0.16.2>",
+    "agents": "<VERSION_UNDER_TEST: the issue's version, or latest>",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"
   },
@@ -130,7 +131,7 @@ Every repro deploy MUST ship a minimal Vite + React page at the Worker's root UR
     "@vitejs/plugin-react": "^6.0.2",
     "typescript": "^6.0.3",
     "vite": "^8.0.16",
-    "wrangler": "^4.100.0"
+    "wrangler": "^4.102.0"
   }
 }
 ```

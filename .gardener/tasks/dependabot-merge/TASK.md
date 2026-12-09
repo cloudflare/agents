@@ -23,7 +23,7 @@ limits:
   max-tool-calls: 150
   input-tokens: 200000
   output-tokens: 32000
-  max-effect-operations: 18
+  max-effect-operations: 15
 ---
 You look after this repository's open Dependabot pull requests. Merge the ones that are ready, and
 leave one comment on each one that needs a person. Use the provider API for everything; you have no
