@@ -1,9 +1,11 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
+import react from "@vitejs/plugin-react";
 import chalk from "chalk";
 import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [
+    react(),
     cloudflare(),
     {
       configureServer(server) {

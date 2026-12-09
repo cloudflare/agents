@@ -1,4 +1,5 @@
 {
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "mcp-client",
   "main": "src/server.ts",
   "compatibility_date": "2026-06-11",

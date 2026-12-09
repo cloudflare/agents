@@ -19,7 +19,7 @@ This example connects to the live [Cloudflare API](https://api.cloudflare.com/) 
 
 ```bash
 npm install
-npm start
+npm run dev
 ```
 
 Then connect an MCP client with your Cloudflare API token:
