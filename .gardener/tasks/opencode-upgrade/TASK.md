@@ -353,8 +353,8 @@ back.>
 
 ---
 
-Opened by Gardener's `opencode-upgrade` task. Commits pushed by Gardener don't start CI: close and reopen this
-pull request, or push to it, to run it. Review comments are handled by Gardener's `pr-review-fix`
+Opened by Gardener's `opencode-upgrade` task. CI on commits pushed by Gardener waits for a maintainer to
+approve it (**Approve workflows to run**). Review comments are handled by Gardener's `pr-review-fix`
 task.
 ```
 
