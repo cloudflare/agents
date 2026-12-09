@@ -1,10 +1,10 @@
 # Tic Tac Toe
 
-A simple demo showing a smart agent playing Tic Tac Toe against a human. The AI opponent uses GPT-4o to make strategic moves.
+A simple demo showing a smart agent playing Tic Tac Toe against a human. The AI opponent picks its moves with a Workers AI model through the `AI` binding.
 
 ## Quick Start
 
-Copy `.env.example` to `.env` and fill in your OpenAI API key.
+Workers AI needs no API key: `wrangler login` once, so local development can reach it.
 
 ```bash
 npm i && npm start

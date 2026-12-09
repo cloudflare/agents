@@ -12,8 +12,6 @@
   "example-dependencies": [
     "examples/cross-domain/package.json#kumo",
     "examples/github-webhook/package.json#kumo",
-    "examples/tictactoe/package.json#provider:@ai-sdk/openai",
-    "examples/tictactoe/src/server.ts#provider-import:@ai-sdk/openai",
     "guides/anthropic-patterns/src/server.tsx#provider-gateway:openai",
     "guides/anthropic-patterns/src/server.tsx#provider-import:@ai-sdk/openai"
   ],

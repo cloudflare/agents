@@ -1,7 +1,6 @@
-import { openai } from "@ai-sdk/openai";
 import { Agent, callable, routeAgentRequest } from "agents";
-
 import { generateObject } from "ai";
+import { createWorkersAI } from "workers-ai-provider";
 import { z } from "zod";
 
 type Player = "X" | "O";
@@ -59,7 +58,9 @@ export class TicTacToe extends Agent<Env, TicTacToeState> {
 
     // now use AI to make a move
     const { object } = await generateObject({
-      model: openai("gpt-4o"),
+      model: createWorkersAI({ binding: this.env.AI })(
+        "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
+      ),
       prompt: `You are playing Tic-tac-toe as player ${player === "X" ? "O" : "X"}. Here's the current board state:
 
 ${JSON.stringify(board, null, 2)}
