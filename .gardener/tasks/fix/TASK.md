@@ -111,7 +111,7 @@ the repository root before anything else.
    instead and list what's left. Then it explains the cause (citing
    `path:line`), the change and why it's the best option, the alternatives you considered, and the exact commands you ran with
    whether each passed. It ends by noting that CI on this pull request waits for a maintainer to
-   approve it (**Approve and run** on the Checks tab), and that a maintainer can mention
+   approve it (**Approve workflows to run**), and that a maintainer can mention
    @ask-gardener on the pull request to switch to an alternative or ask for changes.
 6. Comment on the issue: a line saying you've opened the fix, linking the pull request, then a
    bullet each for the cause and the change. To link it, write `{{pr}}` and add the reference
