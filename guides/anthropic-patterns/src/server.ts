@@ -1,6 +1,5 @@
 // implementing https://www.anthropic.com/research/building-effective-agents
 
-import { type OpenAIProvider, createOpenAI } from "@ai-sdk/openai";
 import {
   Agent,
   type Connection,
@@ -8,7 +7,13 @@ import {
   routeAgentRequest
 } from "agents";
 import { generateObject, generateText } from "ai";
+import { type WorkersAI, createWorkersAI } from "workers-ai-provider";
 import { z } from "zod";
+
+// Two Workers AI models: a large one for most steps and structured output,
+// and a small, fast one where a pattern starts cheap.
+const LARGE_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+const SMALL_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 
 // createAgent is a helper function to generate an agent class
 // with helpers for sending/receiving messages to the client and updating the status
@@ -21,18 +26,12 @@ function createAgent<
     props: Props,
     ctx: {
       toast: (message: string) => void;
-      openai: OpenAIProvider;
+      workersai: WorkersAI;
     }
   ) => Promise<Output>
 ) {
   return class AnthropicAgent extends Agent<Env> {
-    openai = createOpenAI({
-      apiKey: this.env.OPENAI_API_KEY,
-      baseURL: `https://gateway.ai.cloudflare.com/v1/${this.env.AI_GATEWAY_ACCOUNT_ID}/${this.env.AI_GATEWAY_ID}/openai`,
-      headers: {
-        "cf-aig-authorization": `Bearer ${this.env.AI_GATEWAY_TOKEN}`
-      }
-    });
+    workersai = createWorkersAI({ binding: this.env.AI });
     status: {
       isRunning: boolean;
       output: string | undefined;
@@ -87,7 +86,7 @@ function createAgent<
 
       try {
         const result = await workflow(data.input as Props, {
-          openai: this.openai,
+          workersai: this.workersai,
           toast: this.toast
         });
         this.setStatus({ isRunning: false, output: JSON.stringify(result) });
@@ -108,12 +107,12 @@ export const Sequential = createAgent<{ input: string }, { copy: string }>(
   "Sequential",
   async (
     props: { input: string },
-    ctx: { toast: (message: string) => void; openai: OpenAIProvider }
+    ctx: { toast: (message: string) => void; workersai: WorkersAI }
   ) => {
     console.log("Sequential", props);
     // This agent uses a prompt chaining workflow, ideal for tasks that can be decomposed into fixed subtasks.
     // It trades off latency for higher accuracy by making each LLM call an easier task.
-    const model = ctx.openai("gpt-4o");
+    const model = ctx.workersai(LARGE_MODEL);
 
     // First step: Generate marketing copy
     const { text: copy } = await generateText({
@@ -171,11 +170,11 @@ export const Routing = createAgent<{ query: string }, { response: string }>(
   "Routing",
   async (
     props: { query: string },
-    ctx: { toast: (message: string) => void; openai: OpenAIProvider }
+    ctx: { toast: (message: string) => void; workersai: WorkersAI }
   ) => {
     // This agent uses a routing workflow, which classifies input and directs it to specialized follow-up tasks.
     // It is effective for complex tasks with distinct categories that are better handled separately.
-    const model = ctx.openai("gpt-4o");
+    const model = ctx.workersai(LARGE_MODEL);
 
     // First step: Classify the query type
     const { object: classification } = await generateObject({
@@ -199,8 +198,8 @@ export const Routing = createAgent<{ query: string }, { response: string }>(
     const { text: response } = await generateText({
       model:
         classification.complexity === "simple"
-          ? ctx.openai("gpt-4o-mini")
-          : ctx.openai("o1-mini"),
+          ? ctx.workersai(SMALL_MODEL)
+          : ctx.workersai(LARGE_MODEL),
       prompt: props.query,
       instructions: {
         general:
@@ -224,11 +223,11 @@ export const Parallel = createAgent<
   "Parallel",
   async (
     props: { code: string },
-    ctx: { toast: (message: string) => void; openai: OpenAIProvider }
+    ctx: { toast: (message: string) => void; workersai: WorkersAI }
   ) => {
     // This agent uses a parallelization workflow, effective for tasks that can be divided into independent subtasks.
     // It allows for speed and multiple perspectives, improving confidence in results.
-    const model = ctx.openai("gpt-4o");
+    const model = ctx.workersai(LARGE_MODEL);
 
     // Run parallel reviews
     const [securityReview, performanceReview, maintainabilityReview] =
@@ -316,12 +315,12 @@ export const Orchestrator = createAgent<
   "Orchestrator",
   async (
     props: { featureRequest: string },
-    ctx: { toast: (message: string) => void; openai: OpenAIProvider }
+    ctx: { toast: (message: string) => void; workersai: WorkersAI }
   ) => {
     // This agent uses an orchestrator-workers workflow, suitable for complex tasks where subtasks aren't pre-defined.
     // It dynamically breaks down tasks and delegates them to worker LLMs, synthesizing their results.
     const { object: implementationPlan } = await generateObject({
-      model: ctx.openai("o1"),
+      model: ctx.workersai(LARGE_MODEL),
       prompt: `Analyze this feature request and create an implementation plan:
       ${props.featureRequest}`,
       schema: z.object({
@@ -352,7 +351,7 @@ export const Orchestrator = createAgent<
         }[file.changeType];
 
         const { object: change } = await generateObject({
-          model: ctx.openai("gpt-4o"),
+          model: ctx.workersai(LARGE_MODEL),
           prompt: `Implement the changes for ${file.filePath} to support:
           ${file.purpose}
   
@@ -385,9 +384,9 @@ export const Evaluator = createAgent(
   "Evaluator",
   async (
     props: { text: string; targetLanguage: string },
-    ctx: { toast: (message: string) => void; openai: OpenAIProvider }
+    ctx: { toast: (message: string) => void; workersai: WorkersAI }
   ) => {
-    const model = ctx.openai("gpt-4o");
+    const model = ctx.workersai(LARGE_MODEL);
 
     let currentTranslation = "";
     let iterations = 0;
@@ -395,7 +394,7 @@ export const Evaluator = createAgent(
 
     // Initial translation
     const { text: translation } = await generateText({
-      model: ctx.openai("gpt-4o-mini"), // use small model for first attempt
+      model: ctx.workersai(SMALL_MODEL), // use small model for first attempt
       prompt: `Translate this text to ${props.targetLanguage}, preserving tone and cultural nuances:
       ${props.text}`,
       instructions: "You are an expert literary translator."
@@ -445,7 +444,7 @@ export const Evaluator = createAgent(
 
       // Generate improved translation based on feedback
       const { text: improvedTranslation } = await generateText({
-        model: ctx.openai("gpt-4o"), // use a larger model
+        model: ctx.workersai(LARGE_MODEL), // use a larger model
         prompt: `Improve this translation based on the following feedback:
         ${evaluation.specificIssues.join("\n")}
         ${evaluation.improvementSuggestions.join("\n")}

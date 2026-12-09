@@ -11,11 +11,8 @@
   ],
   "example-dependencies": [
     "examples/cross-domain/package.json#kumo",
-    "examples/github-webhook/package.json#kumo",
-    "guides/anthropic-patterns/src/server.tsx#provider-gateway:openai",
-    "guides/anthropic-patterns/src/server.tsx#provider-import:@ai-sdk/openai"
+    "examples/github-webhook/package.json#kumo"
   ],
-  "example-files": ["guides/anthropic-patterns/src/server.ts"],
   "example-frontend": [
     "examples/cross-domain/index.html#favicon-link",
     "examples/cross-domain/index.html#theme-script",
