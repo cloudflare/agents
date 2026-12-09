@@ -83,8 +83,7 @@ Your reply:
 
 **Code changes.** Keep them small and focused on the request.
 
-1. Read `AGENTS.md`, and the nested `AGENTS.md` for the area you change (for example
-   `packages/agents/AGENTS.md`). Follow their conventions.
+1. Read the root `AGENTS.md` and follow its conventions.
 2. Read the relevant files, then edit them in the checkout using `repository.exec`.
 3. Check your change before committing it, the way CI does:
    - This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a fresh
