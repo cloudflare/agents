@@ -22,6 +22,7 @@ import {
   WEATHER_TOOL_PARAMETERS,
   anthropicModel,
   anthropicTextEvents,
+  anthropicToolEvents,
   asAi,
   billingError,
   collectEvents,
@@ -804,6 +805,60 @@ describe("pi-ai: Gemini with an account id and API token", () => {
     expect(message.content).toEqual([{ text: "Over REST", type: "text" }]);
   });
 
+  it("sends the placeholder for a Claude tool call, then Gemini, on the REST API's /ai/run", async () => {
+    const ai = createAI({ ...ACCOUNT, gateway: "project-gateway" });
+    const claude: AssistantMessage = {
+      api: "anthropic-messages",
+      content: [
+        {
+          arguments: { city: "London" },
+          id: "toolu_01",
+          name: "getWeather",
+          type: "toolCall"
+        }
+      ],
+      model: "claude-haiku-4-5",
+      provider: "anthropic",
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp: 2,
+      usage: {
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
+        input: 0,
+        output: 0,
+        totalTokens: 0
+      }
+    };
+    const { message } = await collectEvents(
+      ai.stream(ai("google/gemini-4-neon"), {
+        messages: [
+          { content: "Weather in London?", role: "user", timestamp: 1 },
+          claude,
+          {
+            content: [{ text: "Sunny, 21C", type: "text" }],
+            isError: false,
+            role: "toolResult",
+            timestamp: 3,
+            toolCallId: "toolu_01",
+            toolName: "getWeather"
+          }
+        ],
+        tools: [WEATHER_TOOL]
+      })
+    );
+    expect(message.content).toEqual([{ text: "Over REST", type: "text" }]);
+    const body = requests[0]?.body;
+    expect(field(body, "model")).toBe("google/gemini-4-neon");
+    expect(field(body, "input.contents.1.parts.0.functionCall.name")).toBe(
+      "getWeather"
+    );
+    expect(field(body, "input.contents.1.parts.0.thoughtSignature")).toBe(
+      "skip_thought_signature_validator"
+    );
+  });
+
   it("sends a Google model object to the provider-native path with the token", async () => {
     const ai = createAI(ACCOUNT);
     const { message } = await collectEvents(
@@ -896,4 +951,358 @@ describe("pi-ai: fallback between Gemini and the other wires", () => {
       type: "text"
     });
   });
+});
+
+describe("pi-ai: Gemini continues a turn another model's tool calls are in", () => {
+  /** Google's documented placeholder for a call with no thought signature. */
+  const PLACEHOLDER = "skip_thought_signature_validator";
+
+  const NO_USAGE = {
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
+    input: 0,
+    output: 0,
+    totalTokens: 0
+  };
+
+  const QUESTION = {
+    content: "Weather in London?",
+    role: "user",
+    timestamp: 1
+  } as const;
+
+  /** An assistant message of tool calls, as the given model made them. */
+  function toolCalls(
+    from: Pick<AssistantMessage, "api" | "model" | "provider">,
+    calls: { id: string; thoughtSignature?: string }[],
+    timestamp = 2
+  ): AssistantMessage {
+    return {
+      ...from,
+      content: calls.map(({ id, thoughtSignature }) => ({
+        arguments: { city: "London" },
+        id,
+        name: "getWeather",
+        type: "toolCall",
+        ...(thoughtSignature === undefined ? {} : { thoughtSignature })
+      })),
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp,
+      usage: NO_USAGE
+    };
+  }
+
+  const CLAUDE = {
+    api: "anthropic-messages",
+    model: "claude-haiku-4-5",
+    provider: "anthropic"
+  } as const;
+
+  /** A catalog Gemini model's own message, as pi-ai records it. */
+  function catalogGemini(id: string) {
+    return {
+      api: "google-generative-ai",
+      model: `google/${id}`,
+      provider: "cloudflare"
+    } as const;
+  }
+
+  function toolResult(toolCallId: string, timestamp = 3) {
+    return {
+      content: [{ text: "Sunny, 21C", type: "text" as const }],
+      isError: false,
+      role: "toolResult" as const,
+      timestamp,
+      toolCallId,
+      toolName: "getWeather"
+    };
+  }
+
+  /** A Claude tool call and its result, after the user's question. */
+  const afterClaude: Context = {
+    messages: [
+      QUESTION,
+      toolCalls(CLAUDE, [{ id: "toolu_01" }]),
+      toolResult("toolu_01")
+    ],
+    tools: [WEATHER_TOOL]
+  };
+
+  it("sends the placeholder for a Claude tool call, then Gemini, on /run", async () => {
+    const binding = fakeBinding((call) =>
+      geminiRunAnswer(call, geminiText("Sunny"))
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(ai("google/gemini-4-neon"), afterClaude)
+    );
+    expect(message.stopReason).toBe("stop");
+    expect(field(binding.calls[0]?.input, "contents.1")).toEqual({
+      parts: [
+        {
+          functionCall: {
+            args: { city: "London" },
+            id: "toolu_01",
+            name: "getWeather"
+          },
+          thoughtSignature: PLACEHOLDER
+        }
+      ],
+      role: "model"
+    });
+    expect(
+      field(binding.calls[0]?.input, "contents.2.parts.0.functionResponse.name")
+    ).toBe("getWeather");
+  });
+
+  it("keeps Gemini's own signature, and sends the placeholder for Claude's call between", async () => {
+    const binding = fakeBinding((call, index) =>
+      geminiRunAnswer(
+        call,
+        index === 0 ? geminiToolCall() : geminiText("Sunny")
+      )
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const model = ai("google/gemini-4-neon");
+    const first = await collectEvents(
+      ai.stream(model, { messages: [QUESTION], tools: [WEATHER_TOOL] })
+    );
+    expect(first.message.stopReason).toBe("toolUse");
+
+    await collectEvents(
+      ai.stream(model, {
+        messages: [
+          QUESTION,
+          first.message,
+          toolResult("call-1", 3),
+          toolCalls(CLAUDE, [{ id: "toolu_02" }], 4),
+          toolResult("toolu_02", 5)
+        ],
+        tools: [WEATHER_TOOL]
+      })
+    );
+    const sent = binding.calls[1]?.input;
+    expect(field(sent, "contents.1.role")).toBe("model");
+    expect(field(sent, "contents.1.parts.0.thoughtSignature")).toBe(SIGNATURE);
+    expect(field(sent, "contents.3.role")).toBe("model");
+    expect(field(sent, "contents.3.parts.0.functionCall.id")).toBe("toolu_02");
+    expect(field(sent, "contents.3.parts.0.thoughtSignature")).toBe(
+      PLACEHOLDER
+    );
+  });
+
+  it("sends the placeholder after a fallback chain moved from Gemini to Claude mid-turn", async () => {
+    const binding = fakeBinding((call, index) => {
+      if (index === 0) return geminiRunAnswer(call, geminiToolCall());
+      if (index === 1) return jsonResponse(billingError(), { status: 402 });
+      if (index === 2) return sseEventResponse(anthropicToolEvents());
+      return geminiRunAnswer(call, geminiText("Sunny"));
+    });
+    const ai = createAI({ binding: asAi(binding) });
+    const model = ai("google/gemini-4-neon", {
+      fallback: [anthropicModel("claude-haiku-4-5")]
+    });
+    const messages: Context["messages"] = [QUESTION];
+
+    const first = await collectEvents(
+      ai.stream(model, { messages, tools: [WEATHER_TOOL] })
+    );
+    expect(first.message.model).toBe("google/gemini-4-neon");
+    messages.push(first.message, toolResult("call-1", 3));
+
+    // Gemini refuses the next request, so the chain's next leg answers.
+    const second = await collectEvents(
+      ai.stream(model, { messages, tools: [WEATHER_TOOL] })
+    );
+    expect(binding.native[0]?.provider).toBe("anthropic");
+    expect(second.message.model).toBe("claude-haiku-4-5");
+    const claudeCall = second.message.content.find(
+      (block) => block.type === "toolCall"
+    );
+    expect(claudeCall).toBeDefined();
+    messages.push(second.message, toolResult(claudeCall?.id ?? "", 5));
+
+    // Back on Gemini, in the same turn.
+    const third = await collectEvents(
+      ai.stream(model, { messages, tools: [WEATHER_TOOL] })
+    );
+    expect(third.message.content).toEqual([{ text: "Sunny", type: "text" }]);
+    const sent = binding.calls[2]?.input;
+    expect(field(sent, "contents.1.parts.0.thoughtSignature")).toBe(SIGNATURE);
+    expect(field(sent, "contents.3.parts.0.functionCall.name")).toBe(
+      "getWeather"
+    );
+    expect(field(sent, "contents.3.parts.0.thoughtSignature")).toBe(
+      PLACEHOLDER
+    );
+  });
+
+  it("leaves a Gemini model's own calls to itself as they are, parallel calls included", async () => {
+    const binding = fakeBinding((call) =>
+      geminiRunAnswer(call, geminiText("Sunny"))
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const model = ai("google/gemini-4-neon");
+
+    await collectEvents(
+      ai.stream(model, {
+        messages: [
+          QUESTION,
+          toolCalls(catalogGemini("gemini-4-neon"), [
+            { id: "call-1", thoughtSignature: SIGNATURE }
+          ]),
+          toolResult("call-1")
+        ],
+        tools: [WEATHER_TOOL]
+      })
+    );
+    expect(field(binding.calls[0]?.input, "contents.1.parts")).toEqual([
+      {
+        functionCall: {
+          args: { city: "London" },
+          id: "call-1",
+          name: "getWeather"
+        },
+        thoughtSignature: SIGNATURE
+      }
+    ]);
+    expect(JSON.stringify(binding.calls[0]?.input)).not.toContain(PLACEHOLDER);
+
+    // With parallel calls Gemini signs only the first; the second stays so.
+    await collectEvents(
+      ai.stream(model, {
+        messages: [
+          QUESTION,
+          toolCalls(catalogGemini("gemini-4-neon"), [
+            { id: "call-1", thoughtSignature: SIGNATURE },
+            { id: "call-2" }
+          ]),
+          toolResult("call-1"),
+          toolResult("call-2")
+        ],
+        tools: [WEATHER_TOOL]
+      })
+    );
+    const parts = field(binding.calls[1]?.input, "contents.1.parts");
+    expect(parts).toEqual([
+      {
+        functionCall: {
+          args: { city: "London" },
+          id: "call-1",
+          name: "getWeather"
+        },
+        thoughtSignature: SIGNATURE
+      },
+      {
+        functionCall: {
+          args: { city: "London" },
+          id: "call-2",
+          name: "getWeather"
+        }
+      }
+    ]);
+    expect(JSON.stringify(binding.calls[1]?.input)).not.toContain(PLACEHOLDER);
+  });
+
+  it("sends the placeholder for one Gemini's call replayed to another Gemini", async () => {
+    const binding = fakeBinding((call) =>
+      geminiRunAnswer(call, geminiText("Sunny"))
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    await collectEvents(
+      ai.stream(ai("google/gemini-4-argon"), {
+        messages: [
+          QUESTION,
+          toolCalls(catalogGemini("gemini-4-neon"), [
+            { id: "call-1", thoughtSignature: SIGNATURE }
+          ]),
+          toolResult("call-1")
+        ],
+        tools: [WEATHER_TOOL]
+      })
+    );
+    expect(binding.calls[0]?.model).toBe("google/gemini-4-argon");
+    // pi-ai drops neon's signature for argon; the placeholder stands in.
+    expect(
+      field(binding.calls[0]?.input, "contents.1.parts.0.thoughtSignature")
+    ).toBe(PLACEHOLDER);
+  });
+
+  it("sends the placeholder on the first of another model's parallel calls only", async () => {
+    const binding = fakeBinding((call) =>
+      geminiRunAnswer(call, geminiText("Sunny"))
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    await collectEvents(
+      ai.stream(ai("google/gemini-4-neon"), {
+        messages: [
+          QUESTION,
+          toolCalls(CLAUDE, [{ id: "toolu_01" }, { id: "toolu_02" }]),
+          toolResult("toolu_01"),
+          toolResult("toolu_02")
+        ],
+        tools: [WEATHER_TOOL]
+      })
+    );
+    const sent = binding.calls[0]?.input;
+    expect(field(sent, "contents.1.parts.0.thoughtSignature")).toBe(
+      PLACEHOLDER
+    );
+    expect(field(sent, "contents.1.parts.1.functionCall.id")).toBe("toolu_02");
+    expect(field(sent, "contents.1.parts.1.thoughtSignature")).toBeUndefined();
+  });
+
+  it("sends Gemini 2.5 no placeholder", async () => {
+    const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+    const ai = createAI({ binding: asAi(binding) });
+    await collectEvents(
+      ai.stream(ai(googleModel("gemini-2.5-flash")), afterClaude)
+    );
+    const sent = binding.native[0]?.query;
+    expect(binding.native[0]?.provider).toBe("google-ai-studio");
+    expect(field(sent, "contents.1.parts.0.functionCall.name")).toBe(
+      "getWeather"
+    );
+    expect(JSON.stringify(sent)).not.toContain(PLACEHOLDER);
+  });
+
+  it("sends the placeholder on the provider-native path too", async () => {
+    const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+    const ai = createAI({ binding: asAi(binding), id: "gw" });
+    const model = getBuiltinModel("google", "gemini-4-neon") as Model<Api>;
+    const { message } = await collectEvents(ai.stream(ai(model), afterClaude));
+    expect(message.stopReason).toBe("stop");
+    expect(binding.calls).toHaveLength(0);
+    const call = binding.native[0];
+    expect(call?.provider).toBe("google-ai-studio");
+    expect(field(call?.query, "contents.1.role")).toBe("model");
+    expect(field(call?.query, "contents.1.parts.0.functionCall.name")).toBe(
+      "getWeather"
+    );
+    expect(field(call?.query, "contents.1.parts.0.thoughtSignature")).toBe(
+      PLACEHOLDER
+    );
+  });
+
+  it.each([
+    "gemini-pro-latest",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest"
+  ] as const)(
+    "sends the placeholder to Google's rolling alias %s, which serves Gemini 3",
+    async (id) => {
+      const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+      const ai = createAI({ binding: asAi(binding), id: "gw" });
+      const model = getBuiltinModel("google", id) as Model<Api>;
+      expect(model.id).toBe(id);
+      await collectEvents(ai.stream(ai(model), afterClaude));
+      const call = binding.native[0];
+      expect(call?.provider).toBe("google-ai-studio");
+      expect(field(call?.query, "contents.1.parts.0.thoughtSignature")).toBe(
+        PLACEHOLDER
+      );
+    }
+  );
 });
