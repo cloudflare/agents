@@ -13,7 +13,7 @@ import { Button, PoweredByCloudflare, Surface, Text } from "@cloudflare/kumo";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useState } from "react";
 import type { UIMessage } from "ai";
-import type { SetupInfo, TelegramWebhookSetupResult } from "./index";
+import type { SetupInfo, TelegramWebhookSetupResult } from "./server";
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 

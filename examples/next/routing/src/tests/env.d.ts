@@ -1,8 +1,8 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 
 interface __TestEnv {
-  UserHub: DurableObjectNamespace<import("../index").UserHub>;
-  ChatAgent: DurableObjectNamespace<import("../index").ChatAgent>;
+  UserHub: DurableObjectNamespace<import("../server").UserHub>;
+  ChatAgent: DurableObjectNamespace<import("../server").ChatAgent>;
 }
 
 declare namespace Cloudflare {

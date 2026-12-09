@@ -5,11 +5,11 @@ interface __BaseEnv_Env {
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_BOT_USERNAME: string;
   TELEGRAM_WEBHOOK_SECRET_TOKEN: string;
-  SupportAgent: DurableObjectNamespace<import("./src/index").SupportAgent>;
+  SupportAgent: DurableObjectNamespace<import("./src/server").SupportAgent>;
 }
 declare namespace Cloudflare {
   interface GlobalProps {
-    mainModule: typeof import("./src/index");
+    mainModule: typeof import("./src/server");
     durableNamespaces: "SupportAgent";
   }
   interface Env extends __BaseEnv_Env {}

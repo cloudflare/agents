@@ -7,7 +7,7 @@ import {
   defaultThreadShard
 } from "agents/chat-sdk";
 import { Message } from "chat";
-import appWorker, { ChatIngressAgent, ConversationAgent } from "../index";
+import appWorker, { ChatIngressAgent, ConversationAgent } from "../server";
 import { shardTelegramStateKey } from "@cloudflare/think/messengers/telegram";
 
 export { ChatSdkStateAgent } from "agents/chat-sdk";
