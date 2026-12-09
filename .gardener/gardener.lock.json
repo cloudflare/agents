@@ -11,7 +11,7 @@
   "tasks": {
     "dependabot-merge": {
       "source": "tasks/dependabot-merge/TASK.md",
-      "bundleHash": "59e7479fcd7e192735b646044c9280c9c83d1427db4d322f531366c61c90a385",
+      "bundleHash": "ac2949f673894928229a587d4901a1da5eace2d97f39b6f64da99aeaa0a5f4aa",
       "workflow": ".github/workflows/gardener-dependabot-merge.yml",
       "bundle": {
         "schemaVersion": "gardener.task-bundle/v1",
@@ -47,7 +47,7 @@
           "maxToolCalls": 150,
           "inputTokens": 200000,
           "outputTokens": 32000,
-          "maxEffectOperations": 18
+          "maxEffectOperations": 15
         },
         "model": "anthropic/claude-sonnet-5-5"
       },
@@ -99,7 +99,7 @@
           "deny": []
         },
         "effectLimits": {
-          "maxOperations": 18
+          "maxOperations": 15
         }
       }
     },
