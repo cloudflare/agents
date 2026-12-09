@@ -1,8 +1,4 @@
 {
-  "docs-layout": [
-    "docs/experimental/webmcp.md#folder",
-    "docs/experimental/webmcp.md#index"
-  ],
   "example-config": [
     "examples/codemode-browser/wrangler.jsonc#$schema",
     "examples/codemode-browser/wrangler.jsonc#assets.directory",
