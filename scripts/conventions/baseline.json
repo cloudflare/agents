@@ -1,21 +1,4 @@
 {
-  "example-config": [
-    "examples/github-webhook/package.json#scripts.deploy",
-    "examples/github-webhook/vite.config.ts#vite:tailwind",
-    "examples/github-webhook/wrangler.jsonc#$schema",
-    "examples/github-webhook/wrangler.jsonc#assets.directory",
-    "examples/github-webhook/wrangler.jsonc#assets.run_worker_first"
-  ],
-  "example-dependencies": ["examples/github-webhook/package.json#kumo"],
-  "example-frontend": [
-    "examples/github-webhook/index.html#favicon-link",
-    "examples/github-webhook/index.html#theme-script",
-    "examples/github-webhook/src/client.tsx#mode-toggle",
-    "examples/github-webhook/src/client.tsx#powered-by-cloudflare",
-    "examples/github-webhook/src/styles.css#styles:kumo",
-    "examples/github-webhook/src/styles.css#styles:kumo-source",
-    "examples/github-webhook/src/styles.css#styles:tailwind"
-  ],
   "no-fetch-replacement": [
     "packages/agents/src/react-tests/initial-messages-address-change.test.tsx#spyOn-1",
     "packages/agents/src/tests/mcp/session-lifecycle.integration.test.ts#stubGlobal-1",
