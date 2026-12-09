@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/opencode-upgrade/TASK.md
 # Task: opencode-upgrade
-# Bundle: sha256:3f1e5c94dec9a30a496bce2847d14caf85e767c6f03a4f39b65e6ef42825dc44
+# Bundle: sha256:8450618ab4f41838178636b635d22c05b47a078e79c871815e3c12f5da917899
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · OpenCode upgrade"
@@ -43,6 +43,6 @@ jobs:
       task-id: "opencode-upgrade"
       task-name: "OpenCode upgrade"
       task-source: ".gardener/tasks/opencode-upgrade/TASK.md"
-      task-bundle-hash: 3f1e5c94dec9a30a496bce2847d14caf85e767c6f03a4f39b65e6ef42825dc44
+      task-bundle-hash: 8450618ab4f41838178636b635d22c05b47a078e79c871815e3c12f5da917899
       plan-timeout-minutes: 130
       pull-request-head: ${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || github.event.inputs.pull_request || '' }}

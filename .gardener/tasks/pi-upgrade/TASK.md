@@ -18,13 +18,13 @@ tools:
   - provider.api.read
 effects:
   - kind: branch.create
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/pi-*"]
   - kind: commit.create
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/pi-*"]
   - kind: pull_request.open
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/pi-*"]
   - kind: pull_request.open_draft
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/pi-*"]
   - pull_request.label.add
   - pull_request.comment.create
   - pull_request.update
