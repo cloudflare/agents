@@ -1285,4 +1285,24 @@ describe("pi-ai: Gemini continues a turn another model's tool calls are in", () 
       PLACEHOLDER
     );
   });
+
+  it.each([
+    "gemini-pro-latest",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest"
+  ] as const)(
+    "sends the placeholder to Google's rolling alias %s, which serves Gemini 3",
+    async (id) => {
+      const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+      const ai = createAI({ binding: asAi(binding), id: "gw" });
+      const model = getBuiltinModel("google", id) as Model<Api>;
+      expect(model.id).toBe(id);
+      await collectEvents(ai.stream(ai(model), afterClaude));
+      const call = binding.native[0];
+      expect(call?.provider).toBe("google-ai-studio");
+      expect(field(call?.query, "contents.1.parts.0.thoughtSignature")).toBe(
+        PLACEHOLDER
+      );
+    }
+  );
 });

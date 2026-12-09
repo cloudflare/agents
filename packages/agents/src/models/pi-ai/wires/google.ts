@@ -144,6 +144,21 @@ function geminiMajorVersion(id: string): number | undefined {
   return match?.[1] === undefined ? undefined : Number.parseInt(match[1], 10);
 }
 
+/**
+ * Google's rolling aliases, which carry no version in their id. They have
+ * pointed at Gemini 3 models since January 2026
+ * (https://ai.google.dev/gemini-api/docs/changelog#01-21-2026), and pi-ai's
+ * registry gives them Gemini 3's thinking levels.
+ */
+const GEMINI_3_ALIAS = /gemini-(?:pro|flash|flash-lite)-latest$/;
+
+/** Whether a Gemini model checks thought signatures: Gemini 3 and later. */
+function checksThoughtSignatures(id: string): boolean {
+  return (
+    (geminiMajorVersion(id) ?? 0) >= 3 || GEMINI_3_ALIAS.test(id.toLowerCase())
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -170,7 +185,7 @@ function withPlaceholderSignatures(
   model: Parameters<typeof wireModelId>[0],
   sent: Record<string, unknown>
 ): Record<string, unknown> {
-  if ((geminiMajorVersion(wireModelId(model)) ?? 0) < 3) return sent;
+  if (!checksThoughtSignatures(wireModelId(model))) return sent;
   if (!Array.isArray(sent.contents)) return sent;
   let changed = false;
   const contents = sent.contents.map((content: unknown) => {
