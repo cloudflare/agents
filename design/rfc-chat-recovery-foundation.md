@@ -19,7 +19,8 @@ Related:
 > _Archival note: the Progress log has been moved to a sibling file —
 > [rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md)
 > — now that the `chat-recovery-foundation` branch is finalized, so this RFC
-> freezes as a point-in-time record, per `design/AGENTS.md`._
+> freezes as a point-in-time record, per
+> `scripts/conventions/checks/design-rfc-format.ts`._
 
 **Where we are.** The shared recovery foundation (Phases 0–5) is implemented and
 merged on the `chat-recovery-foundation` branch. The recovery engine, resume
@@ -164,7 +165,8 @@ substrate → keep per-package) and the ai-chat-as-subset end-state.
      **landed** (opt-in; see the Layer 5 section). **Remaining:** finalize/sweep
      changesets at release time (the `reconcileOrphanPartial` export changeset is in;
      the broader behavior-change changesets already exist). The inline Progress log
-     has been archived to a sibling file per `design/AGENTS.md` —
+     has been archived to a sibling file, so the RFC freezes as a point-in-time
+     record (`scripts/conventions/checks/design-rfc-format.ts`) —
      [rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md).
 
 **Explicitly deferred / post-v1.** `AutoContinuationController` (the ~260-line
@@ -1726,7 +1728,8 @@ net-new coverage, not a duplicate).
    `createWorkersAiChat`, and recovery continues against the live stream with no seam change.
 
 **Where it lives (decided).** A full-stack app under `examples/` (Kumo UI,
-`PoweredByCloudflare`, the example conventions in `examples/AGENTS.md`) for the user-facing
+`PoweredByCloudflare`, the example conventions the `example-*` checks in
+`scripts/conventions/checks/` enforce) for the user-facing
 demo, paired with a SIGKILL crash-mid-stream e2e mirroring `experimental/pi-recovery/e2e`
 and the ai-chat e2e so the recovery claim is asserted, not just demoable.
 

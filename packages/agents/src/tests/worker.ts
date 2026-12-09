@@ -5,8 +5,7 @@ import {
   routeSubAgentRequest
 } from "../index.ts";
 
-// Capability test fixtures (harness Durable Objects); see
-// tests/capabilities/AGENTS.md for the capability testing pattern.
+// Capability test fixtures (harness Durable Objects).
 export { CapabilityHarnessObject } from "./capabilities/harness.ts";
 import type { CapabilityHarnessObject } from "./capabilities/harness.ts";
 export {

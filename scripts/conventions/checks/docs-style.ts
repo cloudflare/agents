@@ -98,7 +98,6 @@ function withoutFrontMatter(text: string): string {
 function run(ctx: Context): Violation[] {
   const violations: Violation[] = [];
   for (const file of ctx.files("docs/**/*.md")) {
-    if (file === "docs/AGENTS.md") continue;
     const markdown = readMarkdown(withoutFrontMatter(ctx.read(file)));
     for (const { line, text } of markdown.prose) {
       for (const match of text.matchAll(CONTRACTION)) {
@@ -151,7 +150,6 @@ export default {
         "# A\n\nYou do not need a key. The agent's state, the users' list.\n\n```ts\n// don't\nconst x = `it's`;\n```\n\nSet `don't` in code. <!-- don't -->\n",
       "docs/agents/b.md":
         "# B\n\n```bash\nnpm i agents\n```\n\n```\nplain output, can't\n```\n\n  ```tsx\n  <A />\n  ```\n",
-      "docs/AGENTS.md": "Don't hybridise.\n",
       "docs/agents/c.md":
         "---\ntitle: Don't panic\ndescription: |\n  ```js\n  it's fine\n  ```\n---\n\n# C\n\nDo not panic.\n",
       "design/x.md": "It's a design record.\n",

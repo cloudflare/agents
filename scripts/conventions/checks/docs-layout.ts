@@ -2,8 +2,7 @@
  * Every user doc lives in the docs folder of the package it documents,
  * `docs/<unscoped package name>/` for a package under `packages/` (`agents`
  * for `agents`, `think` for `@cloudflare/think`), and that folder's
- * `index.md` links it. Only `docs/index.md` and `docs/AGENTS.md` sit at the
- * top of `docs/`.
+ * `index.md` links it. Only `docs/index.md` sits at the top of `docs/`.
  *
  * A folder in `FORMER_PACKAGE_FOLDERS` is exempt, with its reason.
  *
@@ -14,7 +13,7 @@ import { posix } from "node:path";
 import { readMarkdown } from "../markdown-lines.ts";
 import type { Check, Context, Violation } from "../types.ts";
 
-const TOP_LEVEL = ["docs/AGENTS.md", "docs/index.md"];
+const TOP_LEVEL = ["docs/index.md"];
 
 function packageFolders(ctx: Context): Set<string> {
   const names = new Set<string>();
@@ -112,7 +111,6 @@ export default {
       "packages/agents/package.json": '{ "name": "agents" }',
       "packages/think/package.json": '{ "name": "@cloudflare/think" }',
       "docs/index.md": "- [agents](./agents/index.md)\n",
-      "docs/AGENTS.md": "# AGENTS.md\n",
       "docs/agents/index.md":
         "# Agents\n\n- [State](./state.md#sync)\n- [pi](harnesses/pi.md)\n",
       "docs/agents/state.md": "# State\n",
