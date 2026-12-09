@@ -105,6 +105,14 @@ async function main() {
     console.error(
       `\n${failed.length} of ${results.length} packages have missing export files!`
     );
+    const unbuilt = failed.some((r) =>
+      r.missing.some((file) => /(^|\/)dist\//.test(file))
+    );
+    if (unbuilt) {
+      console.error(
+        "Files under dist/ are built output. `pnpm run check` and `pnpm run check:exports` build the packages first; if a file is still missing after that, the package's build does not write it."
+      );
+    }
     process.exit(1);
   }
 
