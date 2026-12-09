@@ -44,7 +44,11 @@ export class HumanInTheLoop extends AIChatAgent {
 }
 
 export default {
-  async fetch(request: Request, env: Env, _ctx: ExecutionContext) {
+  async fetch(
+    request: Request,
+    env: Env,
+    _ctx: ExecutionContext
+  ): Promise<Response> {
     return (
       (await routeAgentRequest(request, env)) ||
       new Response("Not found", { status: 404 })
