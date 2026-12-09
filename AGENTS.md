@@ -44,8 +44,6 @@ Integration tests fake HTTP servers with [msw](https://mswjs.io), not by mocking
 
 ### Changesets
 
-Changes to `packages/` that affect the public API or fix bugs need a changeset.
-
 Keep the changeset description to a single line. Don't write multi-paragraph explanations — the docs are the source of truth. Link to the relevant documentation when it tells the reader more than the line does, which it usually will; skip the link when it would add nothing. For example:
 
 ```md
