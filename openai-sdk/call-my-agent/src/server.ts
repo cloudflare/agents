@@ -44,7 +44,7 @@ export class MyAgent extends Agent {
 }
 
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/incoming-call" && request.method === "POST") {

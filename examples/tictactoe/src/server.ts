@@ -158,7 +158,7 @@ Return only the [row, col] coordinates for your chosen move.`,
 }
 
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(request: Request, env: Env): Promise<Response> {
     return (
       (await routeAgentRequest(request, env, { prefix: "some/prefix" })) ||
       new Response("Not found", { status: 404 })

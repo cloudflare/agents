@@ -1,13 +1,13 @@
 import { bindings, defineConfig, defineWorker, exports } from "cf/config";
-import * as entrypoint from "./src/server.tsx" with { type: "cf-worker" };
 
-// Bindings to this Worker's own classes reference `worker`, not its name, so
-// that they are typed.
+// The entrypoint is a path, not a `cf-worker` import: the agent classes come
+// from createAgent(), whose inferred return type depends on Env, and Env is
+// inferred from this file, so importing the module here is circular.
 const worker = defineWorker({
   name: "anthropic-agent-patterns",
   compatibilityDate: "2026-06-11",
   compatibilityFlags: ["nodejs_compat"],
-  entrypoint,
+  entrypoint: "src/server.tsx",
   exports: {
     Sequential: exports.durableObject({
       storage: "sqlite"
