@@ -1,7 +1,7 @@
 /**
  * Deploy the Worker and provision Plivo in one command.
  *
- * Runs `wrangler deploy`, reads the deployed workers.dev URL from its output,
+ * Runs `cf deploy`, reads the deployed workers.dev URL from its output,
  * and points the Plivo application and phone number at it using the
  * credentials in .env — no manual answer-URL configuration.
  */
@@ -13,13 +13,13 @@ import { requirePlivoEnv } from "./env.js";
 async function main(): Promise<void> {
   const env = requirePlivoEnv();
 
-  const output = execSync("wrangler deploy", { encoding: "utf8" });
+  const output = execSync("cf deploy", { encoding: "utf8" });
   process.stdout.write(output);
 
   const match = output.match(/https:\/\/[^\s]+\.workers\.dev/);
   if (!match) {
     console.error(
-      "\nDeployed, but couldn't find the Worker URL in wrangler's output. " +
+      "\nDeployed, but couldn't find the Worker URL in the deploy output. " +
         "Point your Plivo app's answer URL at <worker-url>/answer manually."
     );
     process.exit(1);

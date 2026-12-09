@@ -3,12 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "wrangler deploy",
-    "start": "wrangler dev"
+    "deploy": "cf deploy",
+    "start": "cf dev"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "agents": "*",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "cf": "1.0.0",
+    "wrangler": "^4.170.0"
   }
 }

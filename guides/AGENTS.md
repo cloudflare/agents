@@ -20,7 +20,7 @@ Guides are runnable apps with the same structural conventions as examples:
 guide-name/
   package.json
   vite.config.ts        # must use @cloudflare/vite-plugin
-  wrangler.jsonc        # not .toml
+  cloudflare.config.ts
   tsconfig.json         # must extend agents/tsconfig
   index.html
   src/
@@ -45,7 +45,7 @@ Keep it narrative. The reader should be able to follow the README top-to-bottom 
 
 ## Conventions
 
-- Follow the same Vite, wrangler, and tsconfig conventions as `/examples` (see `/examples/AGENTS.md`)
+- Follow the same Vite, `cloudflare.config.ts`, and tsconfig conventions as `/examples` (see `/examples/AGENTS.md`)
 - Use `.env.example` for secrets
 - `compatibility_date: "2026-06-11"`, `compatibility_flags: ["nodejs_compat"]`
 
@@ -55,8 +55,3 @@ Keep it narrative. The reader should be able to follow the README top-to-bottom 
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `anthropic-patterns/` | Five agent patterns from Anthropic's research (chaining, routing, parallelisation, orchestrator-workers, evaluator-optimizer) |
 | `human-in-the-loop/`  | AI agents that request human approval before executing actions                                                                |
-
-## Known issues
-
-- `anthropic-patterns/` uses `wrangler.json` — should be `wrangler.jsonc`
-- `human-in-the-loop/` uses `wrangler.toml` — should be `wrangler.jsonc`

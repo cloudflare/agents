@@ -8,7 +8,7 @@ export { CharacterAgent } from "./agents/character";
 export { MusicAgent } from "./agents/music";
 
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(request: Request, env: Env): Promise<Response> {
     // routeAgentRequest matches /agents/* paths to the right DO
     return (
       (await routeAgentRequest(request, env)) ||

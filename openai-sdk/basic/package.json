@@ -6,10 +6,14 @@
   "name": "@cloudflare/agents-openai-basic",
   "private": true,
   "scripts": {
-    "clean": "rm -rf .wrangler node_modules/.vite",
+    "clean": "rm -rf .cloudflare .wrangler node_modules/.vite",
     "start": "pnpm run clean && vite dev",
-    "types": "wrangler types env.d.ts --include-runtime false --strict-vars false"
+    "types": "cf workers types --no-include-runtime --strict-vars false"
   },
   "type": "module",
-  "version": "0.0.0"
+  "version": "0.0.0",
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.1",
+    "cf": "1.0.0"
+  }
 }

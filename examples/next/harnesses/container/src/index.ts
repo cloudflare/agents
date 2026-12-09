@@ -135,7 +135,7 @@ export class CodexAgent extends CodingAgent {
 
 function containerOf(ctx: DurableObjectState): Container {
   if (!ctx.container) {
-    throw new Error("This agent needs a container: see wrangler.jsonc");
+    throw new Error("This agent needs a container: see cloudflare.config.ts");
   }
   return ctx.container;
 }

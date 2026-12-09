@@ -17,9 +17,9 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",
-    "cf": "^1.0.0-beta.12",
+    "cf": "1.0.0",
     "typescript": "^6.0.3",
     "vitest": "4.1.11",
-    "wrangler": "^4.145.0"
+    "wrangler": "^4.170.0"
   }
 }

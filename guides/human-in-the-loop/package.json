@@ -9,12 +9,14 @@
     "@cloudflare/ai-chat": "*"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.1",
+    "cf": "1.0.0",
     "chalk": "^5.6.2"
   },
   "scripts": {
-    "deploy": "vite build && wrangler deploy",
+    "deploy": "cf deploy",
     "start": "vite dev",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   },
   "type": "module",
   "version": "0.0.0"

@@ -27,11 +27,11 @@ process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
 // Worker on localhost:8787.
-const wrangler = spawn("wrangler", ["dev", "--port", "8787"], {
+const devServer = spawn("cf", ["dev", "--port", "8787"], {
   stdio: "inherit"
 });
-children.push(wrangler);
-wrangler.on("exit", () => shutdown(0));
+children.push(devServer);
+devServer.on("exit", () => shutdown(0));
 
 // cloudflared quick tunnel → public URL.
 const cloudflared = spawn("cloudflared", [

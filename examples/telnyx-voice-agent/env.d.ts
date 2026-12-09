@@ -1,6 +1,7 @@
-interface Env {
-  AI: Ai;
-  TELNYX_API_KEY: string;
-  TELNYX_CREDENTIAL_CONNECTION_ID?: string;
-  MyVoiceAgent: DurableObjectNamespace;
+// Optional secret, so it is not declared in cloudflare.config.ts (bindings
+// there are required). Set it in .env (see .env.example).
+declare namespace Cloudflare {
+  interface Env {
+    TELNYX_CREDENTIAL_CONNECTION_ID?: string;
+  }
 }

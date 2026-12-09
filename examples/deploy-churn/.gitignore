@@ -62,6 +62,7 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
 
+.cloudflare
 .wrangler
 .DS_Store
 

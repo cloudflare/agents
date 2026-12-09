@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "start": "vite dev",
-    "deploy": "vite build && wrangler deploy",
+    "deploy": "cf deploy",
     "test": "vitest --run --config src/tests/vitest.config.ts",
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "test:e2e:ui": "playwright test --ui",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
     "@cloudflare/computer": "^0.10.0",
@@ -26,7 +26,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.62.3",
+    "@cloudflare/vite-plugin": "2.0.1",
     "@cloudflare/workers-types": "^5.20261014.1",
     "@playwright/test": "^1.61.1",
     "@tailwindcss/vite": "^4",
@@ -34,9 +34,9 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "cf": "1.0.0",
     "tailwindcss": "^4.3.2",
     "typescript": "^6.0.3",
-    "vite": "^8.1.6",
-    "wrangler": "^4.145.0"
+    "vite": "^8.1.6"
   }
 }

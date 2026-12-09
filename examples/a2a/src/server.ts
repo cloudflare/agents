@@ -256,7 +256,7 @@ export class MyA2A extends Agent<Env> {
 }
 
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     // Route A2A endpoints to the Durable Object

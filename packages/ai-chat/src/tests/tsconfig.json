@@ -1,4 +1,4 @@
 {
   "extends": "agents/tsconfig",
-  "include": ["./**/*.ts"]
+  "include": ["./**/*.ts", ".cloudflare/types"]
 }

@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "start": "cf dev",
+    "deploy": "cf deploy",
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
     "@cloudflare/codemode": "*",
@@ -17,7 +17,8 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",
     "@types/node": "^26.0.1",
+    "cf": "1.0.0",
     "typescript": "^6.0.3",
-    "wrangler": "^4.145.0"
+    "wrangler": "^4.170.0"
   }
 }
