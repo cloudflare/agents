@@ -173,11 +173,5 @@
   "test-folders-mirror-source": [
     "packages/agents/src/tests/channels/",
     "packages/agents/src/tests/chat-host/"
-  ],
-  "wrangler-config": [
-    "examples/mcp-server/wrangler.jsonc#nodejs_compat",
-    "guides/anthropic-patterns/wrangler.json#format",
-    "guides/human-in-the-loop/wrangler.toml#format",
-    "packages/agents/conformance/wrangler.jsonc#compatibility_date"
   ]
 }
