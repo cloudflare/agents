@@ -105,7 +105,7 @@
     },
     "fix": {
       "source": "tasks/fix/TASK.md",
-      "bundleHash": "6ddb8f92443bec7e4bb3472e3458de99a6c4bc016d3cda10d71710c3932b250b",
+      "bundleHash": "3ed656faef356311925f24b55f412a424d36bd66a182f27be360805a23359d4e",
       "workflow": ".github/workflows/gardener-fix.yml",
       "bundle": {
         "schemaVersion": "gardener.task-bundle/v1",
@@ -142,17 +142,17 @@
         "effectOptions": {
           "branch.create": {
             "branches": [
-              "gardener/**"
+              "gardener/issue-*"
             ]
           },
           "commit.create": {
             "branches": [
-              "gardener/**"
+              "gardener/issue-*"
             ]
           },
           "pull_request.open": {
             "branches": [
-              "gardener/**"
+              "gardener/issue-*"
             ]
           },
           "task.run": {
@@ -554,7 +554,7 @@
     },
     "opencode-upgrade": {
       "source": "tasks/opencode-upgrade/TASK.md",
-      "bundleHash": "3f1e5c94dec9a30a496bce2847d14caf85e767c6f03a4f39b65e6ef42825dc44",
+      "bundleHash": "8450618ab4f41838178636b635d22c05b47a078e79c871815e3c12f5da917899",
       "workflow": ".github/workflows/gardener-opencode-upgrade.yml",
       "bundle": {
         "schemaVersion": "gardener.task-bundle/v1",
@@ -589,22 +589,22 @@
         "effectOptions": {
           "branch.create": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/opencode-*"
             ]
           },
           "commit.create": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/opencode-*"
             ]
           },
           "pull_request.open": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/opencode-*"
             ]
           },
           "pull_request.open_draft": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/opencode-*"
             ]
           }
         },
@@ -676,7 +676,7 @@
     },
     "pi-upgrade": {
       "source": "tasks/pi-upgrade/TASK.md",
-      "bundleHash": "ac67f19ffe6740c8f9103ae7e0a5287f4047d1ba497f42c4bfc18431cec47ec2",
+      "bundleHash": "110f25c3ce8f40463e709463b6e8b3cfc84827cb9d2e6b20a91efc647459bfe3",
       "workflow": ".github/workflows/gardener-pi-upgrade.yml",
       "bundle": {
         "schemaVersion": "gardener.task-bundle/v1",
@@ -711,22 +711,22 @@
         "effectOptions": {
           "branch.create": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/pi-*"
             ]
           },
           "commit.create": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/pi-*"
             ]
           },
           "pull_request.open": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/pi-*"
             ]
           },
           "pull_request.open_draft": {
             "branches": [
-              "gardener/upstream/**"
+              "gardener/upstream/pi-*"
             ]
           }
         },

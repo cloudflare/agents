@@ -17,11 +17,11 @@ tools:
   - provider.api.read
 effects:
   - kind: branch.create
-    branches: ["gardener/**"]
+    branches: ["gardener/issue-*"]
   - kind: commit.create
-    branches: ["gardener/**"]
+    branches: ["gardener/issue-*"]
   - kind: pull_request.open
-    branches: ["gardener/**"]
+    branches: ["gardener/issue-*"]
   - issue.label.remove
   - issue.comment.create
   - task.run: { tasks: [fix-ready, fix-blocked] }
