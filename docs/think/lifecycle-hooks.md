@@ -469,7 +469,7 @@ beforeStep(ctx: PrepareStepContext): StepConfig | void {
 The following are AI SDK boundary constraints surfaced through `beforeStep`, not Think-imposed limits:
 
 - **No `abortSignal` in the context.** If `beforeStep` does remote work (e.g. fetches a model from a registry), it cannot be cancelled by turn-level abort. Keep the hook fast and synchronous when possible.
-- **`output` cannot be overridden per step.** `PrepareStepResult` doesn't include `output`. Set structured output at the turn level via `TurnConfig.output` (returned from `beforeTurn`).
+- **`output` cannot be overridden per step.** `PrepareStepResult` does not include `output`. Set structured output at the turn level via `TurnConfig.output` (returned from `beforeTurn`).
 - **`maxSteps` cannot be overridden per step.** Set it at the turn level via `TurnConfig.maxSteps`.
 - **`experimental_context` is typed `unknown`.** Narrow it yourself.
 - **Subclass-only.** `beforeStep` is not dispatched to extensions — the prepareStep event surface includes a live `LanguageModel` instance which is not JSON-safe to snapshot.
@@ -579,7 +579,7 @@ beforeToolCall(ctx: ToolCallContext): ToolCallDecision | void {
 
 ### Notes & limitations
 
-- **Substituted input is not re-validated.** The AI SDK validates the model's emitted input against the tool's `inputSchema` _before_ `execute` runs. When `beforeToolCall` returns `{ action: "allow", input: ... }`, that substituted input is passed straight through to `execute` without going through the schema again. If you substitute, ensure the shape stays valid for the tool you're calling.
+- **Substituted input is not re-validated.** The AI SDK validates the model's emitted input against the tool's `inputSchema` _before_ `execute` runs. When `beforeToolCall` returns `{ action: "allow", input: ... }`, that substituted input is passed straight through to `execute` without going through the schema again. If you substitute, ensure the shape stays valid for the tool you are calling.
 - **Throwing from `beforeToolCall`** propagates as a tool error — the AI SDK records it in the same way it would record an `execute` failure, and `afterToolCall` fires with `success: false, error: ...`.
 - **Streaming tools (AsyncIterable returns).** The AI SDK supports tools whose `execute` returns `AsyncIterable<output>` to emit preliminary results before a final value. The canonical form is an async generator (`async function* execute(...) { … }`). Think preserves preliminary streaming for that form even through `beforeToolCall`: each yielded value reaches the model as a `preliminary` tool-result, and the last as the final value. The non-canonical `async function execute(...) { return makeIter(); }` form returns a `Promise<AsyncIterable>`, which does not stream even in the raw AI SDK — Think collapses it to the last yielded value. Use an `async function*` `execute` if you need preliminary streaming.
 - **Blocking/substituting an `async function*` tool emits one `preliminary` chunk.** To keep an `async function*` tool streaming through `beforeToolCall`, its wrapper must commit to an `AsyncIterable` shape synchronously — before the (async) decision is known. The AI SDK turns every value sent through that iterable into a `preliminary` tool-result plus a `final`, so a `block`/`substitute` outcome surfaces one extra `preliminary: true` chunk to observers like `onChunk` (a scalar-`execute` tool never does). The model-visible final output is identical and correct; this only affects observation hooks for the narrow case of blocking/substituting a streaming tool, and it matches how any streaming tool that emits a single value already behaves.
@@ -933,7 +933,7 @@ The handler receives `(snapshot, host)` — symmetric with tool `execute`. `host
 
 ### Snapshot shapes
 
-Snapshots are intentionally narrower than the subclass `Context` types — class instances, `AbortSignal`s, and other non-JSON-clonable values can't cross the Workers RPC boundary.
+Snapshots are intentionally narrower than the subclass `Context` types — class instances, `AbortSignal`s, and other non-JSON-clonable values cannot cross the Workers RPC boundary.
 
 | Hook             | Snapshot fields                                                                                                       |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------- |

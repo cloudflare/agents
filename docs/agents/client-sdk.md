@@ -10,7 +10,7 @@ The client SDK offers two ways to connect with a websocket connection, and one w
 | ------------- | ----------------------------------------------------------- |
 | `useAgent`    | React hook with automatic reconnection and state management |
 | `AgentClient` | Vanilla JavaScript/TypeScript class for any environment     |
-| `agentFetch`  | HTTP requests when WebSocket isn't needed                   |
+| `agentFetch`  | HTTP requests when WebSocket is not needed                  |
 
 All clients provide:
 
@@ -70,7 +70,7 @@ const response = await client.call("sendMessage", ["Hello!"]);
 
 ### Agent Naming
 
-The `agent` parameter is your agent class name. It's automatically converted from camelCase to kebab-case for the URL:
+The `agent` parameter is your agent class name. It is automatically converted from camelCase to kebab-case for the URL:
 
 ```typescript
 // These are equivalent:

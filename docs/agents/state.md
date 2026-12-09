@@ -115,7 +115,7 @@ async onRequest(request: Request) {
 
 ### Undefined State
 
-If you don't define `initialState`, `this.state` returns `undefined`:
+If you do not define `initialState`, `this.state` returns `undefined`:
 
 ```typescript
 export class MinimalAgent extends Agent<Env> {
@@ -209,7 +209,7 @@ validateStateChange(nextState: GameState, source: Connection | "server") {
 
 > `onStateChanged()` is not intended for validation; it is a notification hook and should not block broadcasts.
 >
-> **Migration note:** `onStateChanged` replaces the deprecated `onStateUpdate` (server-side hook). If you're using `onStateUpdate` on your agent class, rename it to `onStateChanged` — the signature and behavior are identical. A console warning will fire once per class until you rename it.
+> **Migration note:** `onStateChanged` replaces the deprecated `onStateUpdate` (server-side hook). If you are using `onStateUpdate` on your agent class, rename it to `onStateChanged` — the signature and behavior are identical. A console warning will fire once per class until you rename it.
 
 ### The `source` Parameter
 
@@ -222,7 +222,7 @@ The `source` tells you who triggered the update:
 
 This is useful for:
 
-- Avoiding infinite loops (don't react to your own updates)
+- Avoiding infinite loops (do not react to your own updates)
 - Validating client input
 - Triggering side effects only on client actions
 

@@ -92,7 +92,7 @@ retried turn, a regenerated reply) tags each one, and
 `list({ tag, limit: 1 })` finds the latest (results are newest-first). The
 tag is fixed at creation; reopening a live stream with a different tag
 throws. Use the id alone until one operation can own more than one stream —
-that's the moment tags exist for.
+that is the moment tags exist for.
 
 `readBatches` also accepts `onUpToDate`, invoked once when the reader first
 reaches the durable tail. Caught-up is distinct from ended: a live stream is

@@ -544,7 +544,7 @@ export class ChatRoom extends Agent {
 
 ### Presence Tracking
 
-Track who's online using per-connection state. This pattern is clean because connection state is automatically cleaned up when users disconnect:
+Track who is online using per-connection state. This pattern is clean because connection state is automatically cleaned up when users disconnect:
 
 ```typescript
 type UserState = {

@@ -25,7 +25,7 @@ await runtime.saveSnippet("list-open-prs", {
 const prs = await codemode.run("list-open-prs");
 ```
 
-`runtime.saveSnippet(name, options?)` snapshots **an execution's code** — by default the current one, or any past run via `executionId`. `runtime.snippets()` lists what's saved and `runtime.deleteSnippet(name)` removes it.
+`runtime.saveSnippet(name, options?)` snapshots **an execution's code** — by default the current one, or any past run via `executionId`. `runtime.snippets()` lists what is saved and `runtime.deleteSnippet(name)` removes it.
 
 ## Parameterised snippets
 
@@ -89,7 +89,7 @@ This means the runtime can gain or lose connectors without orphaning its snippet
 Earlier designs passed in a static list of "skills" at construction. Snippets replace that:
 
 - **Grown, not authored** — snippets come from real runs that worked, instead of a human pre-writing recipes.
-- **Curated, not self-promoted** — the developer (or their user) decides what the model gets to reuse; the model doesn't grade its own work.
+- **Curated, not self-promoted** — the developer (or their user) decides what the model gets to reuse; the model does not grade its own work.
 - **Durable** — they persist on the facet across runs and conversations.
 - **Self-consistent** — they record the connector set that can run them, and refuse to run without it.
 

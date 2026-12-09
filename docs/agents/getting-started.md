@@ -2,7 +2,7 @@
 
 Build AI agents that persist, think, and act. Agents run on Cloudflare's global network, maintain state across requests, and connect to clients in real-time via WebSockets.
 
-**What you'll build:** A counter agent with persistent state that syncs to a React frontend in real-time.
+**What you will build:** A counter agent with persistent state that syncs to a React frontend in real-time.
 
 **Time:** ~10 minutes
 
@@ -59,7 +59,7 @@ Open [http://localhost:5173](http://localhost:5173) to see your agent in action.
 
 ## Your First Agent
 
-Let's build a simple counter agent from scratch. Replace `src/server.ts`:
+Build a simple counter agent from scratch. Replace `src/server.ts`:
 
 ```typescript
 import { Agent, routeAgentRequest, callable } from "agents";
@@ -198,7 +198,7 @@ When you clicked the button:
 | Concept              | What it means                                                                               |
 | -------------------- | ------------------------------------------------------------------------------------------- |
 | **Agent instance**   | Each unique name gets its own agent. `Counter:user-123` is separate from `Counter:user-456` |
-| **Persistent state** | State survives restarts, deploys, and hibernation. It's stored in SQLite                    |
+| **Persistent state** | State survives restarts, deploys, and hibernation. It is stored in SQLite                   |
 | **Real-time sync**   | All clients connected to the same agent receive state updates instantly                     |
 | **Hibernation**      | When no clients are connected, the agent hibernates (no cost). It wakes on the next request |
 
@@ -206,7 +206,7 @@ When you clicked the button:
 
 ## Connect from Vanilla JS
 
-If you're not using React:
+If you are not using React:
 
 ```typescript
 import { AgentClient } from "agents/client";
@@ -273,7 +273,7 @@ Make sure:
 
 Check that:
 
-1. You're calling `this.setState()`, not mutating `this.state` directly
+1. You are calling `this.setState()`, not mutating `this.state` directly
 2. Your agent has `initialState` defined (state is only sent on connect if the agent has state)
 3. WebSocket connection is established (check browser dev tools)
 

@@ -15,12 +15,12 @@ Cloudflare Workflows is a separate product. A Workflow instance runs on the Work
 
 ### What are Cloudflare Workflows?
 
-Cloudflare Workflows provide durable, multi-step execution that survives failures, retries automatically, and can pause to wait for external events. They're ideal for:
+Cloudflare Workflows provide durable, multi-step execution that survives failures, retries automatically, and can pause to wait for external events. They are ideal for:
 
 - Long-running background tasks (data processing, report generation)
 - Multi-step pipelines with retry logic
 - Human-in-the-loop approval flows
-- Tasks that shouldn't block user requests
+- Tasks that should not block user requests
 
 ### Why Integrate with Agents?
 
@@ -210,7 +210,7 @@ Base class for Workflows that integrate with Agents.
 | `broadcastToClients(message)`  | Broadcast message to all WebSocket clients               |
 | `waitForApproval(step, opts?)` | Wait for approval event (throws on rejection or timeout) |
 
-**Methods on `step` (durable, idempotent, won't repeat on retry):**
+**Methods on `step` (durable, idempotent, will not repeat on retry):**
 
 | Method                          | Description                                    |
 | ------------------------------- | ---------------------------------------------- |

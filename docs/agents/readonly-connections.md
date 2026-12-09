@@ -7,7 +7,7 @@ Readonly connections restrict certain WebSocket clients from modifying agent sta
 When a connection is marked as readonly:
 
 - It **receives** state updates from the server
-- It **can call** RPC methods that don't modify state
+- It **can call** RPC methods that do not modify state
 - It **cannot** call `this.setState()` — neither via client-side `setState()` nor via a `@callable()` method that calls `this.setState()` internally
 
 ```typescript
@@ -238,14 +238,14 @@ Client (readonly)                     Agent
 | -------------------------------------------------------- | -------- |
 | Receive state broadcasts                                 | Yes      |
 | Receive the MCP server list, without `auth_url`          | Yes      |
-| Call `@callable()` methods that don't write state        | Yes      |
+| Call `@callable()` methods that do not write state       | Yes      |
 | Call `@callable()` methods that call `this.setState()`   | **No**   |
 | Send state updates via client-side `setState()`          | **No**   |
 | Answer a chat tool call (tool result or approval)        | **No**   |
 | Push a chat transcript to `AIChatAgent`                  | **No**   |
 | Call `approveExecution()` / `rejectExecution()` in Think | **No**   |
 
-The enforcement happens inside `setState()` itself. When a `@callable()` method tries to call `this.setState()` and the current connection context is readonly, the framework throws an `Error("Connection is readonly")`. This means you don't need manual permission checks in your RPC methods — any callable that writes state is automatically blocked for readonly connections.
+The enforcement happens inside `setState()` itself. When a `@callable()` method tries to call `this.setState()` and the current connection context is readonly, the framework throws an `Error("Connection is readonly")`. This means you do not need manual permission checks in your RPC methods — any callable that writes state is automatically blocked for readonly connections.
 
 In `AIChatAgent` and Think, a tool result or a tool approval from a readonly connection is ignored: the call stays as it was, and no continuation starts. `AIChatAgent` also ignores a transcript a readonly connection pushes (`cf_agent_chat_messages`), so the stored chat does not change. A chat message from a readonly connection adds only its new user messages, without their tool parts: every other message in its request is replaced by the stored copy or left out, and a message it adds is not stored under an id the chat holds by the time the message is stored, whichever turn stores it. So it cannot add a reply, a tool call or a tool result, nor change a message the chat holds. With `messageConcurrency: "merge"`, its messages are not joined with other queued messages. In Think, `approveExecution()` and `rejectExecution()` called by a readonly connection throw `Error("Connection is readonly")` and leave the call waiting, while `pendingApprovals()` and `pendingExecutions()` still list it. Readonly connections can still send chat messages, stop a reply and clear the chat; gate those in your own code if a viewer should not. As from any connection, a new chat message ends a call that waits for an approval without running it, and a clear removes it, while Think's durable-pause actions and paused `execute` calls keep waiting through both.
 

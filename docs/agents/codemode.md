@@ -83,7 +83,7 @@ const result = streamText({
 
 When the LLM decides to use codemode, it writes an async arrow function like:
 
-```javascript
+```ts
 async () => {
   const weather = await codemode.getWeather({ location: "London" });
   if (weather.includes("sunny")) {
