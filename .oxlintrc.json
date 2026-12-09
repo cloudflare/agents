@@ -17,10 +17,41 @@
         "varsIgnorePattern": "^_",
         "caughtErrorsIgnorePattern": "^_"
       }
+    ],
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "@cloudflare/shell",
+            "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+          }
+        ],
+        "patterns": [
+          {
+            "group": ["@cloudflare/shell/**"],
+            "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+          }
+        ]
+      }
     ]
   },
   "ignorePatterns": ["**/env.d.ts", "**/routeTree.gen.ts", "**/*.generated.ts"],
   "overrides": [
+    {
+      "files": ["**/*"],
+      "plugins": ["import"],
+      "rules": {
+        "import/no-commonjs": "error"
+      }
+    },
+    {
+      "files": ["**/cloudflare.config.ts"],
+      "plugins": ["import"],
+      "rules": {
+        "import/no-commonjs": "off"
+      }
+    },
     {
       "files": ["**/react-tests/**"],
       "rules": {

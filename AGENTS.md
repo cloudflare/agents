@@ -111,8 +111,6 @@ Oxlint does **not** handle formatting — Oxfmt does.
 ### Workers conventions
 
 - Always TypeScript, always ES modules
-- `wrangler.jsonc` (not `.toml`) for configuration
-- All wrangler configs use `compatibility_date: "2026-06-11"` and `compatibility_flags: ["nodejs_compat"]`
 - Never hardcode secrets — use `wrangler secret put` or `.env`
 - No native/FFI dependencies (must run in Workers runtime)
 
@@ -173,7 +171,6 @@ CI runs on every PR (`pnpm install --frozen-lockfile && pnpm run build && pnpm r
 
 ## Learned Workspace Facts
 
-- `@cloudflare/shell` has been removed from this repo; its last released source is at the git tag `@cloudflare/shell@0.5.0`. Agent workspaces are a `Workspace` from `@cloudflare/computer` (github.com/cloudflare/computer); do not add new uses of Shell.
 - Think's `workspace` is a Computer `Workspace`. Its workspace tools are Computer's `createAITools`, called with no options; execution backends and their modules are configured on the `Workspace`. Do not add Think options for them.
 
 ## Learned User Preferences
