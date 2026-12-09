@@ -94,23 +94,29 @@ git checkout -b "$BRANCH"
 
 ## 5. Verify
 
-Install and run the affected package's checks (monorepo uses pnpm + Nx):
+Run what the repository's pull request CI runs: `pnpm run build` and then
+`pnpm run check` from the repository root (`check` runs sherif, the export and
+public-API checks, `oxfmt --check`, `oxlint` and the typecheck), then the tests
+of each package you changed:
 
 ```bash
 # NOISY commands (installs, builds, test suites) MUST be redirected to a
 # container-local /temp file and tailed — streaming megabytes of live output
-# through the session can kill it irrecoverably:
+# through the session can kill it irrecoverably. Print each exit status:
+# the status, not the tail, says whether the command passed.
 mkdir -p /temp
 CI=1 pnpm install --frozen-lockfile --reporter=append-only \
   > /temp/install.log 2>&1 || (tail -40 /temp/install.log; false)
 tail -20 /temp/install.log
-# Prefer scoped/affected runs; fall back to package scripts.
-pnpm -w exec oxfmt --check . || pnpm -w exec oxfmt --write .
-pnpm -w exec oxlint . || true
-# Run the relevant package's typecheck + tests, redirected the same way:
-pnpm --filter <package> typecheck > /temp/typecheck.log 2>&1; tail -30 /temp/typecheck.log
-pnpm --filter <package> test > /temp/test.log 2>&1; tail -40 /temp/test.log
+pnpm exec oxfmt <files you changed>
+pnpm run build > /temp/build.log 2>&1; echo "build exit $?"; tail -30 /temp/build.log
+pnpm run check > /temp/check.log 2>&1; echo "check exit $?"; tail -40 /temp/check.log
+# Once per package you changed:
+pnpm --filter <package> test > /temp/test.log 2>&1; echo "test exit $?"; tail -40 /temp/test.log
 ```
+
+`build` and `check` must both exit 0 before you open the PR; if either fails,
+fix it, or say in the PR body which check failed and why.
 
 (`/temp` is outside the `/workspace` mount and is not synchronized.)
 
