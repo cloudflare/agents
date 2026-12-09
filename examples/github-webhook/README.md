@@ -9,7 +9,7 @@ A real-time GitHub repository activity monitor built with Cloudflare Agents. Thi
 - **Agent-per-Repository** - Each repo gets its own isolated agent instance
 - **Real-time Updates** - WebSocket connection streams events as they arrive
 - **Event History** - Events stored in SQLite for persistence
-- **Beautiful Dashboard** - Dark-themed UI with live event feed
+- **Live Dashboard** - A Kumo UI, light or dark, with a live event feed
 
 ## Quick Start
 
@@ -156,9 +156,9 @@ examples/github-webhook/
 │   ├── server.ts        # RepoAgent + webhook routing
 │   ├── client.tsx       # React dashboard
 │   ├── github-types.ts  # TypeScript types for GitHub payloads
-│   └── styles.css       # Dashboard styles
+│   └── styles.css       # Tailwind and Kumo styles
 ├── public/
-│   └── normalize.css
+│   └── favicon.ico
 ├── index.html
 ├── wrangler.jsonc
 └── package.json

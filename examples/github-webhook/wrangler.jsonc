@@ -1,6 +1,7 @@
 {
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "assets": {
-    "directory": "public"
+    "run_worker_first": ["/agents/*", "/api/*", "/webhooks/*"]
   },
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
