@@ -17,7 +17,7 @@ This example exposes two endpoints:
 
 ```bash
 npm install
-npm start
+npm run dev
 ```
 
 Connect an MCP client (e.g. Claude Desktop, MCP Inspector) to `http://localhost:8787/codemode`.
