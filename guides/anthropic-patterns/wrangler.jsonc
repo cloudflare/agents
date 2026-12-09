@@ -1,9 +1,9 @@
 {
-  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "account_id": "85d0c02b57ed75faf9b18f92d5c01602",
 
   "assets": {
-    "directory": "public"
+    "run_worker_first": ["/agents/*"]
   },
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],

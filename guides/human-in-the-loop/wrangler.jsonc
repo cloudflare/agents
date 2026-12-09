@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "human-in-the-loop",
+  "main": "./src/server.ts",
+  "compatibility_date": "2026-06-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "run_worker_first": ["/agents/*"]
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "class_name": "HumanInTheLoop",
+        "name": "HumanInTheLoop"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "new_sqlite_classes": ["HumanInTheLoop"],
+      "tag": "v1"
+    }
+  ]
+}
