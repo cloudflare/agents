@@ -92,8 +92,10 @@ export class OpenCodeHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   async #hold(signal: AbortSignal | undefined): Promise<void> {
-    const runs = ((await this.ctx.storage.get<number>(HOLD_RUNS_KEY)) ?? 0) + 1;
-    await this.ctx.storage.put(HOLD_RUNS_KEY, runs);
+    // Read and write with no await between, so model calls that start
+    // together each count: an awaited get then put loses one of them.
+    const kv = this.ctx.storage.kv;
+    kv.put(HOLD_RUNS_KEY, (kv.get<number>(HOLD_RUNS_KEY) ?? 0) + 1);
     while (!(await this.ctx.storage.get<boolean>(RELEASE_KEY))) {
       signal?.throwIfAborted();
       await new Promise((resolve) => setTimeout(resolve, 20));

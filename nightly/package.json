@@ -20,8 +20,8 @@
     "@earendil-works/pi-codemode": "~1.8.0",
     "@earendil-works/pi-durable": "~1.8.0",
     "@earendil-works/pi-schema": "~1.8.0",
-    "@opencode/plugin": "2.4.3",
-    "@opencode/sdk": "2.4.3",
+    "@opencode/plugin": "2.5.0",
+    "@opencode/sdk": "2.5.0",
     "agents": "*",
     "ai": "^7.0.0",
     "zod": "^4.6.7"
