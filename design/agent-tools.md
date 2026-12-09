@@ -1,9 +1,5 @@
 # Agent Tools
 
-Agent tools are the orchestration layer that lets a parent agent run a
-chat-capable sub-agent as part of a larger operation. The shipped V1 follows
-[`rfc-helper-sub-agent-orchestration.md`](./rfc-helper-sub-agent-orchestration.md).
-
 The parent records each logical run as a Task run keyed by `runId`:
 `__cf_agent_tool` for an awaited run, `__cf_agent_tool_detached` for a detached
 one. The run's metadata holds the parent tool call id, child class, safe input
@@ -47,9 +43,3 @@ small enough for display.
   but browser-provided client tools are not available unless the application
   models the interaction as server-side state or a separate parent-mediated
   workflow.
-
-## History
-
-- [`rfc-helper-sub-agent-orchestration.md`](./rfc-helper-sub-agent-orchestration.md)
-  — accepted V1 direction for `runAgentTool`, `agentTool`, event forwarding,
-  replay, and cleanup.
