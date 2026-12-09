@@ -5,13 +5,43 @@ import {
   CircleIcon,
   GameControllerIcon,
   HandshakeIcon,
+  MoonIcon,
+  SunIcon,
   XIcon
 } from "@phosphor-icons/react";
-import { Button, Surface, Switch, Text } from "@cloudflare/kumo";
+import {
+  Button,
+  PoweredByCloudflare,
+  Surface,
+  Switch,
+  Text
+} from "@cloudflare/kumo";
 import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { TicTacToeState } from "./server";
 import "./styles.css";
+
+function ModeToggle() {
+  const [mode, setMode] = useState(
+    () => localStorage.getItem("theme") || "light"
+  );
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-mode", mode);
+    document.documentElement.style.colorScheme = mode;
+    localStorage.setItem("theme", mode);
+  }, [mode]);
+
+  return (
+    <Button
+      variant="ghost"
+      shape="square"
+      aria-label="Toggle theme"
+      onClick={() => setMode((m) => (m === "light" ? "dark" : "light"))}
+      icon={mode === "light" ? <MoonIcon size={16} /> : <SunIcon size={16} />}
+    />
+  );
+}
 
 function isGameOver(state: TicTacToeState) {
   return (
@@ -174,7 +204,10 @@ function App() {
   };
 
   return (
-    <div className="min-h-full flex items-center justify-center p-6">
+    <div className="min-h-full flex flex-col items-center justify-center gap-4 p-6">
+      <div className="fixed top-4 right-4">
+        <ModeToggle />
+      </div>
       <Surface className="w-full max-w-md rounded-2xl p-8 ring ring-kumo-line">
         {/* Title */}
         <div className="flex items-center justify-center gap-3 mb-6">
@@ -255,6 +288,7 @@ function App() {
           Games played: {gamesPlayed}
         </div>
       </Surface>
+      <PoweredByCloudflare href="https://developers.cloudflare.com/agents/" />
     </div>
   );
 }
