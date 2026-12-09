@@ -1,6 +1,6 @@
 # Examples cleanup TODO
 
-Tracked issues from the examples audit. See `AGENTS.md` in this folder for the conventions each example should follow.
+Tracked issues from the examples audit. The conventions each example should follow are the `example-*` and `kumo-usage` checks in `scripts/conventions/checks/`.
 
 ## Add frontend + Vite plugin
 

@@ -4,7 +4,8 @@
 > [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md). This log
 > was kept inline in the RFC while the `chat-recovery-foundation` branch was in
 > flight; it was moved here at branch finalization so the RFC freezes as a
-> point-in-time decision record (per [AGENTS.md](./AGENTS.md)).
+> point-in-time decision record (see
+> [design-rfc-format](../scripts/conventions/checks/design-rfc-format.ts)).
 
 Running record of completed steps (newest first). Each entry links the phase,
 the change, and the key review findings.

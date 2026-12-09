@@ -83,8 +83,8 @@ export default {
         "See [state](./state.md#sync), [pi](harnesses/pi.md) and [Think](https://github.com/cloudflare/agents/blob/main/docs/think/index.md).\n\n[top](#a) [site](https://developers.cloudflare.com/agents/) [mail](mailto:a@b.c)\n\n```md\n[x](../../outside.md)\n```\n\nCode: `[x](../y.md)`\n",
       "docs/agents/harnesses/b.md":
         "See [tasks](../tasks.md) and [index](../).\n",
-      "docs/index.md": "- [agents](./agents/index.md)\n",
-      "docs/AGENTS.md": "[design](../design/AGENTS.md)\n"
+      "docs/index.md":
+        "- [agents](./agents/index.md)\n\n[design](../design/think.md)\n"
     }
   }
 } satisfies Check;
