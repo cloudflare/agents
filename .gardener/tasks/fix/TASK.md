@@ -49,7 +49,7 @@ you found and stop: never ask the author to test, open a pull request or help fu
 
 Never change workflows
 (`.github/workflows/`), and change CI, release configuration or dependencies only when that's what
-the issue is about. Follow the repository's contributor guidance (`AGENTS.md`, `CONTRIBUTING.md`),
+the issue is about. Follow the repository's contributor guidance in the root `AGENTS.md`,
 including adding a changeset when a published package changes.
 
 **Toolchain.** This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a
