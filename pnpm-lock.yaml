@@ -3614,9 +3614,6 @@ importers:
 
   examples/tictactoe:
     dependencies:
-      '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.128(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -3635,6 +3632,9 @@ importers:
       react-dom:
         specifier: ^19.2.7
         version: 19.2.7(react@19.2.7)
+      workers-ai-provider:
+        specifier: ^4.0.0
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
