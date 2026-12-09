@@ -71,7 +71,7 @@ runs out of turns or context before it opens anything. So:
 
 ## Upstream
 
-- **Packages:** `@earendil-works/pi-ai`, `pi-durable`, `chord` and `pi-tui`; in examples and `experimental/` also `pi-telemetry` and `pi-agent-core`.
+- **Packages:** `@earendil-works/pi-ai`, `pi-durable`, `pi-schema`, `pi-telemetry` and `chord` (peer and dev dependencies of `packages/agents`), `pi-codemode` (dev, in `packages/agents` and `nightly`) and `pi-tui` (dev, in `packages/agents`); in examples also `pi-agent-core`.
 - **Pin policy:** released together with one version. pi minors break, so we support **one minor**: peer and dev ranges are `~X.Y.0`, `pi-tui` is pinned exactly to `X.Y.Z`, and the `pnpm-workspace.yaml` override matches the range. The workspace never mixes pi minors.
 - **Changes:** GitHub releases of `earendil-works/pi` (`GET /repos/earendil-works/pi/releases?per_page=20`). The notes cover the whole monorepo; only sections about our packages matter.
 
@@ -139,7 +139,7 @@ For the items that could touch our surface, read the code behind them. Make a bl
 `git log --oneline v<ours>..v<latest> -- packages/<package>`, and read only what matters to us:
 `git show <commit> -- <paths>`, or `git diff v<ours> v<latest> -- <the files behind the subpaths we
 import>`. Never print the whole `git log -p`: between minors it runs to megabytes (1.4.0 to 1.5.0 is
-15 MB), far more than a run can hold. We import only `chord/context` from chord. For each item:
+15 MB), far more than a run can hold. From chord we import only `chord/context`, and `chord/delta` in examples. For each item:
 
 - Read what actually changed in the code, not just the note or commit message, for any item that
   could touch our surface. An item that clearly can't (a package we don't use) needs only its
