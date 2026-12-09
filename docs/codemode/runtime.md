@@ -191,7 +191,7 @@ protected tool(name: string, t: ConnectorTool): ConnectorTool {
 }
 ```
 
-Tools without a `revert` are skipped (the user is told the action can't be auto-reverted). Reads are never reverted. `reject()` does **not** roll back — it only ends a paused execution (marking it `rejected`); call `rollback()` to undo actions already applied earlier in the run. Rollback attempts every revert even if one throws (failures are reported afterward rather than aborting the rest), and marks the execution `rolled_back` so the audit trail reflects that its effects were undone.
+Tools without a `revert` are skipped (the user is told the action cannot be auto-reverted). Reads are never reverted. `reject()` does **not** roll back — it only ends a paused execution (marking it `rejected`); call `rollback()` to undo actions already applied earlier in the run. Rollback attempts every revert even if one throws (failures are reported afterward rather than aborting the rest), and marks the execution `rolled_back` so the audit trail reflects that its effects were undone.
 
 A terminal execution is one of `completed`, `error` (a thrown sandbox error or replay divergence), `rejected`, or `rolled_back`. These are exactly the statuses a connector's [`disposeExecution`](./connectors.md#per-execution-resources) hook fires for; `running` and `paused` are not terminal.
 
@@ -236,7 +236,7 @@ const runtime = createCodemodeRuntime({
 });
 ```
 
-`truncateResult(value, options?)` returns the value unchanged when its serialized size is within budget. When it isn't, the value is shrunk structurally — largest values first — so the model still receives valid JSON of the original shape: a clipped string ends with `--- TRUNCATED --- <n> chars`, a clipped array ends with a `--- TRUNCATED --- <n> more items` element, and an object that had to lose entries gains a `"--- TRUNCATED ---"` entry naming the omitted keys. `truncateResponse(text, options?)` is the string-only variant. Both take `{ maxChars?, maxTokens? }` (default ~6000 tokens).
+`truncateResult(value, options?)` returns the value unchanged when its serialized size is within budget. When it is not, the value is shrunk structurally — largest values first — so the model still receives valid JSON of the original shape: a clipped string ends with `--- TRUNCATED --- <n> chars`, a clipped array ends with a `--- TRUNCATED --- <n> more items` element, and an object that had to lose entries gains a `"--- TRUNCATED ---"` entry naming the omitted keys. `truncateResponse(text, options?)` is the string-only variant. Both take `{ maxChars?, maxTokens? }` (default ~6000 tokens).
 
 The tool's `toModelOutput` sends the model everything but `calls`, with `logs` bounded the same way: the durable call log (every connector call's args and result) stays on the persisted tool part for UIs and audit, and is never part of the model's context.
 

@@ -173,7 +173,7 @@ The agents package exports one main function for context management:
 
 ### `getCurrentAgent<T>()`
 
-Gets the current agent from any context where it's available.
+Gets the current agent from any context where it is available.
 
 **Returns:**
 

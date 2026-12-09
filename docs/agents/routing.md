@@ -341,7 +341,7 @@ This is useful when:
 
 - You want clean URLs without the `/agents/` prefix
 - The instance name is determined server-side (e.g., from auth/session)
-- You're integrating with an existing URL structure
+- You are integrating with an existing URL structure
 
 ### Server-Side Instance Selection
 
@@ -390,7 +390,7 @@ if (url.pathname.startsWith("/doc/")) {
 
 ### Receiving the Instance Identity (Client-Side)
 
-When using `basePath`, the client doesn't know which instance it connected to until the server tells it. The agent automatically sends its identity on connection:
+When using `basePath`, the client does not know which instance it connected to until the server tells it. The agent automatically sends its identity on connection:
 
 ```typescript
 const agent = useAgent({
@@ -682,8 +682,8 @@ The catalog stores existence, ownership, and application metadata. Conversation 
 
 Two sharp edges to design around:
 
-- **Pick a route that can't collide.** Forwarding matches every occurrence of the route segment anywhere in the path, so if the hub's own name, class, or another one of its own routes is also literally `"chats"`, a coincidental match with no active entry behind it returns `404` instead of reaching the hub's own handler for that path.
-- **A routed suffix can't address a target's own dynamic agents.** `Agent.fetch()` resolves a `/sub/{class}/{name}` marker against the _hub's_ exported classes before this capability's request handling ever runs, so `/chats/{id}/sub/{class}/{name}` is served as a facet of the hub, not forwarded to the chat. Reach a target's dynamic agents through a direct connection to that target instead of through the hub's route.
+- **Pick a route that cannot collide.** Forwarding matches every occurrence of the route segment anywhere in the path, so if the hub's own name, class, or another one of its own routes is also literally `"chats"`, a coincidental match with no active entry behind it returns `404` instead of reaching the hub's own handler for that path.
+- **A routed suffix cannot address a target's own dynamic agents.** `Agent.fetch()` resolves a `/sub/{class}/{name}` marker against the _hub's_ exported classes before this capability's request handling ever runs, so `/chats/{id}/sub/{class}/{name}` is served as a facet of the hub, not forwarded to the chat. Reach a target's dynamic agents through a direct connection to that target instead of through the hub's route.
 
 ---
 
@@ -731,7 +731,7 @@ To pick the instance from the session instead of the URL, use [custom URL routin
 
 ## Request Flow
 
-Here's how a request flows through the system:
+Here is how a request flows through the system:
 
 ```
 ┌─────────────────┐

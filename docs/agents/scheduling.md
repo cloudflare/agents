@@ -1,6 +1,6 @@
 # Scheduling
 
-Schedule tasks to run in the future — whether that's seconds from now, at a specific date/time, or on a recurring cron schedule. Scheduled tasks survive agent restarts and are persisted to SQLite.
+Schedule tasks to run in the future — whether that is seconds from now, at a specific date/time, or on a recurring cron schedule. Scheduled tasks survive agent restarts and are persisted to SQLite.
 
 ## Overview
 
@@ -321,7 +321,7 @@ class PollingAgent extends Agent {
 await this.scheduleEvery(30, "poll", {});
 ```
 
-When a skip occurs, you'll see a warning in logs:
+When a skip occurs, you will see a warning in logs:
 
 ```
 Skipping interval schedule abc123: previous execution still running
@@ -343,7 +343,7 @@ async syncData() {
 **Use cases:**
 
 - Sub-minute polling (every 10, 30, 45 seconds)
-- Intervals that don't map to cron (every 90 seconds, every 7 minutes)
+- Intervals that do not map to cron (every 90 seconds, every 7 minutes)
 - Rate-limited API polling with precise control
 - Real-time data synchronization
 
@@ -815,7 +815,7 @@ When using this schema with OpenAI models via the AI SDK, you must pass `provide
 **Use Queue when:**
 
 - You need background processing without blocking the response
-- Tasks should run ASAP but don't need to block
+- Tasks should run ASAP but do not need to block
 - Order matters (FIFO)
 
 **Use Scheduling when:**
@@ -972,7 +972,7 @@ Schedule a task to run repeatedly at a fixed interval. Idempotent by design
 
 - **Idempotent on (callback, interval, payload)** — calling with the same callback, interval, and payload returns the existing schedule instead of creating a duplicate. A different interval or payload creates a new, independent schedule.
 - First execution occurs after `intervalSeconds` (not immediately)
-- If callback is still running when next execution is due, it's skipped (overlap prevention)
+- If callback is still running when next execution is due, it is skipped (overlap prevention)
 - If callback throws an error, the interval continues
 - Cancel with `cancelSchedule(id)` to stop the entire interval
 

@@ -198,7 +198,7 @@ async fetchUser(id: string): Promise<User> {
 
 ### Void Methods
 
-Methods that don't return a value:
+Methods that do not return a value:
 
 ```typescript
 @callable()
@@ -322,7 +322,7 @@ function App() {
 
 ### Excluding Non-Callable Methods
 
-If you have methods that aren't decorated with `@callable()`, you can exclude them from the type:
+If you have methods that are not decorated with `@callable()`, you can exclude them from the type:
 
 ```typescript
 class MyAgent extends Agent {
@@ -521,7 +521,7 @@ class OrchestratorAgent extends Agent {
 | `@callable` | WebSocket | External clients (browsers, apps) |
 | DO RPC      | Internal  | Worker ↔ Agent, Agent ↔ Agent     |
 
-DO RPC is more efficient for internal calls since it doesn't go through WebSocket serialization. The `@callable` decorator adds the necessary WebSocket RPC handling for external clients.
+DO RPC is more efficient for internal calls since it does not go through WebSocket serialization. The `@callable` decorator adds the necessary WebSocket RPC handling for external clients.
 
 ## API Reference
 
@@ -610,7 +610,7 @@ type CallOptions = {
 };
 ```
 
-> **Backward Compatibility**: The legacy format `{ onChunk, onDone, onError }` (without nesting under `stream`) is still supported. The client auto-detects which format you're using.
+> **Backward Compatibility**: The legacy format `{ onChunk, onDone, onError }` (without nesting under `stream`) is still supported. The client auto-detects which format you are using.
 
 ### `getCallableMethods()` Method
 

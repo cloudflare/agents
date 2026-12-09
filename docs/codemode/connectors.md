@@ -50,12 +50,12 @@ export class MyConnector extends CodemodeConnector<Env> {
 
 ### Authoring surface
 
-| Method           | Required | Purpose                                                                          |
-| ---------------- | -------- | -------------------------------------------------------------------------------- |
-| `name()`         | Yes      | Unique namespace in the sandbox (`github`, `stripe`, etc.)                       |
-| `instructions()` | No       | Guidance shown to the model                                                      |
-| `tools()`        | Yes      | One record, one entry per tool (derived connectors generate it for you)          |
-| `tool(name, t)`  | No       | Decoration hook — adjust tools you didn't author inline (approval, revert, docs) |
+| Method           | Required | Purpose                                                                           |
+| ---------------- | -------- | --------------------------------------------------------------------------------- |
+| `name()`         | Yes      | Unique namespace in the sandbox (`github`, `stripe`, etc.)                        |
+| `instructions()` | No       | Guidance shown to the model                                                       |
+| `tools()`        | Yes      | One record, one entry per tool (derived connectors generate it for you)           |
+| `tool(name, t)`  | No       | Decoration hook — adjust tools you did not author inline (approval, revert, docs) |
 
 ### Each tool
 
@@ -79,7 +79,7 @@ type ConnectorTool = {
 };
 ```
 
-`execute`/`revert` receive an optional `ctx` carrying the `executionId` of the run they belong to. The id is stable across a run's pause/resume passes, so it's the key to use for any resource scoped to the whole execution (see [Per-execution resources](#per-execution-resources)).
+`execute`/`revert` receive an optional `ctx` carrying the `executionId` of the run they belong to. The id is stable across a run's pause/resume passes, so it is the key to use for any resource scoped to the whole execution (see [Per-execution resources](#per-execution-resources)).
 
 `requiresApproval: true` pauses the run for [approval](./approvals.md). `revert` enables [rollback](./runtime.md#rollback). Everything else executes immediately and is recorded in the durable log.
 
@@ -96,7 +96,7 @@ export class LinearConnector extends CodemodeConnector<Env> {
 }
 ```
 
-### RPC surface (derived — you don't implement this)
+### RPC surface (derived — you do not implement this)
 
 The proxy tool talks to connectors over Workers RPC. The base class derives this wire surface from the tools record:
 
@@ -155,7 +155,7 @@ Implementation rules (the default is a no-op, so connectors with no per-run stat
 - **No instance memory.** It may run on a different connector instance than the one that opened the resource (the host can reconstruct connectors per request, and the opening pass may have hibernated). Read what you need from durable storage keyed by `executionId`.
 - **Never throws.** Teardown failures must not turn a finished run into a failure; the runtime ignores rejections from this hook.
 
-> To abandon a paused run and release its resources, [`reject`](./approvals.md) the pending action — that's a terminal transition and fires `disposeExecution`. Stale paused runs nobody answers can be reclaimed in bulk with [`runtime.expirePaused`](./runtime.md#retention). (`rollback` only fires `disposeExecution` when it actually reverts an effect; a paused, read-only run isn't terminated by rollback.)
+> To abandon a paused run and release its resources, [`reject`](./approvals.md) the pending action — that is a terminal transition and fires `disposeExecution`. Stale paused runs nobody answers can be reclaimed in bulk with [`runtime.expirePaused`](./runtime.md#retention). (`rollback` only fires `disposeExecution` when it actually reverts an effect; a paused, read-only run is not terminated by rollback.)
 
 ### Per-pass resources
 
@@ -171,7 +171,7 @@ override async onPassEnd(executionId: string, _status: PassEndStatus) {
 
 The same implementation rules as `disposeExecution` apply: idempotent, no instance memory, never throws.
 
-> **AI SDK toolsets:** when `tools()` returns an AI SDK `ToolSet`, codemode passes `{ executionId }` as the tool's second `execute` argument — the slot the AI SDK uses for its own call options. Inside codemode those options aren't otherwise populated, but a tool authored against the AI SDK's `toolCallId`/`messages` won't receive them here.
+> **AI SDK toolsets:** when `tools()` returns an AI SDK `ToolSet`, codemode passes `{ executionId }` as the tool's second `execute` argument — the slot the AI SDK uses for its own call options. Inside codemode those options are not otherwise populated, but a tool authored against the AI SDK's `toolCallId`/`messages` will not receive them here.
 
 ## Replay policy
 
@@ -288,7 +288,7 @@ export class StripeConnector extends OpenApiConnector<Env> {
 | `request(options)` | Required. Perform an authenticated request. Receives `{ path, method, params, body, headers }`. |
 | `exposeSpec()`     | Optional. Return `true` to also expose the raw `spec` document as a tool. Off by default.       |
 
-Each derived tool takes a single object: top-level keys are the operation's path/query/header parameters, plus a `body` key when the operation has a JSON request body. The base substitutes path params and hands `request()` a clean `{ path, method, params, body, headers }`. Local `$ref`s in the spec are inlined so the generated input types are usable. A low-level `request` tool is also exposed as an escape hatch for operations a derived tool can't reach.
+Each derived tool takes a single object: top-level keys are the operation's path/query/header parameters, plus a `body` key when the operation has a JSON request body. The base substitutes path params and hands `request()` a clean `{ path, method, params, body, headers }`. Local `$ref`s in the spec are inlined so the generated input types are usable. A low-level `request` tool is also exposed as an escape hatch for operations a derived tool cannot reach.
 
 Sandbox sees:
 
