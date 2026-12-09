@@ -2,7 +2,7 @@
 // The request runs again (as on agents@0.34.0), its chunks are sent, and the
 // socket must be sent its end again: on main it is not (a socket is told a
 // request's end once, #3618), so the tab's request never ends.
-// Copy to packages/agents/src/tests/chat-host/ to run it.
+// Copy to packages/agents/src/tests/chat/ to run it.
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { Connection } from "agents";

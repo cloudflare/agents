@@ -1,16 +1,16 @@
 import { runInDurableObject } from "cloudflare:test";
-import type { ThinkChannelsObject } from "../capabilities/think-channels";
+import type { ThinkChannelsObject } from "../../capabilities/think-channels";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { ROOT_SESSION } from "../../harness/think";
+import { ROOT_SESSION } from "../../../harness/think";
 import type {
   TranscriptMessage,
   TurnStatus
-} from "../../experimental/channels";
+} from "../../../experimental/channels";
 import {
   WEB_IDENTITY_HEADER,
   type ServerFrame
-} from "../../experimental/channels/web";
+} from "../../../experimental/channels/web";
 
 type Agent = DurableObjectStub<ThinkChannelsObject>;
 

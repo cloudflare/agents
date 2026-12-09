@@ -4,11 +4,11 @@ import type {
   ChannelMessageSurface,
   ResponseChunk,
   SessionEvent
-} from "../../experimental/channels";
+} from "../../../experimental/channels";
 import type {
   ChannelsDeliveryObject,
   FakePost
-} from "../capabilities/channels";
+} from "../../capabilities/channels";
 
 type Stub = DurableObjectStub<ChannelsDeliveryObject>;
 
