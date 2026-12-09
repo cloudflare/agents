@@ -4,7 +4,7 @@ This guide covers everything you need to configure agents for local development 
 
 ## wrangler.jsonc
 
-The `wrangler.jsonc` file configures your Cloudflare Worker and its bindings. Here's a complete example for an agents project:
+The `wrangler.jsonc` file configures your Cloudflare Worker and its bindings. Here is a complete example for an agents project:
 
 ```jsonc
 {
@@ -759,7 +759,7 @@ Use `deleted_classes`:
 
 ### "No such Durable Object class"
 
-The class isn't in migrations:
+The class is not in migrations:
 
 ```jsonc
 "migrations": [

@@ -2,7 +2,7 @@
 
 The core of the `agents` library is the exported `Agent` class. Following the pattern from [Durable Objects](https://developers.cloudflare.com/durable-objects/api/), the main API for developers is to extend the `Agent` so those classes inherit all the built-in features. While this effectively is a supercharged primitive that allows developers to only write the logic they need in their agents, it obscures the inner workings.
 
-This document tries to bridge that gap, empowering any developer aiming to get started writing agents to get the full picture and avoid common pitfalls. The snippets shown here are primarily illustrative and don't necessarily represent best practices. For a more in-depth look at the inner workings of the `Agent` class, check out the [API reference](https://developers.cloudflare.com/agents/api-reference/) and the [source code](https://github.com/cloudflare/agents/blob/main/packages/agents/src/index.ts).
+This document tries to bridge that gap, empowering any developer aiming to get started writing agents to get the full picture and avoid common pitfalls. The snippets shown here are primarily illustrative and do not necessarily represent best practices. For a more in-depth look at the inner workings of the `Agent` class, check out the [API reference](https://developers.cloudflare.com/agents/api-reference/) and the [source code](https://github.com/cloudflare/agents/blob/main/packages/agents/src/index.ts).
 
 # What is the Agent?
 
@@ -18,7 +18,7 @@ DurableObject
 
 ## Layer 0: Durable Object
 
-This won't cover Durable Objects in detail, but it's good to know what primitives they expose so we understand how the outer layers make use of them. The Durable Object class comes with:
+This will not cover Durable Objects in detail, but it is good to know what primitives they expose so we understand how the outer layers make use of them. The Durable Object class comes with:
 
 ### `constructor`
 
@@ -28,7 +28,7 @@ constructor(ctx: DurableObjectState, env: Env) {}
 
 The Workers runtime always calls the constructor to handle things internally. This means 2 things:
 
-1. While the constructor is called every time the DO is initialized, the signature is fixed. Developers **can't add or update parameters from the constructor**.
+1. While the constructor is called every time the DO is initialized, the signature is fixed. Developers **cannot add or update parameters from the constructor**.
 2. Instead of instantiating the class manually, developers must use the binding APIs and do it through the [DurableObjectNamespace](https://developers.cloudflare.com/durable-objects/api/namespace/).
 
 ### RPC
@@ -86,7 +86,7 @@ Use `this.schedule()` for named Agent callbacks. A reusable capability with its 
 
 ### `this.ctx`
 
-The base `DurableObject` class sets the [DurableObjectState](https://developers.cloudflare.com/durable-objects/api/state/) into `this.ctx`. There are a lot of interesting methods and properties, but we'll focus on `this.ctx.storage`.
+The base `DurableObject` class sets the [DurableObjectState](https://developers.cloudflare.com/durable-objects/api/state/) into `this.ctx`. There are a lot of interesting methods and properties, but we will focus on `this.ctx.storage`.
 
 ### `this.ctx.storage`
 
@@ -105,7 +105,7 @@ const token = kv.get("someToken");
 
 ### `this.ctx.env`
 
-Lastly, it's worth mentioning that the DO also has the Worker `Env` in `this.env`. Read more [here](https://developers.cloudflare.com/workers/runtime-apis/bindings).
+Lastly, it is worth mentioning that the DO also has the Worker `Env` in `this.env`. Read more [here](https://developers.cloudflare.com/workers/runtime-apis/bindings).
 
 ## Layer 1: lifecycle composition
 
@@ -145,8 +145,8 @@ The `Agent` class directly extends `DurableObject`, composes the lifecycle above
 
 One of the core features of `Agent` is **automatic state persistence**. Developers define the shape of their state via the generic parameter and `initialState` (which is only used if no state exists in storage), and the Agent handles loading, saving, and broadcasting state changes (using its lifecycle-managed WebSocket connections).
 
-`this.state` is a getter that lazily loads state from storage (SQL). **State is persisted across DO evictions** when it's updated with `this.setState()`, which automatically serializes the state and writes it back to storage.  
-There's also `this.onStateChanged` that you can override to react to state changes.
+`this.state` is a getter that lazily loads state from storage (SQL). **State is persisted across DO evictions** when it is updated with `this.setState()`, which automatically serializes the state and writes it back to storage.  
+There is also `this.onStateChanged` that you can override to react to state changes.
 
 ```ts
 class MyAgent extends Agent<Env, { count: number }> {
@@ -216,7 +216,7 @@ Clients can invoke this method by sending a WebSocket message:
 }
 ```
 
-For example, with the provided `React` client it's as easy as:
+For example, with the provided `React` client it is as easy as:
 
 ```ts
 const { stub } = useAgent({ name: "my-agent" });

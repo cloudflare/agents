@@ -1,6 +1,6 @@
 # Adding Agents to an Existing Project
 
-This guide shows how to add agents to an existing Cloudflare Workers project. If you're starting fresh, see [Getting Started](./getting-started.md) instead.
+This guide shows how to add agents to an existing Cloudflare Workers project. If you are starting fresh, see [Getting Started](./getting-started.md) instead.
 
 ---
 
@@ -201,7 +201,7 @@ export default app;
 
 ### With Static Assets
 
-If you're serving static assets alongside agents:
+If you are serving static assets alongside agents:
 
 ```typescript
 import { routeAgentRequest } from "agents";
@@ -439,9 +439,9 @@ if (agentResponse) return new Response(agentResponse.body); // Breaks WebSocket
 
 Check that:
 
-1. You're using `this.setState()`, not mutating `this.state` directly
+1. You are using `this.setState()`, not mutating `this.state` directly
 2. The agent class is in `new_sqlite_classes` in migrations
-3. You're connecting to the same agent instance name
+3. You are connecting to the same agent instance name
 
 ---
 

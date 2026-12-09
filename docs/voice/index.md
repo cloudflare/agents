@@ -18,4 +18,4 @@ changed. New projects only need to install `agents`:
 npm install agents
 ```
 
-See the [Voice reference](../agents/voice.md) for current usage.
+See the [Voice reference](https://github.com/cloudflare/agents/blob/main/docs/agents/voice.md) for current usage.

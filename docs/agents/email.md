@@ -160,7 +160,7 @@ import { createSecureReplyEmailResolver } from "agents/email";
 const resolver = createSecureReplyEmailResolver(env.EMAIL_SECRET);
 ```
 
-When your agent sends an email with `replyToEmail()` and a `secret`, it signs the routing headers with a timestamp. When a reply comes back, this resolver verifies the signature and checks that it hasn't expired before routing.
+When your agent sends an email with `replyToEmail()` and a `secret`, it signs the routing headers with a timestamp. When a reply comes back, this resolver verifies the signature and checks that it has not expired before routing.
 
 **Options:**
 

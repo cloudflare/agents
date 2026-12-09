@@ -7,7 +7,7 @@ Readonly connections restrict certain WebSocket clients from modifying agent sta
 When a connection is marked as readonly:
 
 - It **receives** state updates from the server
-- It **can call** RPC methods that don't modify state
+- It **can call** RPC methods that do not modify state
 - It **cannot** call `this.setState()` — neither via client-side `setState()` nor via a `@callable()` method that calls `this.setState()` internally
 
 ```typescript
@@ -237,11 +237,11 @@ Client (readonly)                     Agent
 | Action                                                 | Allowed? |
 | ------------------------------------------------------ | -------- |
 | Receive state broadcasts                               | Yes      |
-| Call `@callable()` methods that don't write state      | Yes      |
+| Call `@callable()` methods that do not write state     | Yes      |
 | Call `@callable()` methods that call `this.setState()` | **No**   |
 | Send state updates via client-side `setState()`        | **No**   |
 
-The enforcement happens inside `setState()` itself. When a `@callable()` method tries to call `this.setState()` and the current connection context is readonly, the framework throws an `Error("Connection is readonly")`. This means you don't need manual permission checks in your RPC methods — any callable that writes state is automatically blocked for readonly connections.
+The enforcement happens inside `setState()` itself. When a `@callable()` method tries to call `this.setState()` and the current connection context is readonly, the framework throws an `Error("Connection is readonly")`. This means you do not need manual permission checks in your RPC methods — any callable that writes state is automatically blocked for readonly connections.
 
 ## Caveats
 

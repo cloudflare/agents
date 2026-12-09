@@ -271,7 +271,7 @@ A `google/…` model's body is Google's own Generate Content request, built by p
 implementation, and `/run` takes it as the model's input. Google's format carries each function
 call's thought signature, which Gemini 3 and later require back on the next request. Through the
 binding, the input asks `/run` to stream, so the answer streams and resumes like the other catalog
-models. The REST API's `/ai/run` doesn't stream: with an account id and token, a `google/…` model
+models. The REST API's `/ai/run` does not stream: with an account id and token, a `google/…` model
 gets one whole response in the REST API's envelope, which reaches pi-ai's parser as a stream of one
 event.
 

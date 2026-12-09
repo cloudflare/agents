@@ -8,7 +8,7 @@
 
 Chrome is shipping `navigator.modelContext` so any web page can register tools the browser's built-in AI can call. The shape is essentially MCP, but the host is the browser and the "server" is in-page JavaScript:
 
-```js
+```ts
 navigator.modelContext.registerTool({
   name: "scroll_to_section",
   description: "...",
@@ -19,7 +19,7 @@ navigator.modelContext.registerTool({
 });
 ```
 
-Cloudflare agents already expose tools as MCP servers — `McpAgent` over HTTP/SSE, reachable by Claude/Cursor/etc. WebMCP can't talk to that directly because it expects in-page tool registration, not a remote endpoint.
+Cloudflare agents already expose tools as MCP servers — `McpAgent` over HTTP/SSE, reachable by Claude/Cursor/etc. WebMCP cannot talk to that directly because it expects in-page tool registration, not a remote endpoint.
 
 `registerWebMcp` is the bridge: discover the server's tools, register one shim per tool with `navigator.modelContext`, relay calls back over the existing MCP transport.
 
@@ -34,7 +34,7 @@ const handle = await registerWebMcp({ url: "/mcp" });
 Two things become possible at once:
 
 1. **In-page agents can use server-side tools** without re-implementing them in the page. Anything that needs durable storage, secret credentials, third-party API access, fan-out, or scheduling stays in the Worker; it just becomes visible to the browser AI.
-2. **Server-side tools and page-side tools live in one registry**. The AI doesn't know or care which is which. You pick the execution environment per tool based on what makes sense — DOM stuff in the page, data stuff on the server.
+2. **Server-side tools and page-side tools live in one registry**. The AI does not know or care which is which. You pick the execution environment per tool based on what makes sense — DOM stuff in the page, data stuff on the server.
 
 The split that emerges:
 
@@ -56,7 +56,7 @@ The split that emerges:
 4. **Watch.** The adapter subscribes to MCP `tools/list_changed` notifications. When the server adds, removes, or updates a tool, the adapter re-runs steps 2–3 and re-registers the new set. (Set `watch: false` to disable.)
 5. **Tear down.** `await handle.dispose()` aborts every per-tool `AbortController` (the WebMCP spec way to unregister), aborts any in-flight `listTools`/`callTool`, and closes the MCP transport.
 
-The adapter also no-ops gracefully when `navigator.modelContext` is missing (every browser except recent Chrome with `#enable-webmcp-testing`), so you don't need a feature-detect guard at the call site.
+The adapter also no-ops gracefully when `navigator.modelContext` is missing (every browser except recent Chrome with `#enable-webmcp-testing`), so you do not need a feature-detect guard at the call site.
 
 ## API
 
@@ -94,7 +94,7 @@ The adapter has three error sources, each with a single, predictable surface:
 | Background re-sync (watch mode)       | `onError(err)` is called. Nothing throws.                                      |
 | Per-tool `execute` failure            | The `execute` promise rejects. The browser AI / `tools/call` host surfaces it. |
 
-`onError` is reserved for what you can't otherwise observe — work that happens after `registerWebMcp` resolves, in response to server-pushed notifications.
+`onError` is reserved for what you cannot otherwise observe — work that happens after `registerWebMcp` resolves, in response to server-pushed notifications.
 
 ### Concurrency
 
@@ -107,10 +107,10 @@ The adapter has three error sources, each with a single, predictable surface:
 1. Marks the handle disposed (`handle.disposed === true`).
 2. Aborts the lifecycle `AbortController`, which cancels in-flight `listTools` / `callTool`.
 3. Aborts every per-tool `AbortController`, removing them from `navigator.modelContext`.
-4. Awaits any in-flight sync that's now winding down.
+4. Awaits any in-flight sync that is now winding down.
 5. Closes the MCP transport.
 
-It's safe to call multiple times. Tool `execute()` calls made after dispose reject with `"WebMCP adapter has been disposed"`.
+It is safe to call multiple times. Tool `execute()` calls made after dispose reject with `"WebMCP adapter has been disposed"`.
 
 ## Composition
 
@@ -160,9 +160,9 @@ const billing = await registerWebMcp({
 
 - **Tool name collisions are silent.** If two registrations use the same name, the second one wins (or appears alongside; the browser's behavior is unspecified). Use `prefix` and namespaced in-page names (`page.foo`) to stay safe.
 - **Lossy content.** The adapter currently flattens MCP content arrays into a string: `text` items are joined with newlines, `image` items become `data:` URLs, anything else is best-effort. The `execute` promise must return a string in the current WebMCP shape; richer return types will need work as the spec evolves.
-- **Watch mode requires SSE.** If the server returns 405 on the GET request used to receive notifications, the adapter logs a warning and continues without watch — tools won't auto-refresh, but everything else works.
-- **Per-request timeout.** `timeoutMs` applies to `tools/list` and `tools/call`. There's no global "adapter is wedged" timeout; an unresponsive server will affect each call individually.
-- **No SSR / Worker support.** The module imports the MCP SDK's HTTP transport and reads `navigator.modelContext`; it's browser-only by design. Importing it in a Worker or during SSR will resolve `globalThis.location` to `undefined` and may throw on relative URLs.
+- **Watch mode requires SSE.** If the server returns 405 on the GET request used to receive notifications, the adapter logs a warning and continues without watch — tools will not auto-refresh, but everything else works.
+- **Per-request timeout.** `timeoutMs` applies to `tools/list` and `tools/call`. There is no global "adapter is wedged" timeout; an unresponsive server will affect each call individually.
+- **No SSR / Worker support.** The module imports the MCP SDK's HTTP transport and reads `navigator.modelContext`; it is browser-only by design. Importing it in a Worker or during SSR will resolve `globalThis.location` to `undefined` and may throw on relative URLs.
 - **Logging.** All adapter messages prefix with `[webmcp-adapter]`. Pass `quiet: true` or a custom `logger` to redirect.
 
 ## Testing
@@ -186,8 +186,8 @@ Run them with `npm run test:webmcp` from `packages/agents`.
 
 ## Related Material
 
-- [`examples/webmcp/`](../../examples/webmcp/) — Live demo with in-page tools + bridged tools, invoke UI, dark mode, connect/disconnect.
-- [`packages/agents/src/experimental/webmcp.ts`](../../packages/agents/src/experimental/webmcp.ts) — Source.
+- [`examples/webmcp/`](https://github.com/cloudflare/agents/tree/main/examples/webmcp) — Live demo with in-page tools + bridged tools, invoke UI, dark mode, connect/disconnect.
+- [`packages/agents/src/experimental/webmcp.ts`](https://github.com/cloudflare/agents/blob/main/packages/agents/src/experimental/webmcp.ts) — Source.
 - [Chrome WebMCP issue (cloudflare/agents#1216)](https://github.com/cloudflare/agents/issues/1216) — Original feature request.
 - [WebMCP Chrome extension](https://chromewebstore.google.com/detail/web-mcp/lmhcjoefoeigdnpmiamglmkggbnjlicl) — Inspect registered tools and invoke them outside of the AI flow.
 
@@ -195,7 +195,7 @@ Run them with `npm run test:webmcp` from `packages/agents`.
 
 - **Per-tool filtering / transformation.** No way to opt-out of specific tools or rewrite descriptions before they hit the browser. A `filter?: (tool) => boolean` and `mapTool?: (tool) => tool` would help large MCP servers.
 - **Streaming results.** WebMCP's `execute` returns a single value; MCP supports streaming via tasks. Bridging task-based tools is unexplored.
-- **`requestUserInteraction` proxying.** WebMCP's `execute` receives a `client` argument with `requestUserInteraction`. The adapter doesn't currently surface this to the MCP server side because MCP has no analogous concept; future work could bridge it via elicitation.
+- **`requestUserInteraction` proxying.** WebMCP's `execute` receives a `client` argument with `requestUserInteraction`. The adapter does not currently surface this to the MCP server side because MCP has no analogous concept; future work could bridge it via elicitation.
 - **Multiple-server orchestration helpers.** Today users glue together multiple `registerWebMcp` handles themselves. A higher-level "registry of registries" could help.
 
 These are deliberately deferred until both the adapter and the browser API stabilize.

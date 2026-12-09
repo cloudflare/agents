@@ -48,7 +48,7 @@ Agent calls runtime.approve({ executionId })
   → returns { status: "completed", result } (or pauses again at the next action)
 ```
 
-The model writes code as if the call returns normally. It doesn't see a provisional result — the run simply pauses and resumes transparently across the approval.
+The model writes code as if the call returns normally. It does not see a provisional result — the run simply pauses and resumes transparently across the approval.
 
 ## Tool output
 
