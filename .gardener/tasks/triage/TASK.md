@@ -100,7 +100,8 @@ Label every actionable issue `bug` (wrong or wasteful, including memory, CPU or 
   bold-labelled lines (the cause, the fix, what happens next) rather than one long paragraph. Cite
   every file you name as a cause or a fix as `path:line`, not the path alone. For a high-cost issue,
   what happens next is the maintainers' decision, and a maintainer can add `gardener-fix` to have
-  your recommended fix built. Then stop: don't
+  Gardener write a fix, which it builds from its own reading of the code, not from this comment.
+  Then stop: don't
   list labels or mention this bot.
 
 In your summary, list the files you read and what each showed. Then finish.
