@@ -295,7 +295,7 @@ function App() {
                 />
               </div>
               {status?.exhausted ? (
-                <div className="rounded-lg bg-red-50 dark:bg-red-950/20 p-2">
+                <div className="rounded-lg bg-kumo-danger-tint p-2">
                   <Text size="xs" variant="secondary">
                     Recovery exhausted — the interrupted turn was abandoned and
                     will not retry until a new message.

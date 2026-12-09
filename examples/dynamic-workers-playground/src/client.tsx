@@ -8,14 +8,14 @@ import {
   PoweredByCloudflare
 } from "@cloudflare/kumo";
 import {
-  CaretDown,
-  FileText,
-  GithubLogo,
-  Info,
-  Monitor,
-  Play,
-  Plus,
-  X,
+  CaretDownIcon,
+  FileTextIcon,
+  GithubLogoIcon,
+  InfoIcon,
+  MonitorIcon,
+  PlayIcon,
+  PlusIcon,
+  XIcon,
   MoonIcon,
   SunIcon
 } from "@phosphor-icons/react";
@@ -56,7 +56,7 @@ function Modal({ open, onClose, title, size = "sm", children }: ModalProps) {
             onClick={onClose}
             className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-kumo-line bg-kumo-base text-kumo-default"
           >
-            <X size={14} />
+            <XIcon size={14} />
           </button>
         </div>
         {children}
@@ -619,7 +619,7 @@ export function App() {
         {/* Explainer card */}
         <Surface className="rounded-xl">
           <div className="flex items-start gap-3 p-4">
-            <Info
+            <InfoIcon
               size={20}
               weight="bold"
               className="mt-0.5 shrink-0 text-kumo-accent"
@@ -677,7 +677,7 @@ export function App() {
             {/* Panel header */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-kumo-line px-4 py-3">
               <div className="flex min-w-0 shrink items-center gap-1.5 text-[13px] font-semibold text-kumo-default">
-                <FileText size={16} className="shrink-0" />
+                <FileTextIcon size={16} className="shrink-0" />
                 <span>Source Files</span>
               </div>
 
@@ -687,7 +687,7 @@ export function App() {
                     render={
                       <Button variant="secondary">
                         Load Example...
-                        <CaretDown size={13} />
+                        <CaretDownIcon size={13} />
                       </Button>
                     }
                   />
@@ -704,7 +704,7 @@ export function App() {
                 </DropdownMenu>
 
                 <Button variant="secondary" onClick={() => setGithubOpen(true)}>
-                  <GithubLogo size={16} weight="fill" />
+                  <GithubLogoIcon size={16} weight="fill" />
                   Import from GitHub
                 </Button>
               </div>
@@ -749,7 +749,7 @@ export function App() {
                   aria-label="Add new file"
                   className="flex cursor-pointer items-center rounded bg-transparent p-1.5 text-kumo-inactive"
                 >
-                  <Plus size={14} weight="bold" />
+                  <PlusIcon size={14} weight="bold" />
                 </button>
               </div>
             </div>
@@ -787,7 +787,7 @@ export function App() {
                   disabled={running}
                   onClick={() => void runWorker()}
                 >
-                  <Play size={14} weight="fill" />
+                  <PlayIcon size={14} weight="fill" />
                   {running ? "Running..." : "Run Worker"}
                 </Button>
                 <Button variant="secondary" onClick={formatCurrentFile}>
@@ -821,7 +821,7 @@ export function App() {
           {/* Output panel */}
           <Surface className="flex min-h-[600px] min-w-0 flex-col rounded-xl">
             <div className="flex items-center gap-1.5 border-b border-kumo-line px-4 py-3 text-[13px] font-semibold text-kumo-default">
-              <Monitor size={16} />
+              <MonitorIcon size={16} />
               <span>Output</span>
             </div>
 
@@ -844,7 +844,7 @@ export function App() {
 
               {!error && !result ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 text-kumo-inactive">
-                  <Play size={48} />
+                  <PlayIcon size={48} />
                   <p className="text-sm">
                     Click &ldquo;Run Worker&rdquo; to bundle and execute your
                     code
@@ -1029,7 +1029,7 @@ export function App() {
         onClose={() => setGithubOpen(false)}
         title={
           <>
-            <GithubLogo size={18} weight="fill" />
+            <GithubLogoIcon size={18} weight="fill" />
             Import from GitHub
           </>
         }
