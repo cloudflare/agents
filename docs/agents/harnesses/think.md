@@ -192,16 +192,23 @@ export class Assistant extends DurableObject<Env> {
 
 `sandboxExecutor` runs each script in a `CodemodeSandbox` Durable Object, one per agent, so a script that computes for a while holds that object and not the agent. The sandbox loads the script into a dynamic Worker, so it needs a Worker Loader binding named `LOADER`. Export the class from your Worker entry, and declare it:
 
-```jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "durable_objects": {
-    "bindings": [
-      { "name": "CODEMODE_SANDBOX", "class_name": "CodemodeSandbox" }
-    ]
-  },
-  "migrations": [{ "tag": "v2", "new_sqlite_classes": ["CodemodeSandbox"] }]
-}
+```typescript
+// cloudflare.config.ts
+const worker = defineWorker({
+  // ...
+  exports: {
+    // ...your agent's export
+    CodemodeSandbox: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  LOADER: bindings.workerLoader(),
+  CODEMODE_SANDBOX: bindings.durableObject({
+    worker,
+    exportName: "CodemodeSandbox"
+  })
+};
 ```
 
 Any `Executor` from `@cloudflare/codemode` works too, for example a `DynamicWorkerExecutor` that runs scripts from the agent's own isolate. `codemode()`, `CodemodeSandbox` and `sandboxExecutor` are experimental.

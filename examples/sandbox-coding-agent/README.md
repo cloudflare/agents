@@ -34,7 +34,7 @@ pnpm install
 pnpm run start
 ```
 
-Set `GATEWAY_ID` in `wrangler.jsonc` to your gateway's name (defaults to `"default"`). Then open the dev server and ask the orchestrator to delegate work, e.g.:
+Set `GATEWAY_ID` in `cloudflare.config.ts` to your gateway's name (defaults to `"default"`). Then open the dev server and ask the orchestrator to delegate work, e.g.:
 
 > Add a `clone(json)` helper that deep-copies a JSONC string while preserving comments, with a test.
 
@@ -196,7 +196,7 @@ The two Durable Objects are SQLite-backed and recover well. The container is the
 - **Diffs render inline.** Each sub-agent appends its `git diff` to the message it streams, so the diff shows in that delegate's panel. The compact `getAgentToolOutput` (files changed) is what the orchestrator model reasons over, to keep its context small.
 - **Claude Code runs as root.** The Sandbox container is root, where the CLI refuses `--permission-mode bypassPermissions` unless it knows it's sandboxed — so the runtime sets `IS_SANDBOX=1`. If a turn ends with no output, the runtime surfaces the CLI's stderr / exit code in the delegate panel instead of silently showing "no changes".
 - **HTTPS egress interception.** Routing `https://api.anthropic.com` through the binding relies on the container platform terminating TLS for that host (`interceptHttps`); this works under local Docker. If it ever doesn't fire in your environment, fall back to setting `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY` on the container directly (pointing at an AI Gateway URL).
-- **Concurrency** is bounded by `maxConcurrentAgentTools` (orchestrator) and the container `max_instances` (wrangler). Containers are destroyed when their run finishes and when you clear the chat (`clearDelegatedRuns`), so slots free up immediately.
+- **Concurrency** is bounded by `maxConcurrentAgentTools` (orchestrator) and the container `maxInstances` (`cloudflare.config.ts`). Containers are destroyed when their run finishes and when you clear the chat (`clearDelegatedRuns`), so slots free up immediately.
 - **Pinned versions.** The Dockerfile's `cloudflare/sandbox` base image tag matches the `@cloudflare/sandbox` version in `package.json`, and the Claude Code CLI is pinned because the runtime parses its `stream-json` output. Bump both deliberately.
 
 ## Related examples

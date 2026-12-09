@@ -296,7 +296,8 @@ export function SecureDemo() {
             <div className="text-xs text-kumo-subtle space-y-1">
               <div>Set a secure secret:</div>
               <code className="block bg-kumo-control px-2 py-1 rounded mt-1 text-kumo-default">
-                wrangler secret put EMAIL_SECRET
+                cf workers secrets update EMAIL_SECRET --worker
+                agents-playground
               </code>
             </div>
           </Surface>

@@ -24,15 +24,19 @@ You create the browser once on your agent and give the model a tool that drives 
 
 ### Setup
 
-Add a [Browser Run](https://developers.cloudflare.com/browser-run/) binding and a Worker Loader binding to your `wrangler.jsonc`. The model's code runs in Dynamic Workers from the loader.
+Add a [Browser Run](https://developers.cloudflare.com/browser-run/) binding and a Worker Loader binding to your `cloudflare.config.ts`. The model's code runs in Dynamic Workers from the loader.
 
-```jsonc
-// wrangler.jsonc
-{
-  "browser": { "binding": "BROWSER" },
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "compatibility_flags": ["nodejs_compat"]
-}
+```ts
+// cloudflare.config.ts
+const worker = defineWorker({
+  // ...
+  compatibilityFlags: ["nodejs_compat"]
+});
+
+const env = {
+  BROWSER: bindings.browser(),
+  LOADER: bindings.workerLoader()
+};
 ```
 
 Install `agents` and `@cloudflare/codemode`, plus the package for your harness: the pi packages for [pi-durable](./harnesses/pi.md), `@tanstack/ai` for TanStack AI, or `ai` for the AI SDK.
@@ -438,7 +442,7 @@ browser = new Browser({
 
 ## Local development
 
-Recent Wrangler releases support Browser Run in local development. `npx wrangler dev` provisions the browser automatically, so the same `browser: env.BROWSER` setup works locally and when deployed.
+`cf dev` supports Browser Run in local development. `npx cf dev` (or `vite dev` with the Cloudflare Vite plugin) provisions the browser automatically, so the same `browser: env.BROWSER` setup works locally and when deployed.
 
 ## Security considerations
 
@@ -527,4 +531,4 @@ const tools = createQuickActionTools({
 // browser_markdown, browser_extract, browser_links, browser_scrape
 ```
 
-Pass `actions` to choose tools (`browser_content`, raw HTML, is opt-in) and `options` for host-supplied settings such as `cookies`, `authenticate`, or `gotoOptions`. The same calls are exported as functions: `browserMarkdown`, `browserExtract`, and `runQuickAction(browser, action, params)` for the raw `Response`. Quick Actions need a `compatibility_date` of `2026-03-24` or later, and `remote: true` on the browser binding for local `wrangler dev`.
+Pass `actions` to choose tools (`browser_content`, raw HTML, is opt-in) and `options` for host-supplied settings such as `cookies`, `authenticate`, or `gotoOptions`. The same calls are exported as functions: `browserMarkdown`, `browserExtract`, and `runQuickAction(browser, action, params)` for the raw `Response`. Quick Actions need a `compatibilityDate` of `2026-03-24` or later, and `dev: { remote: true }` on the browser binding for local `cf dev`.

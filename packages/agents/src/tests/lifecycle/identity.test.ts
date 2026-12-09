@@ -30,8 +30,8 @@ describe("Lifecycle identity", () => {
         .map((arg) => (arg instanceof Error ? arg.message : String(arg)))
         .join("\n");
       expect(logged).toContain("idFromName() or getByName()");
-      expect(logged).toContain("update Wrangler/workerd");
-      expect(logged).toContain("compatibility_date");
+      expect(logged).toContain("update your dev server");
+      expect(logged).toContain("compatibilityDate");
       expect(logged).toContain("2026-03-15");
     } finally {
       errors.mockRestore();

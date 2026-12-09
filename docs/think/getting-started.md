@@ -26,32 +26,42 @@ Install dependencies:
 
 ```sh
 npm install @cloudflare/think @cloudflare/computer agents ai zod react react-dom
-npm install -D wrangler @cloudflare/vite-plugin @cloudflare/workers-types @vitejs/plugin-react @tailwindcss/vite tailwindcss typescript vite
+npm install -D cf @cloudflare/vite-plugin@^2 @cloudflare/workers-types @vitejs/plugin-react @tailwindcss/vite tailwindcss typescript vite
 ```
 
 Think bundles [`workers-ai-provider`](https://www.npmjs.com/package/workers-ai-provider), so you do not need to install or import it for the common case — `getModel()` can return a model id string (see below).
 
-## 2. Configure wrangler
+## 2. Configure the Worker
 
-Create `wrangler.jsonc`:
+Create `cloudflare.config.ts`:
 
-```jsonc
-{
-  "name": "my-think-agent",
-  "compatibility_date": "2026-01-28",
-  "compatibility_flags": ["nodejs_compat"],
-  "ai": { "binding": "AI" },
-  "assets": {
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/agents/*"]
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-think-agent",
+  entrypoint,
+  compatibilityDate: "2026-01-28",
+  compatibilityFlags: ["nodejs_compat"],
+  assets: {
+    notFoundHandling: "single-page-application",
+    runWorkerFirst: ["/agents/*"]
   },
-  "durable_objects": {
-    "bindings": [{ "class_name": "MyAgent", "name": "MyAgent" }]
-  },
-  "migrations": [{ "new_sqlite_classes": ["MyAgent"], "tag": "v1" }],
-  "main": "src/server.ts"
-}
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  AI: bindings.ai(),
+  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+};
+
+export default defineConfig({ worker: { ...worker, env } });
 ```
+
+Build `env` outside `defineConfig` and pass the `worker` value, not its name, to `bindings.durableObject()`: that keeps `env.MyAgent` typed. The [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md) guide in `agents` explains both rules.
 
 Create `vite.config.ts`:
 
@@ -70,9 +80,15 @@ Create `tsconfig.json`:
 
 ```json
 {
-  "extends": "agents/tsconfig"
+  "extends": "agents/tsconfig",
+  "include": ["**/*", ".cloudflare/types"],
+  "compilerOptions": {
+    "module": "esnext"
+  }
 }
 ```
+
+`module: "esnext"` allows the `with { type: "cf-worker" }` import in `cloudflare.config.ts`. `cf` writes the `Env` type to `.cloudflare/types/` when the dev server starts; add `.cloudflare/` to `.gitignore`.
 
 ## 3. Define the agent
 
@@ -191,7 +207,7 @@ Create `index.html`:
 ## 5. Run it
 
 ```sh
-npx vite dev
+npx cf dev
 ```
 
 Open the browser and send a message. The agent responds with streaming text, and workspace file tools are available to the model automatically.

@@ -59,12 +59,10 @@ async () => {
 
 ## Requirements
 
-`wrangler.jsonc` needs a `worker_loaders` binding for the executor:
+`cloudflare.config.ts` needs a Worker Loader binding for the executor:
 
-```jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }]
-}
+```ts
+const env = { LOADER: bindings.workerLoader() };
 ```
 
 ## Related

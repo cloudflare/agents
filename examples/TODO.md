@@ -31,7 +31,7 @@ Most examples should be full-stack (frontend + backend). Focused server-only MCP
 
 ## Missing env.d.ts
 
-- [ ] `a2a/` — generate `env.d.ts` with `npx wrangler types`
+- [x] `a2a/` — types come from `cf workers types` (`cloudflare.config.ts`)
 - [x] `email-agent/` — generated `env.d.ts`
 - [x] `mcp-worker-authenticated/` — generated `env.d.ts`
 

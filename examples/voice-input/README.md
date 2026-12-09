@@ -10,7 +10,7 @@ Captures microphone audio, streams it to an Agent Durable Object for real-time s
 npm install && npm start
 ```
 
-No API keys needed — uses Workers AI (bound via `wrangler.jsonc`).
+No API keys needed — uses Workers AI (bound in `cloudflare.config.ts`).
 
 ## How it works
 

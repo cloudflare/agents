@@ -134,4 +134,4 @@ store on the gateway. An account with neither answers with a gateway error
 rather than a completion — `/fallback` is the route that shows what to do about
 it. On `/stream` the response status is already 200 by the time the model is
 reached, so a failure before the first token shows up as an empty body with the
-error in the `wrangler dev` log.
+error in the `cf dev` log.

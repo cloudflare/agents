@@ -47,20 +47,22 @@ export class MessengerAgent extends Agent<Env> {
 }
 ```
 
-Add the parent Agent to your Durable Object migration:
+Declare the parent Agent as a SQLite-backed Durable Object in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "durable_objects": {
-    "bindings": [{ "name": "MessengerAgent", "class_name": "MessengerAgent" }]
-  },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["MessengerAgent"]
-    }
-  ]
-}
+```typescript
+const worker = defineWorker({
+  // ...
+  exports: {
+    MessengerAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  MessengerAgent: bindings.durableObject({
+    worker,
+    exportName: "MessengerAgent"
+  })
+};
 ```
 
 Export `ChatSdkStateAgent` from your Worker entry point so sub-agent routing can resolve it. When `createChatSdkState()` is called inside an Agent lifecycle method, it uses the current Agent as the parent and creates state shards with `this.subAgent()`.

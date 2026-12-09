@@ -57,7 +57,7 @@ pnpm install
 ```
 
 Start the Vite app. It builds the Wasm kernel first. The Workers AI binding is
-remote, so Wrangler needs a Cloudflare account. If your login has access to
+remote, so `cf` needs a Cloudflare account (`npx cf auth login`). If your login has access to
 more than one account, set it explicitly:
 
 ```sh

@@ -89,7 +89,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export interface DirectWebFetchOptions {
   /**
    * The Workers AI binding, for converting HTML and documents to Markdown.
-   * Requires `"ai": { "binding": "AI" }` in wrangler.jsonc; pass `env.AI`.
+   * Requires `AI: bindings.ai()` in cloudflare.config.ts; pass `env.AI`.
    */
   binding: Ai;
   /** Override for tests. Defaults to the global `fetch`. */

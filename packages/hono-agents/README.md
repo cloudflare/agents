@@ -85,23 +85,35 @@ app.use(
 
 ## Configuration
 
-To properly configure your Cloudflare Workers project to use agents, add bindings to your `wrangler.jsonc` file:
+To properly configure your Cloudflare Workers project to use agents, add the agents to your `cloudflare.config.ts` file:
 
-```json
-{
-  "durable_objects": {
-    "bindings": [
-      { "name": "ChatAgent", "class_name": "ChatAgent" },
-      { "name": "AssistantAgent", "class_name": "AssistantAgent" }
-    ]
-  },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["ChatAgent", "AssistantAgent"]
-    }
-  ]
-}
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-hono-app",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    ChatAgent: exports.durableObject({ storage: "sqlite" }),
+    AssistantAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+// Built outside defineConfig, with the `worker` value rather than its name, so
+// that env.ChatAgent is typed.
+const env = {
+  ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" }),
+  AssistantAgent: bindings.durableObject({
+    worker,
+    exportName: "AssistantAgent"
+  })
+};
+
+export default defineConfig({ worker: { ...worker, env } });
 ```
 
 ## How It Works

@@ -24,7 +24,7 @@ Audio back to caller via Plivo
 
 1. A Plivo account with a voice-enabled phone number ([cx.plivo.com](https://cx.plivo.com))
 2. A Cloudflare account with [Workers AI](https://developers.cloudflare.com/workers-ai/) access
-3. Wrangler authenticated with your Cloudflare account (`npx wrangler login`)
+3. `cf` signed in to your Cloudflare account (`npx cf auth login`)
 
 ## Setup
 
@@ -54,7 +54,7 @@ Fill in `.env` with the values from [cx.plivo.com](https://cx.plivo.com) → Acc
 pnpm run deploy
 ```
 
-This runs `wrangler deploy`, reads the deployed Worker URL, and points your Plivo application and phone number at it automatically.
+This runs `cf deploy`, reads the deployed Worker URL, and points your Plivo application and phone number at it automatically.
 
 ### 4. Call
 

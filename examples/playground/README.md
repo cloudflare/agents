@@ -111,7 +111,7 @@ playground/
 │   └── styles.css       # Tailwind styles
 ├── testing.md           # Manual testing guide
 ├── TODO.md              # Planned improvements
-└── wrangler.jsonc       # Cloudflare configuration
+└── cloudflare.config.ts # Cloudflare configuration
 ```
 
 ## Testing
@@ -120,7 +120,7 @@ See [testing.md](./testing.md) for a comprehensive guide on manually testing eve
 
 ## Configuration
 
-Each demo has its own Durable Object agent. The full list of agents and workflows is defined in `wrangler.jsonc`.
+Each demo has its own Durable Object agent. The full list of agents and workflows is defined in `cloudflare.config.ts`.
 
 ## Environment Variables
 
@@ -128,7 +128,7 @@ For the email demos, set `EMAIL_SECRET` for HMAC-signed replies:
 
 ```bash
 # Production
-wrangler secret put EMAIL_SECRET
+npx cf workers secrets update EMAIL_SECRET --worker agents-playground
 ```
 
 For local development, add it to a `.env` file:

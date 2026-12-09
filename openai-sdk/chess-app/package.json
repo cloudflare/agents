@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "deploy": "cf deploy",
-    "dev:wrangler": "cf dev",
+    "dev:worker": "cf dev",
     "start": "vite",
     "types": "cf workers types --no-include-runtime"
   },

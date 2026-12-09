@@ -3,7 +3,7 @@
  *
  * The wrangler-dev kill/restart e2e tests cover one class of eviction (process
  * dies, same code restarts against the same persisted state). A *real* deploy
- * is different: `wrangler deploy` ships a NEW script version, and an in-flight
+ * is different: `cf deploy` ships a NEW script version, and an in-flight
  * Durable Object running the OLD version is reset with
  * "Durable Object reset because its code was updated". Storage calls on that
  * stale isolate keep throwing for the rest of the invocation; fresh code only
@@ -287,7 +287,7 @@ function createFailingModel(): LanguageModel {
 //
 // Both are LLM-free / deterministic (mock models), mirroring the proven
 // packages/think SIGKILL e2e (`ThinkToolRollbackE2EAgent` + the natural
-// `agentTool()` parent) but exercised under REAL `wrangler deploy` churn.
+// `agentTool()` parent) but exercised under REAL `cf deploy` churn.
 
 const SUB_AGENT_CHILD_STEPS = 30;
 const SUB_AGENT_CHILD_STEP_DELAY_MS = 1_500;
@@ -665,7 +665,7 @@ export class DeployChurnAgent extends Think<Env> {
             VALUES (${index}, ${toolCallId}, ${Date.now()})
           `;
           // Configurable in-flight window. A large delay (e.g. 12s) makes a real
-          // ~33s `wrangler deploy` reliably land DURING a tool execution, so we
+          // ~33s `cf deploy` reliably land DURING a tool execution, so we
           // exercise the code-update reset mid-tool (not just between tools).
           const delayMs = Number(this._harnessConfig("stepDelayMs")) || 250;
           await new Promise((r) => setTimeout(r, delayMs));
@@ -747,7 +747,7 @@ export class DeployChurnAgent extends Think<Env> {
       const key = this.env.ANTHROPIC_API_KEY;
       if (!key) {
         throw new Error(
-          "ANTHROPIC_API_KEY not set (wrangler secret put ANTHROPIC_API_KEY)"
+          "ANTHROPIC_API_KEY not set (cf workers secrets update ANTHROPIC_API_KEY --worker agents-deploy-churn)"
         );
       }
       const modelId = this._harnessConfig("model") ?? DEFAULT_ANTHROPIC_MODEL;

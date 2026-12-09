@@ -259,7 +259,9 @@ describe("SubAgent", () => {
     expect(error).toMatch(
       /Sub-agent bootstrap requires the root agent class "_UnboundParent" to be available/
     );
-    expect(error).toMatch(/wrangler\.jsonc durable_objects\.bindings/);
+    expect(error).toMatch(
+      /cloudflare\.config\.ts \(exports\.durableObject\(\) and bindings\.durableObject\(\)\)/
+    );
     // Class identifier doesn't look minified — no minification hint.
     expect(error).not.toMatch(/looks minified/);
   });

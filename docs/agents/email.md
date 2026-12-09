@@ -7,7 +7,7 @@ Agents can send and receive email with Cloudflare's [Email Service](https://deve
 Before using email with Agents, you need:
 
 1. A domain onboarded to [Cloudflare Email Service](https://developers.cloudflare.com/email-service/)
-2. A `send_email` binding in `wrangler.jsonc` for outbound email
+2. A `bindings.sendEmail()` binding in `cloudflare.config.ts` for outbound email
 3. An Email Service routing rule that sends inbound mail to your Worker
 4. Optional: an `EMAIL_SECRET` secret if you want secure reply routing
 
@@ -20,22 +20,19 @@ Before using email with Agents, you need:
 
 DNS changes usually complete within 5-15 minutes for domains using Cloudflare DNS, but can take up to 24 hours to propagate globally.
 
-### Wrangler Configuration
+### cloudflare.config.ts
 
-Add the email binding to your `wrangler.jsonc`:
+Add the email binding to your `cloudflare.config.ts`:
 
-```jsonc
-{
-  "send_email": [
-    {
-      "name": "EMAIL",
-      "remote": true // For local development
-    }
-  ]
-}
+```typescript
+const env = {
+  EMAIL: bindings.sendEmail({
+    dev: { remote: true } // For local development
+  })
+};
 ```
 
-The `remote: true` option lets you call the real Email Service API during local development with `wrangler dev`.
+The `dev: { remote: true }` option lets you call the real Email Service API during local development with `cf dev`.
 
 ## Quick Start
 
@@ -84,22 +81,17 @@ export default {
 
 ### Configuring the binding
 
-Add a `send_email` binding in `wrangler.jsonc`:
+Add a `bindings.sendEmail()` binding in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "send_email": [
-    {
-      "name": "EMAIL",
-      "remote": true
-    }
-  ]
-}
+```typescript
+const env = {
+  EMAIL: bindings.sendEmail({ dev: { remote: true } })
+};
 ```
 
 ### Using sendEmail()
 
-`sendEmail()` sends outbound email through a `send_email` binding that you pass explicitly. It automatically injects agent routing headers (`X-Agent-Name`, `X-Agent-ID`) into every message, and optionally signs them with HMAC-SHA256 so that replies can be routed back to the same agent instance.
+`sendEmail()` sends outbound email through a Send Email binding (`bindings.sendEmail()`) that you pass explicitly. It automatically injects agent routing headers (`X-Agent-Name`, `X-Agent-ID`) into every message, and optionally signs them with HMAC-SHA256 so that replies can be routed back to the same agent instance.
 
 ```ts
 @callable()
@@ -419,10 +411,10 @@ When your agent sends emails and expects replies, use secure reply routing to pr
 
 ### Setup
 
-1. Store the signing key as a Wrangler secret. Do not put it in `vars` or commit it to source control:
+1. Store the signing key as a secret. Declare it with `EMAIL_SECRET: bindings.secret()` in `cloudflare.config.ts` and set its value; do not put it in a `bindings.text()` value or commit it to source control:
 
 ```bash
-pnpm exec wrangler secret put EMAIL_SECRET
+pnpm exec cf workers secrets update EMAIL_SECRET --worker <WORKER_NAME>
 ```
 
 2. Use the combined resolver pattern:
@@ -575,7 +567,7 @@ Send an outbound email through the Email Service binding. Automatically injects 
 
 | Option      | Description                                                               |
 | ----------- | ------------------------------------------------------------------------- |
-| `binding`   | The `send_email` binding (e.g. `this.env.EMAIL`). Required.               |
+| `binding`   | The Send Email binding (e.g. `this.env.EMAIL`). Required.                 |
 | `to`        | Recipient address or array of addresses                                   |
 | `from`      | Sender address, or `{ email, name }` object                               |
 | `subject`   | Email subject line                                                        |

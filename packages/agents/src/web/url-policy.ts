@@ -16,7 +16,7 @@
  *
  * There is no DNS resolution, so a public name that resolves to a private
  * address (`127.0.0.1.nip.io`) is not caught. Deployed Workers can't reach
- * private networks anyway; this is for `wrangler dev`, non-workerd
+ * private networks anyway; this is for `cf dev`, non-workerd
  * runtimes, and defence in depth.
  */
 

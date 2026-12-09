@@ -96,8 +96,8 @@ src/
 ## Deploy
 
 ```bash
-npx wrangler r2 bucket create elevenlabs-audio
-npx wrangler secret put ELEVENLABS_API_KEY
+npx cf r2 buckets create --name elevenlabs-audio
+npx cf workers secrets update ELEVENLABS_API_KEY --worker elevenlabs-starter
 npm run deploy
 ```
 

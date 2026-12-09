@@ -50,12 +50,17 @@ provider directly with its own key, and add `headers` for anything else a
 request needs (gateway metadata, or `cf-aig-authorization` for a BYOK
 gateway).
 
-```jsonc
-// wrangler.jsonc
-"containers": [
-  { "class_name": "ClaudeCodeAgent", "scheduling_policy": "durable_object" },
-  { "class_name": "CodexAgent", "scheduling_policy": "durable_object" }
-]
+```ts
+// cloudflare.config.ts
+const claudeCodeAgentContainer = defineContainer({
+  name: "next-container-harness-claudecodeagent",
+  schedulingPolicy: "durable-object"
+});
+// ...
+ClaudeCodeAgent: exports.durableObject({
+  storage: "sqlite",
+  container: claudeCodeAgentContainer
+}),
 ```
 
 ## What happens
@@ -156,7 +161,7 @@ await serveFromEnv(
 
 ## Run
 
-Containers need Docker locally. Set `AI_GATEWAY_URL` in `wrangler.jsonc` and
+Containers need Docker locally. Set `AI_GATEWAY_URL` in `cloudflare.config.ts` and
 put an AI Gateway token in `.env` (see `.env.example`):
 
 ```sh

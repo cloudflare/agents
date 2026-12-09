@@ -4,7 +4,7 @@ A Think agent that loads [Agent Skills](https://agentskills.io) from an R2 bucke
 
 ## Run
 
-You need Wrangler authenticated against an account with Workers AI access. The example uses `ai.remote: true` and a Worker Loader binding, so local development calls Cloudflare services. In local development the bucket is simulated.
+You need `cf` signed in (`npx cf auth login`) to an account with Workers AI access. The example uses `bindings.ai({ dev: { remote: true } })` and a Worker Loader binding, so local development calls Cloudflare services. In local development the bucket is simulated.
 
 ```bash
 pnpm install
@@ -49,7 +49,7 @@ R2 has nowhere to run scripts, so the example uses the experimental skill script
 The agent uploads its starter skills the first time it finds the bucket empty (`src/skill-files.ts`). For a deployed bucket, upload skills yourself:
 
 ```bash
-npx wrangler r2 object put agent-skills/skills/pirate-voice/SKILL.md --file ./pirate-voice/SKILL.md --remote
+npx cf r2 objects put skills/pirate-voice/SKILL.md --bucket-name agent-skills --file ./pirate-voice/SKILL.md
 ```
 
 ## Related

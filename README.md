@@ -83,19 +83,27 @@ function Counter() {
 
 State changes sync to all connected clients automatically. Call methods like they're local functions.
 
-The agent is a Durable Object, so it needs a binding and a SQLite migration in `wrangler.jsonc`:
+The agent is a Durable Object, so it needs a SQLite-backed export and a binding in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "name": "counter",
-  "main": "server.ts",
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
-  "durable_objects": {
-    "bindings": [{ "name": "CounterAgent", "class_name": "CounterAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CounterAgent"] }]
-}
+```ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "counter",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    CounterAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+const env = {
+  CounterAgent: bindings.durableObject({ worker, exportName: "CounterAgent" })
+};
+
+export default defineConfig({ worker: { ...worker, env } });
 ```
 
 ## Features

@@ -29,8 +29,8 @@ For deployed Workers, store both values as secrets:
 
 ```bash
 cd examples/telnyx-voice-agent
-wrangler secret put TELNYX_API_KEY
-wrangler secret put TELNYX_CREDENTIAL_CONNECTION_ID
+npx cf workers secrets update TELNYX_API_KEY --worker telnyx-voice-agent
+npx cf workers secrets update TELNYX_CREDENTIAL_CONNECTION_ID --worker telnyx-voice-agent
 ```
 
 ## Run locally

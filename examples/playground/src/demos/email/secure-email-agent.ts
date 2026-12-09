@@ -51,7 +51,7 @@ export interface SecureEmailState {
  *
  * To use:
  * 1. Deploy to Cloudflare
- * 2. Set EMAIL_SECRET: `wrangler secret put EMAIL_SECRET`
+ * 2. Set EMAIL_SECRET: `cf workers secrets update EMAIL_SECRET --worker agents-playground`
  * 3. Configure Email Routing in Cloudflare dashboard
  * 4. Route emails to: secure+{instanceId}@yourdomain.com
  */
