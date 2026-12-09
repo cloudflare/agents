@@ -1,9 +1,12 @@
-import { openai } from '@ai-sdk/openai';
+import { env } from 'cloudflare:workers';
+import { createWorkersAI } from 'workers-ai-provider';
 import { generateObject, generateText } from 'ai';
 import { z } from 'zod';
 
+const workersai = createWorkersAI({ binding: env.AI });
+
 async function handleCustomerQuery(query: string) {
-  const model = openai('gpt-4o');
+  const model = workersai('@cf/deepseek-ai/deepseek-v4.1-flash-1017');
 
   // First step: Classify the query type
   const { object: classification } = await generateObject({
@@ -27,8 +30,8 @@ async function handleCustomerQuery(query: string) {
   const { text: response } = await generateText({
     model:
       classification.complexity === 'simple'
-        ? openai('gpt-4o-mini')
-        : openai('o1-mini'),
+        ? workersai('@cf/ibm-granite/granite-4.0-h-micro')
+        : workersai('@cf/deepseek-ai/deepseek-v4.1-flash-1017'),
     system: {
       general:
         'You are an expert customer service agent handling general inquiries.',

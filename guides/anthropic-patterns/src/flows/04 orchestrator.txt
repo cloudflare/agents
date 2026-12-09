@@ -1,11 +1,14 @@
-import { openai } from '@ai-sdk/openai';
+import { env } from 'cloudflare:workers';
+import { createWorkersAI } from 'workers-ai-provider';
 import { generateObject } from 'ai';
 import { z } from 'zod';
+
+const workersai = createWorkersAI({ binding: env.AI });
 
 async function implementFeature(featureRequest: string) {
   // Orchestrator: Plan the implementation
   const { object: implementationPlan } = await generateObject({
-    model: openai('o1'),
+    model: workersai('@cf/deepseek-ai/deepseek-v4.1-flash-1017'),
     schema: z.object({
       files: z.array(
         z.object({
@@ -36,7 +39,7 @@ async function implementFeature(featureRequest: string) {
       }[file.changeType];
 
       const { object: change } = await generateObject({
-        model: openai('gpt-4o'),
+        model: workersai('@cf/deepseek-ai/deepseek-v4.1-flash-1017'),
         schema: z.object({
           explanation: z.string(),
           code: z.string(),

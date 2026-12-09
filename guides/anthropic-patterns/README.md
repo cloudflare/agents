@@ -29,9 +29,8 @@ Each pattern is implemented as a Durable Object, providing persistence, real-tim
 
 - Cloudflare Durable Objects + PartyServer for agent state management
 - WebSocket connections for live updates
-- OpenAI integration via AI SDK
+- [Workers AI](https://developers.cloudflare.com/workers-ai/) models through the `AI` binding and `workers-ai-provider`
 - AI SDK for defining agent workflows
-- [AI Gateway](https://developers.cloudflare.com/ai-gateway/) for caching and rate limiting
 
 ## Features
 
@@ -50,24 +49,10 @@ Each pattern is implemented as a Durable Object, providing persistence, real-tim
    npm install
    ```
 
-3. Create a `.env` file with your API keys:
+3. Log in with `npx wrangler login`: Workers AI needs no API key, but local
+   development reaches it through your Cloudflare account.
 
-   ```
-   OPENAI_API_KEY=your_key_here
-   AI_GATEWAY_TOKEN=your_key_here
-   ```
-
-4. Edit `wrangler.jsonc` to set your account ID and ai gateway ID details:
-
-   ```json
-   "account_id": "your_account_id_here"
-   "vars": {
-     "AI_GATEWAY_ACCOUNT_ID": "your_account_id_here",
-     "AI_GATEWAY_ID": "your_gateway_id_here"
-   }
-   ```
-
-5. Run the development server:
+4. Run the development server:
    ```bash
    npm start
    ```
@@ -121,7 +106,7 @@ state: {
 };
 ```
 
-Read more in the [source code](src/server.tsx).
+Read more in the [source code](src/server.ts).
 
 ## Why Durable Objects?
 

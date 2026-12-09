@@ -4422,6 +4422,9 @@ importers:
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
+      workers-ai-provider:
+        specifier: ^4.0.0
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       chalk:
         specifier: ^5.6.2

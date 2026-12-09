@@ -1,6 +1,9 @@
-import { openai } from '@ai-sdk/openai';
+import { env } from 'cloudflare:workers';
+import { createWorkersAI } from 'workers-ai-provider';
 import { generateText, generateObject } from 'ai';
 import { z } from 'zod';
+
+const workersai = createWorkersAI({ binding: env.AI });
 
 async function translateWithFeedback(text: string, targetLanguage: string) {
   let currentTranslation = '';
@@ -9,7 +12,7 @@ async function translateWithFeedback(text: string, targetLanguage: string) {
 
   // Initial translation
   const { text: translation } = await generateText({
-    model: openai('gpt-4o-mini'), // use small model for first attempt
+    model: workersai('@cf/ibm-granite/granite-4.0-h-micro'), // use small model for first attempt
     system: 'You are an expert literary translator.',
     prompt: `Translate this text to ${targetLanguage}, preserving tone and cultural nuances:
     ${text}`,
@@ -21,7 +24,7 @@ async function translateWithFeedback(text: string, targetLanguage: string) {
   while (iterations < MAX_ITERATIONS) {
     // Evaluate current translation
     const { object: evaluation } = await generateObject({
-      model: openai('gpt-4o'), // use a larger model to evaluate
+      model: workersai('@cf/deepseek-ai/deepseek-v4.1-flash-1017'), // use a larger model to evaluate
       schema: z.object({
         qualityScore: z.number().min(1).max(10),
         preservesTone: z.boolean(),
@@ -55,7 +58,7 @@ async function translateWithFeedback(text: string, targetLanguage: string) {
 
     // Generate improved translation based on feedback
     const { text: improvedTranslation } = await generateText({
-      model: openai('gpt-4o'), // use a larger model
+      model: workersai('@cf/deepseek-ai/deepseek-v4.1-flash-1017'), // use a larger model
       system: 'You are an expert literary translator.',
       prompt: `Improve this translation based on the following feedback:
       ${evaluation.specificIssues.join('\n')}
