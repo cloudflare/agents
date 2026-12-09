@@ -145,7 +145,7 @@ function RequestTester({
       )}
 
       {error && (
-        <div className="px-3 py-2 rounded-lg bg-red-50 text-red-700 text-sm dark:bg-red-950 dark:text-red-300">
+        <div className="px-3 py-2 rounded-lg bg-kumo-danger-tint text-kumo-danger text-sm">
           {error}
         </div>
       )}
@@ -340,7 +340,7 @@ function ToolCallPart({
               </div>
             )}
             {isError && part.errorText && (
-              <div className="px-2 py-1.5 rounded bg-red-50 text-red-700 text-xs dark:bg-red-950 dark:text-red-300">
+              <div className="px-2 py-1.5 rounded bg-kumo-danger-tint text-kumo-danger text-xs">
                 {part.errorText}
               </div>
             )}
@@ -693,7 +693,7 @@ function Chat() {
               </div>
 
               {appState.warnings && appState.warnings.length > 0 && (
-                <div className="mx-4 mt-2 px-3 py-2 rounded-lg bg-yellow-50 text-yellow-700 text-xs dark:bg-yellow-950 dark:text-yellow-300">
+                <div className="mx-4 mt-2 px-3 py-2 rounded-lg bg-kumo-warning-tint text-kumo-warning text-xs">
                   {appState.warnings.join("\n")}
                 </div>
               )}

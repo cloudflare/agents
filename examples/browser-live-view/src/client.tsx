@@ -122,7 +122,7 @@ function ToolBlock({
       <pre
         className={`mt-1 max-h-52 overflow-auto rounded-lg p-2 font-mono text-xs whitespace-pre-wrap ${
           tone === "error"
-            ? "bg-red-50 text-red-600 dark:bg-red-950/20 dark:text-red-400"
+            ? "bg-kumo-danger-tint text-kumo-danger"
             : "bg-kumo-elevated text-kumo-subtle"
         }`}
       >
@@ -333,7 +333,7 @@ function LiveBrowserPanel({
       </div>
 
       {error && (
-        <p className="border-b border-kumo-line px-4 py-2 text-sm text-red-600 dark:text-red-400">
+        <p className="border-b border-kumo-line px-4 py-2 text-sm text-kumo-danger">
           {error}
         </p>
       )}

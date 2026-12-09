@@ -219,7 +219,7 @@ function WebRTCApp({
 
       {/* Error banner */}
       {error && (
-        <div className="mb-4 px-4 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-red-600 dark:text-red-400">
+        <div className="mb-4 px-4 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-kumo-danger">
           {error}
         </div>
       )}
@@ -706,14 +706,14 @@ function App() {
 
         {/* Toast notification */}
         {toast && (
-          <div className="mb-4 px-4 py-2.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-sm text-blue-600 dark:text-blue-400">
+          <div className="mb-4 px-4 py-2.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-sm text-kumo-info">
             {toast}
           </div>
         )}
 
         {/* Error banner */}
         {error && !speakerConflict && !kicked && (
-          <div className="mb-4 px-4 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-red-600 dark:text-red-400">
+          <div className="mb-4 px-4 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-kumo-danger">
             {error}
           </div>
         )}
@@ -721,7 +721,7 @@ function App() {
         {/* Speaker conflict banner */}
         {speakerConflict && (
           <div className="mb-4 px-4 py-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
-            <div className="flex items-center gap-2 text-sm text-amber-600 dark:text-amber-400 mb-2">
+            <div className="flex items-center gap-2 text-sm text-kumo-warning mb-2">
               <WarningCircleIcon size={16} weight="bold" />
               Another session is currently the active speaker.
             </div>
@@ -739,7 +739,7 @@ function App() {
         {/* Kicked banner */}
         {kicked && (
           <div className="mb-4 px-4 py-3 rounded-lg bg-red-500/10 border border-red-500/20">
-            <div className="flex items-center gap-2 text-sm text-red-600 dark:text-red-400">
+            <div className="flex items-center gap-2 text-sm text-kumo-danger">
               <WarningCircleIcon size={16} weight="bold" />
               Another session has taken over. You have been disconnected.
             </div>

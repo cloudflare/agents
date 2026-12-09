@@ -183,8 +183,8 @@ function ConnectionPanel({ mode }: { mode: "edit" | "view" }) {
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
               isReadonly
-                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                : "bg-green-500/10 text-green-600 dark:text-green-400"
+                ? "bg-amber-500/10 text-kumo-warning"
+                : "bg-green-500/10 text-kumo-success"
             }`}
           >
             {isReadonly
@@ -290,7 +290,7 @@ function ConnectionPanel({ mode }: { mode: "edit" | "view" }) {
               key={t.id}
               className={`rounded-lg px-3 py-1.5 text-xs shadow-lg backdrop-blur-sm animate-in fade-in slide-in-from-right-2 ${
                 t.kind === "info"
-                  ? "bg-blue-500/10 border border-blue-500/30 text-blue-600 dark:text-blue-400"
+                  ? "bg-blue-500/10 border border-blue-500/30 text-kumo-info"
                   : "bg-kumo-danger-tint border border-kumo-danger text-kumo-danger"
               }`}
             >
