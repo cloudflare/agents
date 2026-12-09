@@ -1,26 +1,13 @@
 {
   "example-config": [
-    "examples/cross-domain/package.json#scripts.types",
-    "examples/cross-domain/vite.config.ts#vite:tailwind",
-    "examples/cross-domain/wrangler.jsonc#$schema",
     "examples/github-webhook/package.json#scripts.deploy",
     "examples/github-webhook/vite.config.ts#vite:tailwind",
     "examples/github-webhook/wrangler.jsonc#$schema",
     "examples/github-webhook/wrangler.jsonc#assets.directory",
     "examples/github-webhook/wrangler.jsonc#assets.run_worker_first"
   ],
-  "example-dependencies": [
-    "examples/cross-domain/package.json#kumo",
-    "examples/github-webhook/package.json#kumo"
-  ],
+  "example-dependencies": ["examples/github-webhook/package.json#kumo"],
   "example-frontend": [
-    "examples/cross-domain/index.html#favicon-link",
-    "examples/cross-domain/index.html#theme-script",
-    "examples/cross-domain/src/client.tsx#mode-toggle",
-    "examples/cross-domain/src/client.tsx#powered-by-cloudflare",
-    "examples/cross-domain/src/styles.css#styles:kumo",
-    "examples/cross-domain/src/styles.css#styles:kumo-source",
-    "examples/cross-domain/src/styles.css#styles:tailwind",
     "examples/github-webhook/index.html#favicon-link",
     "examples/github-webhook/index.html#theme-script",
     "examples/github-webhook/src/client.tsx#mode-toggle",
