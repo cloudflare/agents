@@ -129,6 +129,84 @@ function withoutRefusedThinkingOff(
 }
 
 /**
+ * The thought signature Google documents for a function call that has no
+ * real one: it skips the check for that call.
+ */
+const PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator";
+
+/**
+ * A Gemini model's major version, read from its id as pi-ai's own
+ * `getGeminiMajorVersion()` in `google-shared` reads it (not exported):
+ * unanchored, because some ids carry a prefix.
+ */
+function geminiMajorVersion(id: string): number | undefined {
+  const match = /gemini(?:-live)?-(\d+)/.exec(id.toLowerCase());
+  return match?.[1] === undefined ? undefined : Number.parseInt(match[1], 10);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The request body with Google's placeholder thought signature on each step
+ * whose function calls have none, for Gemini 3 and later.
+ *
+ * Gemini 3 and later refuse, with a 400, a request whose current turn has a
+ * step whose first `functionCall` part has no `thoughtSignature`. pi-ai keeps
+ * a signature only for the model that made it, so a turn that called tools on
+ * another model (a fallback chain's next leg, or another Gemini) and then
+ * continues on Gemini sends calls with none. Google's documented answer for
+ * history from another model is a placeholder signature
+ * (https://ai.google.dev/gemini-api/docs/thought-signatures?generate-content=true,
+ * FAQ). It goes on the first call of a step only, the shape Gemini's own
+ * answers have with parallel calls, and a step with any signature already is
+ * Gemini's own and left as it is. pi-ai stopped sending the placeholder after
+ * Vertex AI refused one on a later parallel call
+ * (https://github.com/earendil-works/pi/issues/4032), and this wire only
+ * sends the Gemini API's format, so it is added here rather than in pi-ai.
+ */
+function withPlaceholderSignatures(
+  model: Parameters<typeof wireModelId>[0],
+  sent: Record<string, unknown>
+): Record<string, unknown> {
+  if ((geminiMajorVersion(wireModelId(model)) ?? 0) < 3) return sent;
+  if (!Array.isArray(sent.contents)) return sent;
+  let changed = false;
+  const contents = sent.contents.map((content: unknown) => {
+    if (
+      !isRecord(content) ||
+      content.role !== "model" ||
+      !Array.isArray(content.parts)
+    ) {
+      return content;
+    }
+    const parts: unknown[] = content.parts;
+    const calls = parts.filter(
+      (part): part is Record<string, unknown> =>
+        isRecord(part) && part.functionCall !== undefined
+    );
+    if (
+      calls.length === 0 ||
+      calls.some((part) => part.thoughtSignature !== undefined)
+    ) {
+      return content;
+    }
+    const first = calls[0];
+    changed = true;
+    return {
+      ...content,
+      parts: parts.map((part) =>
+        part === first
+          ? { ...first, thoughtSignature: PLACEHOLDER_SIGNATURE }
+          : part
+      )
+    };
+  });
+  return changed ? { ...sent, contents } : sent;
+}
+
+/**
  * A failed response as pi-ai's retry policy reads one: an error with the
  * status and the response's own `Headers`, so `Retry-After`,
  * `retry-after-ms` and `x-should-retry` decide whether and when it retries,
@@ -280,9 +358,12 @@ export function streamGoogle(
   ): Promise<Response> => {
     transportError = undefined;
     hookError = undefined;
-    const sent = withoutRefusedThinkingOff(
+    const sent = withPlaceholderSignatures(
       model,
-      (await new Request(input, init).json()) as Record<string, unknown>
+      withoutRefusedThinkingOff(
+        model,
+        (await new Request(input, init).json()) as Record<string, unknown>
+      )
     );
     // The SDK names the model in the URL, never the body, and its key
     // header stays behind: the gateway holds the key.
