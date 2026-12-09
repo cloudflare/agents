@@ -163,8 +163,8 @@ export default {
         "# RFC: F\n\n> Status: rejected\n\n## The problem\n\n## The proposal\n\n## The alternatives\n\n## The decision\n",
       "design/rfc-g.md":
         "# RFC: G\n\n**Status**: proposed\n\n## The problem\n\n## The proposal\n\n## The alternatives\n\n## The decision\n",
-      "design/AGENTS.md":
-        "# AGENTS.md — design/\n\n```\nStatus: proposed | accepted | rejected\n```\n"
+      "design/notes.md":
+        "# Notes\n\n```\nStatus: proposed | accepted | rejected\n```\n"
     }
   }
 } satisfies Check;

@@ -21,7 +21,7 @@ Tradeoffs:
 - A hook that changes the page can break it (`Fetch.enable` with no handler hangs the tab), and one that enables Network pays for parsing every request's events in the Durable Object. That's the developer's code doing what it was told; the docs say so.
 - It doesn't follow popups or targets that aren't pages, and it misses what happens in a tab before the observer attaches (a `Target.createTarget({ url })` tab's first load, say).
 - The model can no longer accept a `confirm()` through CDP: the observer answers first.
-- It needs a provider whose second connection reaches the same browser (see [Persistent Browser](./browser-sessions.md#the-host-observer)).
+- It needs a provider whose second connection reaches the same browser.
 
 ## Key Decisions
 

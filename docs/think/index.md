@@ -1121,7 +1121,7 @@ Bundled with `@cloudflare/think`:
 | `@cloudflare/codemode` | Code execution for `createExecuteTool()` |
 
 The Agent Skills parser, sources, and script runner live in
-[`agents/skills`](https://github.com/cloudflare/agents/blob/main/packages/agents/AGENTS.md) (so the script runner pulls
+[`agents/skills`](https://github.com/cloudflare/agents/tree/main/packages/agents/src/skills) (so the script runner pulls
 `just-bash` through `agents`, not Think).
 
 ## Docs
