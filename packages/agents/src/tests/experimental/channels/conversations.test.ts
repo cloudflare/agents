@@ -1,10 +1,13 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { ResponseChunk, SessionEvent } from "../../experimental/channels";
+import type {
+  ResponseChunk,
+  SessionEvent
+} from "../../../experimental/channels";
 import {
   WEB_IDENTITY_HEADER,
   type ServerFrame
-} from "../../experimental/channels/web";
+} from "../../../experimental/channels/web";
 
 /** The headers the gateway sets on an upgrade it has resolved. */
 function upgrade(participant: string) {
@@ -19,7 +22,7 @@ function upgrade(participant: string) {
 }
 
 type Harness = DurableObjectStub<
-  import("../capabilities/channels").ChannelsHarnessObject
+  import("../../capabilities/channels").ChannelsHarnessObject
 >;
 
 function harness(): Harness {

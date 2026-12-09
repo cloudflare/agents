@@ -169,9 +169,5 @@
     "voice-providers/telnyx/tests/providers/tts.test.ts#assign-2",
     "voice-providers/telnyx/tests/server/jwt-endpoint.test.ts#assign-1",
     "voice-providers/telnyx/tests/server/jwt-endpoint.test.ts#assign-2"
-  ],
-  "test-folders-mirror-source": [
-    "packages/agents/src/tests/channels/",
-    "packages/agents/src/tests/chat-host/"
   ]
 }
