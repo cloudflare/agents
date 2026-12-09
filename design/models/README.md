@@ -2,11 +2,6 @@
 
 TLA+ models of the flows in Think and the shared chat code where ordering bugs have been found: how a request ends on each socket, what recovery does with a reply that was cut off, where a reply is stored, what a durable pause does under approvals and resets, and how requests join the lane. They are checked with everystate, a TLC-compatible model checker that needs no Java (`brew install mattzcarey/tap/everystate`, or see https://github.com/mattzcarey/everystate).
 
-```sh
-node design/models/check.mjs            # every model
-node design/models/check.mjs Admission  # one model
-```
-
 The runner checks three things for each model. The real configuration passes every rule. Each variant, which is the same model with one guard switched off, breaks the rule that guard exists for; a rule that no variant can break has not been shown to be checked at all. And each recorded run of the real code in `traces/` is a behaviour of its model, while a made-up wrong run (`traces/negative.*`) is not.
 
 Nothing here runs in CI. Run the check when you change the code a model describes; the last section says which model that is.
@@ -55,14 +50,6 @@ A recorded run observes only what the fixture can read from outside: the stored 
 ## How to keep these true
 
 A change that alters a step or a guard needs the model edited first: the guard's constant, its variant, the rule's wording. Then run the check. A change that alters what a recorded run observes needs that trace recorded again.
-
-The runs of `ReplyPlacement`, `DurablePause` and `Admission` are recorded by tests in `packages/think/src/tests/model-*.test.ts`. Without `-u` they compare what the real code does with the stored trace and fail on a difference; with `-u` they write the traces again:
-
-```sh
-cd packages/think && npx vitest --run -c src/tests/vitest.config.ts src/tests/model- -u
-```
-
-The `negative.*` traces are written by hand.
 
 | You change                                                                                                                                                                           | Model          | Variants to watch                                                                               | Traces to record again                                        |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |

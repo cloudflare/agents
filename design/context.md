@@ -34,19 +34,6 @@ Everything we have shapes context _after_ the fact. A tool returns a 3 MB file, 
 transcript, and later passes trim it, evict it, or summarize it. Pi does the opposite and caps at the
 boundary, before anything is stored.
 
-Measured against pi's own tools:
-
-|                   | pi                                                        | Think today         |
-| ----------------- | --------------------------------------------------------- | ------------------- |
-| text read cap     | 2,000 lines or 50 KB, whichever first                     | 2,000 lines, 3.5 MB |
-| over-cap behavior | truncate and tell the model `offset=N` to continue        | truncate the line   |
-| images            | optional `imageProcessor`, `autoResizeImages` defaults on | none                |
-
-Two differences matter. Pi's cap is roughly seventy times smaller, and pi hands back a _continuation
-affordance_ rather than a dead end: the model knows exactly how to read the rest if it needs it,
-which is what makes an aggressive cap safe. Think has no image path at all, so a full-resolution
-screenshot enters context at whatever size the tool produced it.
-
 The reason this belongs in `agents/context` rather than in each tool is that most tools are written
 by users of the SDK. A guardrail that every tool author has to implement is a guardrail almost nobody
 has. If the context layer wraps tool results on the way in, every host gets the behavior and a tool

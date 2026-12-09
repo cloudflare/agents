@@ -1,7 +1,5 @@
 # Playground Testing Guide
 
-This document describes how to test every feature in the Agents SDK Playground. Each section covers a demo page with specific test steps and expected results.
-
 ## Prerequisites
 
 1. Start the dev server: `npm run start`
@@ -409,8 +407,6 @@ Tests multi-agent chat with Lobby and Room agents.
 
 ### Workers Pattern (`/multi-agent/workers`)
 
-Documentation-only demo explaining fan-out parallel processing.
-
 #### Test 1: Page Load
 
 - **Action**: Navigate to `/multi-agent/workers`
@@ -423,8 +419,6 @@ Documentation-only demo explaining fan-out parallel processing.
 ---
 
 ### Pipeline Pattern (`/multi-agent/pipeline`)
-
-Documentation-only demo explaining chain of responsibility.
 
 #### Test 1: Page Load
 
@@ -441,8 +435,6 @@ Documentation-only demo explaining chain of responsibility.
 ## Workflow Demos
 
 ### Workflow Simulation (`/workflow/basic`)
-
-Interactive demo that simulates multi-step workflow execution with automatic step progression.
 
 #### Test 1: Connection
 
@@ -494,8 +486,6 @@ Interactive demo that simulates multi-step workflow execution with automatic ste
 ---
 
 ### Approval Workflow (`/workflow/approval`)
-
-Interactive demo that simulates human-in-the-loop approval patterns.
 
 #### Test 1: Connection
 
@@ -753,8 +743,6 @@ Tests retry operations with exponential backoff and selective retry.
 
 ### AI Chat (`/ai/chat`)
 
-This is a documentation-focused demo explaining `AIChatAgent`.
-
 #### Test 1: Page Load
 
 - **Action**: Navigate to `/ai/chat`
@@ -766,8 +754,6 @@ This is a documentation-focused demo explaining `AIChatAgent`.
 ---
 
 ### Client-Side Tools (`/ai/tools`)
-
-Documentation demo for client-side tool execution.
 
 #### Test 1: Page Load
 
@@ -824,8 +810,6 @@ Tests AI code generation and execution using the CodeAct pattern.
 
 ### MCP Server (`/mcp/server`)
 
-Documentation for creating MCP servers.
-
 #### Test 1: Page Load
 
 - **Action**: Navigate to `/mcp/server`
@@ -837,8 +821,6 @@ Documentation for creating MCP servers.
 ---
 
 ### MCP Client (`/mcp/client`)
-
-Documentation for connecting to MCP servers.
 
 #### Test 1: Page Load
 
@@ -907,8 +889,6 @@ Documentation for OAuth authentication with MCP.
 ---
 
 ### Event Log Panel
-
-Present on all interactive demos (State, Callable, Streaming, Schedule, Connections, SQL, Routing, Readonly, Retry, Email Receive, Email Secure).
 
 #### Test 1: Auto-Scroll
 

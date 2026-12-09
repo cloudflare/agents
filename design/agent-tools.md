@@ -18,33 +18,12 @@ from one of those checks (serialized behind a chat host's lane), never from
 only what no check could: a cancel, or a child that could not take the run. It
 does so unserialized, as an explicit cancel always has, because a report may run
 inline in a job, or before `runAgentTool` returns.
-Released `cf_agent_tool_runs` rows are carried into Task runs on the first start
-and the table is dropped (a facet empties it instead); its reconcile backbone and schedule go with it. The child remains a
-normal sub-agent facet and owns the full chat transcript plus resumable stream
-chunks. Think children use `cf_agent_tool_child_runs` to map `runId` to the
-underlying Think request and stream ids; AIChatAgent children use
-`cf_ai_chat_agent_tool_runs` to map `runId` to their `saveMessages()` request.
-
-`runAgentTool(Cls, options)` is the foundational API. It inserts the parent row
-before waking the child, starts the child adapter idempotently by `runId`,
-forwards child `UIMessageChunk` bodies to parent clients as
-`agent-tool-event` frames, records a terminal state, and retains the child facet
-for replay and drill-in. `agentTool(Cls, options)` is a small AI SDK tool
-factory layered on top for model-selected dispatch.
 
 The React surface is intentionally headless. `applyAgentToolEvent` reconstructs
 child `UIMessage.parts` from opaque chunk bodies and groups runs by parent tool
 call id; `useAgentToolEvents` subscribes to the existing parent connection and
 deduplicates replay/live races. Applications own layout, panels, and drill-in
 UI.
-
-V1 supports Think children and AIChatAgent children. Live child chunks cross
-Durable Object RPC as byte-encoded newline-delimited records; the parent decodes
-them and broadcasts `agent-tool-event` frames. Cancellation is bridged by
-parent-side cancellation callbacks rather than serializing `AbortSignal` across
-Durable Object RPC. If a parent restarts while a run is non-terminal, V1 replays
-stored chunks and marks the parent row `interrupted`; live-tail reattach is
-deferred.
 
 Think child completion is not tied to assistant text. Assistant text is only the
 default summary source for chat-like helper agents. Workflow-style Think

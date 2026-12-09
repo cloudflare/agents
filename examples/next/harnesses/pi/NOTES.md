@@ -1,10 +1,5 @@
 # Notes: pi-durable on a Durable Object
 
-Working notes from moving this example from pi-agent-core's `AgentHarness`
-(0.84, vendored) to `@earendil-works/pi-durable` (npm `^1.0.0`). They
-record what we decided, what was hard, and what is still missing. Nothing
-here is in `agents`.
-
 ## What changed
 
 | Before (#2210)                               | Now                                                              |
@@ -287,9 +282,6 @@ example.
 
 ## Not done yet
 
-- Subagents. pi-durable's subagent tools (examples 22 and 23) should work
-  unchanged as registered tools. The background variant needs the "live work
-  keep-alive" above.
 - Compaction. pi compacts on its own by default; the UI shows each
   `pi.compaction` entry as an "Earlier messages summarized" notice. The
   example sets no `CompactionPolicy` or hooks of its own.

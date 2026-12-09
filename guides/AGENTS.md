@@ -1,7 +1,5 @@
 # AGENTS.md — guides/
 
-In-depth, pattern-oriented tutorials — runnable apps with substantial narrative READMEs that teach how to build a particular kind of agent application.
-
 ## How guides differ from examples
 
 |                   | Examples (`/examples`)              | Guides (`/guides`)                                            |
@@ -23,19 +21,6 @@ A guide README should walk a reader through the application, explaining both wha
 1. **What this guide teaches** — the pattern or concept, with context (link to prior art, research, etc.)
 2. **Architecture overview** — how the pieces fit together, what components are involved
 3. **Code walkthrough** — key sections of code with explanations, not just the full source dumped in
-4. **How to run it** — setup, env vars, `pnpm run dev`
-5. **Best practices** — pitfalls, recommendations, what to do in production
+4. **Best practices** — pitfalls, recommendations, what to do in production
 
 Keep it narrative. The reader should be able to follow the README top-to-bottom and understand the pattern without reading every line of source code.
-
-## Current guides
-
-| Guide                 | Pattern                                                                                                                       |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `anthropic-patterns/` | Five agent patterns from Anthropic's research (chaining, routing, parallelisation, orchestrator-workers, evaluator-optimizer) |
-| `human-in-the-loop/`  | AI agents that request human approval before executing actions                                                                |
-
-## Known issues
-
-- `anthropic-patterns/` uses `wrangler.json` — should be `wrangler.jsonc`
-- `human-in-the-loop/` uses `wrangler.toml` — should be `wrangler.jsonc`

@@ -68,32 +68,6 @@ A stream **is a URL**, operated on with plain HTTP:
 
 ---
 
-## How it maps onto what we already have
-
-Large parts of the protocol map almost 1:1 onto bespoke code we built **inside the
-Durable Object**:
-
-| Durable Streams concept                      | Our equivalent                                                                                      |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Offset-based catch-up + replay               | `ResumableStream` chunk buffer/replay in DO SQLite (`packages/agents/src/chat/resumable-stream.ts`) |
-| Live SSE / long-poll tailing                 | WebSocket live tail + resume handshake (`packages/agents/src/chat/protocol.ts`)                     |
-| `Stream-Closed` / EOF                        | Stream completion + terminal frame / `COMPLETED_RETENTION_MS` grace window                          |
-| Idempotent producers (id/epoch/seq, fencing) | Recovery incident identity + `cf-aig-run-id`/epoch fencing (gateway-merge RFC)                      |
-| Subscriptions: generation fencing + leases   | Fiber recovery + alarm scheduling + incident generation/lease semantics                             |
-| "Durable Proxy for AI token streams"         | Exactly the gateway-resume RFC: persist upstream LLM SSE so a client resumes by offset              |
-| Stream forking from an offset                | **No clean equivalent** — closest is `continueLastTurn` / conversation branching, ad hoc            |
-
-The crucial framing: **Durable Streams is the lower rung; our chat-recovery
-foundation is the upper rung.** Their protocol deliberately stops at bytes +
-offsets + EOF + fan-out. It does not do turn orchestration, incident budgets,
-retry-vs-continue, HITL parking, or provider-aware resume — the policy layer our
-`ChatRecoveryEngine` owns. They independently validate the exact seam the recovery
-RFC draws: a resumable-stream _primitive_ separated from a recovery _policy_. Their
-content-type-agnostic byte stream + JSON mode also mirrors our `ChatRecoveryCodec`
-(harness-agnostic format seam).
-
----
-
 ## What we have that they don't
 
 The headline difference: **Durable Streams has no compute model.** It persists
