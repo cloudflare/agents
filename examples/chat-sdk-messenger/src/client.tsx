@@ -27,7 +27,7 @@ import type {
   AdminReplyJob,
   AdminSetupInfo,
   TelegramWebhookSetupResult
-} from "./index";
+} from "./server";
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 

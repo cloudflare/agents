@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 
 interface __TestEnv {
-  Supervisor: DurableObjectNamespace<import("../index").Supervisor>;
+  Supervisor: DurableObjectNamespace<import("../server").Supervisor>;
   LOADER: WorkerLoader;
 }
 

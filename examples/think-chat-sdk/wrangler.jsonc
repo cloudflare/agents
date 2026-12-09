@@ -15,7 +15,7 @@
       }
     ]
   },
-  "main": "src/index.ts",
+  "main": "src/server.ts",
   "migrations": [
     {
       "new_sqlite_classes": ["SupportAgent"],

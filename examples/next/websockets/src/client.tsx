@@ -17,7 +17,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { useAgent, type AgentTransport } from "agents/react";
-import type { Member, RoomMessage, ServerFrame } from "./index";
+import type { Member, RoomMessage, ServerFrame } from "./server";
 import "./styles.css";
 
 /** The room's RpcTarget, as seen from the browser. */

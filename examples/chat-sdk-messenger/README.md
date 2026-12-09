@@ -147,7 +147,7 @@ src/
   intelligence/         # Think conversation, message conversion, reply policy
   provider/telegram.ts  # Telegram webhook setup
   state                 # Backed by @cloudflare/think/messengers
-  index.ts              # Ingress orchestration and Chat SDK event wiring
+  server.ts             # Ingress orchestration and Chat SDK event wiring
 ```
 
 `ChatIngressAgent` creates one Chat SDK runtime during `onStart()`:
