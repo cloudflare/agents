@@ -6,12 +6,9 @@
     <title>Tic Tac Toe</title>
     <link rel="icon" href="/favicon.ico" />
     <script>
-      // Prevent flash of wrong mode
       (() => {
-        const prefersDark = window.matchMedia(
-          "(prefers-color-scheme: dark)"
-        ).matches;
-        const mode = prefersDark ? "dark" : "light";
+        const stored = localStorage.getItem("theme");
+        const mode = stored || "light";
         document.documentElement.setAttribute("data-mode", mode);
         document.documentElement.style.colorScheme = mode;
       })();

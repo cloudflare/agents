@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it } from "vitest";
-import type { ChatIngressAgent } from "../index";
+import type { ChatIngressAgent } from "../server";
 
 type TestEnv = typeof env & {
   ChatIngressAgent: DurableObjectNamespace<ChatIngressAgent>;

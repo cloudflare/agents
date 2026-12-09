@@ -6,12 +6,12 @@ interface __BaseEnv_Env {
   TELEGRAM_WEBHOOK_SECRET_TOKEN: string;
   TELEGRAM_BOT_USERNAME: string;
   ChatIngressAgent: DurableObjectNamespace<
-    import("./src/index").ChatIngressAgent
+    import("./src/server").ChatIngressAgent
   >;
 }
 declare namespace Cloudflare {
   interface GlobalProps {
-    mainModule: typeof import("./src/index");
+    mainModule: typeof import("./src/server");
     durableNamespaces: "ChatIngressAgent";
   }
   interface Env extends __BaseEnv_Env {}

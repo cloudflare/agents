@@ -1,9 +1,10 @@
 {
-  "$schema": "../../node_modules/wrangler/config-schema.json",
-  "account_id": "85d0c02b57ed75faf9b18f92d5c01602",
-
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "assets": {
-    "directory": "public"
+    "run_worker_first": ["/agents/*"]
+  },
+  "ai": {
+    "binding": "AI"
   },
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
@@ -32,7 +33,7 @@
       }
     ]
   },
-  "main": "src/server.tsx",
+  "main": "src/server.ts",
 
   "migrations": [
     {
@@ -46,14 +47,5 @@
       "tag": "v1"
     }
   ],
-  "name": "anthropic-agent-patterns",
-
-  "secrets": {
-    "required": ["OPENAI_API_KEY", "AI_GATEWAY_TOKEN"]
-  },
-
-  "vars": {
-    "AI_GATEWAY_ACCOUNT_ID": "85d0c02b57ed75faf9b18f92d5c01602",
-    "AI_GATEWAY_ID": "anthropic-agent-patterns"
-  }
+  "name": "anthropic-agent-patterns"
 }

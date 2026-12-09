@@ -1,7 +1,7 @@
 import { Suspense, useState, useCallback } from "react";
 import { Button, Surface, Text, Tabs } from "@cloudflare/kumo";
 import { Toasty } from "@cloudflare/kumo/components/toast";
-import { CloudflareLogo } from "@cloudflare/kumo";
+import { CloudflareLogo, PoweredByCloudflare } from "@cloudflare/kumo";
 import {
   SunIcon,
   MoonIcon,
@@ -191,6 +191,12 @@ export default function App() {
             {tab === "music" && <MusicTab />}
           </Suspense>
         </main>
+
+        <footer className="border-t border-kumo-line bg-kumo-base py-3">
+          <div className="flex justify-center">
+            <PoweredByCloudflare href="https://developers.cloudflare.com/agents/" />
+          </div>
+        </footer>
       </div>
     </Toasty>
   );

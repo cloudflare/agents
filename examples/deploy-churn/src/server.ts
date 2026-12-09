@@ -72,7 +72,7 @@ async function probeTrailingRole(
       return {
         provider,
         ok: false,
-        error: "ANTHROPIC_API_KEY not set (add it to .dev.vars)"
+        error: "ANTHROPIC_API_KEY not set (add it to .env)"
       };
     }
     model = createAnthropic({ apiKey: env.ANTHROPIC_API_KEY })(modelId);

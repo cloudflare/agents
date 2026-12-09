@@ -558,7 +558,7 @@ function App() {
                     {results.map((r) => (
                       <Surface
                         key={r.timestamp}
-                        className={`p-3 rounded-xl ring ${r.isError ? "ring-red-500/30 bg-red-50 dark:bg-red-950/20" : "ring-kumo-line"}`}
+                        className={`p-3 rounded-xl ring ${r.isError ? "ring-red-500/30 bg-kumo-danger-tint" : "ring-kumo-line"}`}
                       >
                         <div className="flex items-start gap-2">
                           {r.isError ? (
@@ -579,7 +579,7 @@ function App() {
                               {r.label}
                             </Text>
                             <p
-                              className={`text-sm mt-0.5 whitespace-pre-wrap break-words ${r.isError ? "text-red-600 dark:text-red-400" : "text-kumo-default"}`}
+                              className={`text-sm mt-0.5 whitespace-pre-wrap break-words ${r.isError ? "text-kumo-danger" : "text-kumo-default"}`}
                             >
                               {r.text}
                             </p>

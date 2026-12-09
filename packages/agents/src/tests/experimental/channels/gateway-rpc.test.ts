@@ -5,7 +5,7 @@ import {
   matchesPath,
   type Channel,
   type ChannelInboundMessageInput
-} from "../../experimental/channels";
+} from "../../../experimental/channels";
 
 /** A webhook Channel that turns a POST to /hook into one message. */
 function hook(threadId: string): Channel {

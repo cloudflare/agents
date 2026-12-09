@@ -1,5 +1,11 @@
 {
-  "assets": {},
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "assets": {
+    "run_worker_first": ["/some/prefix/*"]
+  },
+  "ai": {
+    "binding": "AI"
+  },
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
   "durable_objects": {

@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 
 interface __TestEnv {
-  RoomObject: DurableObjectNamespace<import("../index").RoomObject>;
+  RoomObject: DurableObjectNamespace<import("../server").RoomObject>;
 }
 
 declare namespace Cloudflare {

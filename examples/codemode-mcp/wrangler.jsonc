@@ -3,6 +3,6 @@
   "name": "codemode-mcp",
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
-  "main": "src/server.ts",
+  "main": "src/index.ts",
   "worker_loaders": [{ "binding": "LOADER" }]
 }

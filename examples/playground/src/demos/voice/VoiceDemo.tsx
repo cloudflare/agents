@@ -88,7 +88,7 @@ export function VoiceDemo() {
       <div className="max-w-lg mx-auto space-y-4">
         {/* Error banner */}
         {error && (
-          <div className="px-4 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-red-600 dark:text-red-400">
+          <div className="px-4 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-kumo-danger">
             {error}
           </div>
         )}
