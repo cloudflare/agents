@@ -122,10 +122,10 @@ function Chat() {
 
 ```bash
 npm install
-npm run dev
+npm start
 ```
 
-Requires `OPENAI_API_KEY` in `.env`.
+Uses Workers AI through the `AI` binding: no API key needed.
 
 ### Learn More
 

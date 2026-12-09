@@ -34,15 +34,6 @@
     "examples/github-webhook/src/styles.css#styles:kumo-source",
     "examples/github-webhook/src/styles.css#styles:tailwind"
   ],
-  "example-readme": [
-    "examples/codemode-browser/README.md#script:build",
-    "examples/codemode/README.md#script:build",
-    "examples/next/harnesses/pi/README.md#script:test:harness:pi",
-    "examples/next/lifecycle/README.md#start",
-    "examples/plivo-voice-agent/README.md#script:build",
-    "guides/human-in-the-loop/README.md#script:dev",
-    "guides/human-in-the-loop/README.md#start"
-  ],
   "no-fetch-replacement": [
     "packages/agents/src/react-tests/initial-messages-address-change.test.tsx#spyOn-1",
     "packages/agents/src/tests/mcp/session-lifecycle.integration.test.ts#stubGlobal-1",

@@ -26,11 +26,11 @@ server management.
 ## Running
 
 ```bash
-npm install   # from repo root
-npm run build --workspace agents
-npm run build --workspace @cloudflare/ai-chat
-npm run build --workspace @cloudflare/codemode
-npm start     # from this directory
+pnpm install   # the repository is a pnpm workspace
+pnpm --filter agents run build
+pnpm --filter @cloudflare/ai-chat run build
+pnpm --filter @cloudflare/codemode run build
+pnpm run start # from this directory
 ```
 
 Uses Workers AI through the `AI` binding.

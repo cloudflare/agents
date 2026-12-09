@@ -27,9 +27,9 @@ A project management chat app where the LLM writes and executes code to orchestr
 ## Running
 
 ```bash
-npm install   # from repo root
-npm run build # from repo root
-npm start     # from this directory -- starts Vite dev server
+pnpm install       # the repository is a pnpm workspace
+pnpm -w run build  # builds the workspace packages
+pnpm run start     # from this directory -- starts Vite dev server
 ```
 
 Uses Workers AI (no API key needed) with `@cf/deepseek-ai/deepseek-v4.1-flash-1017`.
