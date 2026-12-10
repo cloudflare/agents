@@ -687,6 +687,7 @@ export type Env = {
   AIChatAgentToolParent: DurableObjectNamespace<AIChatAgentToolParent>;
   AIChatAgentToolChild: DurableObjectNamespace<AIChatAgentToolChild>;
   StuckAgentToolChild: DurableObjectNamespace<StuckAgentToolChild>;
+  ReadonlyTurnAgent: DurableObjectNamespace<ReadonlyTurnAgent>;
 };
 
 /**
@@ -8827,6 +8828,78 @@ export class AIChatAgentToolParent extends Agent<Env> {
     );
 
     return this.events;
+  }
+}
+
+/** Who a `ReadonlyTurnAgent` turn ran for, and whether it could write state. */
+export type ReadonlyTurnSeen = { caller: string | null; setState: string };
+
+/**
+ * Viewers (`?role=viewer`) are readonly, and each member carries who it is
+ * in its connection state. A turn waits until the test lets it go, then
+ * tries to write state.
+ */
+export class ReadonlyTurnAgent extends AIChatAgent<
+  Env,
+  { lastActor: string | null }
+> {
+  initialState = { lastActor: null };
+
+  private _gates = new Map<string, TestGate>();
+  private _seen: Record<string, ReadonlyTurnSeen> = {};
+
+  shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  onConnect(connection: Connection, ctx: { request: Request }) {
+    const url = new URL(ctx.request.url);
+    connection.setState({
+      caller: `${url.searchParams.get("user")}:${url.searchParams.get("role")}`
+    });
+  }
+
+  private _gate(requestId: string): TestGate {
+    let gate = this._gates.get(requestId);
+    if (!gate) this._gates.set(requestId, (gate = new TestGate()));
+    return gate;
+  }
+
+  async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
+    const requestId = options?.requestId ?? "";
+    await this._gate(requestId).pass();
+    const state = getCurrentAgent().connection?.state as
+      | { caller: string }
+      | null
+      | undefined;
+    const caller = state?.caller ?? null;
+    let setState = "ok";
+    try {
+      this.setState({ lastActor: caller });
+    } catch (error) {
+      setState = `blocked: ${(error as Error).message}`;
+    }
+    this._seen[requestId] = { caller, setState };
+    return new Response("done");
+  }
+
+  turnReachedForTest(requestId: string): boolean {
+    return this._gates.get(requestId)?.reached ?? false;
+  }
+
+  releaseTurnForTest(requestId: string): void {
+    this._gate(requestId).release();
+  }
+
+  seenForTest(requestId: string): ReadonlyTurnSeen | undefined {
+    return this._seen[requestId];
+  }
+
+  connectionCountForTest(): number {
+    return [...this.getConnections()].length;
   }
 }
 

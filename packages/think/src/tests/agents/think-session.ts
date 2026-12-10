@@ -10860,6 +10860,7 @@ export class ThinkToolsTestAgent extends Think {
           execute: async function* ({ message }: { message: string }) {
             self._echoExecuteCount++;
             self._echoConnectionId = getCurrentAgent().connection?.id;
+            if (self._echoWritesState) self._recordEchoCaller();
             yield `echo-prelim-1: ${message}`;
             yield `echo-prelim-2: ${message}`;
             yield `echo: ${message}`;
@@ -12169,6 +12170,47 @@ export class ThinkToolsTestAgent extends Think {
 
   /** The connection an async-generator `echo` saw on its first step. */
   private _echoConnectionId: string | undefined;
+
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  /** Whether an async-generator `echo` tries to write the agent's state. */
+  private _echoWritesState = false;
+  private _echoCaller:
+    | { connection: "readonly" | "writable" | null; setState: string }
+    | undefined;
+
+  async setEchoWritesStateForTest(): Promise<void> {
+    this._echoWritesState = true;
+  }
+
+  /** The connection the last state-writing `echo` ran with, and whether it could write. */
+  async echoCallerForTest() {
+    return this._echoCaller;
+  }
+
+  private _recordEchoCaller(): void {
+    const connection = getCurrentAgent().connection;
+    let setState = "ok";
+    try {
+      this.setState({ echoed: true } as never);
+    } catch (error) {
+      setState = `blocked: ${(error as Error).message}`;
+    }
+    this._echoCaller = {
+      connection: connection
+        ? this.isConnectionReadonly(connection)
+          ? "readonly"
+          : "writable"
+        : null,
+      setState
+    };
+  }
 
   async echoConnectionForTest(): Promise<{
     ran: string | undefined;

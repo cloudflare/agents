@@ -9,7 +9,11 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { __DO_NOT_USE_WILL_BREAK__agentContext as agentContext } from "../internal_context";
+import {
+  __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
+  type AgentContextStore
+} from "../internal_context";
+import { isConnectionReadonly } from "../websockets/connection-flags";
 import { readUIMessageStream } from "ai";
 import { deltaJoiner } from "./joined-deltas";
 import type { UIMessage, UIMessageChunk } from "ai";
@@ -890,11 +894,12 @@ function hasOpenToolCall(message: UIMessage): boolean {
 }
 
 /**
- * @internal `store` (an agent context) with its connection read live: the
- * one among `connections()` that has its id, while there is one: work that outlives the tab that
- * asked for it (a turn, an app's reply) is given no current connection once
- * the tab has gone, not a closed socket. A store with no connection is
- * returned as it is.
+ * @internal `store` (an agent context) with its connection read live: that
+ * same socket, while it is among `connections()` (never another socket that
+ * has its id: `_pk` is client-supplied, so two sockets can share one): work
+ * that outlives the tab that asked for it (a turn, an app's reply) is given
+ * no current connection once the tab has gone, not a closed socket. A store
+ * with no connection is returned as it is.
  */
 export function whileConnected<
   Store extends { readonly connection?: { readonly id: string } | undefined }
@@ -907,14 +912,79 @@ export function whileConnected<
   return {
     ...store,
     get connection() {
-      // The tab's connection as it is now: one that came back under the
-      // same id has another socket, and the one that asked has closed.
       for (const connection of connections() ?? []) {
-        if (connection.id === asker.id) return connection as typeof asker;
+        if (connection === asker) return asker;
       }
       return undefined;
     }
   };
+}
+
+/**
+ * @internal What a chat run's metadata keeps (as `chat`) of the connection
+ * whose request, or tool answer, started it: its id, a key no other socket
+ * has, and whether it was readonly.
+ */
+export type ChatOrigin = {
+  readonly origin: string;
+  readonly originSocket?: string;
+  readonly originReadonly?: true;
+};
+
+const originSocketKeys = new WeakMap<Connection, string>();
+
+/** @internal The `chat` metadata of a run that `connection` starts. */
+export function chatOriginOf(connection: Connection): ChatOrigin {
+  let key = originSocketKeys.get(connection);
+  if (key === undefined) {
+    key = crypto.randomUUID();
+    originSocketKeys.set(connection, key);
+  }
+  return {
+    origin: connection.id,
+    originSocket: key,
+    ...(isConnectionReadonly(connection) && { originReadonly: true })
+  };
+}
+
+/** @internal A run's `chat` metadata, when a connection started it. */
+export function chatOriginIn(
+  metadata: Readonly<Record<string, unknown>> | undefined
+): ChatOrigin | undefined {
+  const chat = metadata?.chat as Partial<ChatOrigin> | undefined;
+  return typeof chat?.origin === "string" ? (chat as ChatOrigin) : undefined;
+}
+
+/**
+ * @internal The agent context for work a run does for the connection that
+ * started it: that socket while it is open, never another that has its id,
+ * and still readonly for `setState()` once it has gone when it was. None
+ * when no connection started the run, or it has gone and was writable.
+ */
+export function originContext(
+  agent: unknown,
+  origin: ChatOrigin | undefined,
+  connections: () => Iterable<Connection>
+): AgentContextStore | undefined {
+  if (origin?.originSocket === undefined) return undefined;
+  let socket: Connection | undefined;
+  for (const connection of connections()) {
+    if (originSocketKeys.get(connection) === origin.originSocket) {
+      socket = connection;
+    }
+  }
+  const readonlyCaller = origin.originReadonly === true;
+  if (socket === undefined && !readonlyCaller) return undefined;
+  return whileConnected(
+    {
+      agent,
+      connection: socket,
+      request: undefined,
+      email: undefined,
+      readonlyCaller
+    },
+    connections
+  );
 }
 
 const requestContexts = new WeakMap<
