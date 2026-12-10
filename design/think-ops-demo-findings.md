@@ -53,8 +53,8 @@ three were hand-rolled:
 
 3. **Approval resolution.** `needsApproval: true` parks the turn, but there is
    **no server-side / programmatic way to resolve a generic tool approval**.
-   The only approve/reject API (`approveExecution`/`rejectExecution`,
-   `think.ts:9133`) is specific to the codemode execute runtime. Today a backend
+   The only approve/reject API (`approveExecution`/`rejectExecution`
+   ) is specific to the codemode execute runtime. Today a backend
    workflow (the realistic approver for a refund — a manager hitting an internal
    tool, not a chat client) cannot cleanly approve. → strongly validates the
    Actions RFC's **stable approval descriptor** and argues it must come with a

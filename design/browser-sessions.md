@@ -12,68 +12,8 @@ Keeping the browser alive is the host's job. Every run should land in the same b
 
 A `Browser` is one browser that outlives agent runs. It powers `browserTool`, which lets the model drive the browser by writing CDP code ([browser-tools.md](./browser-tools.md#persistent-browser-tool)). The host can also use it directly.
 
-```ts
-import { Browser, browserRun } from "agents/browser";
-
-const browser = new Browser({
-  provider: browserRun(env.BROWSER, { recording: true }),
-  name: "research" // optional, defaults to "default"
-});
-```
-
-- **One object, one browser.** The name tells browsers apart when a Durable Object has more than one. The model never sees the name.
-- **Provider.** `browserRun(binding, options)` runs the browser on Browser Run. Its options (`keepAliveMs`, `recording`, `guardrails`) apply every time a browser is created, including replacements. `keepAliveMs` defaults to 10 minutes; Browser Run accepts up to 20. Browser Run is the only provider today; bring-your-own-browser would be another one.
-- **`connect({ scope })`** reattaches to the browser if it's still running and starts a new one if not. It returns a `CdpConnection`; closing that connection leaves the browser running. `resolve()` does the same without opening a connection.
-- **Scopes** say who is driving. Each scope remembers its own active tab (`activeTargetId`, `setActiveTarget`), so two conversations on one browser don't drive each other's page. Cookies, logins, and the tabs themselves are shared. Leaving `scope` out uses `"shared"`.
-- **`restarted: true`** means the browser this scope last worked in was lost (closed, idle too long, or crashed), and its tabs and logins are gone, whichever scope noticed first. A scope's first connection reports `false`.
-- **`close()`** shuts the browser down.
-- **`liveView()`** returns fresh Live View links to the browser's tabs, so a person can watch or take over. It returns `undefined` when there's no running browser.
-- **Lifecycle.** Install a `Browser` with `Lifecycle.use()` and it keeps its record in the Durable Object's storage. It never schedules alarms or jobs. Pass your own `store` to use it without Lifecycle.
-
-A Durable Object using its browser directly:
-
-```ts
-import { DurableObject } from "cloudflare:workers";
-import { Lifecycle } from "agents/lifecycle";
-import { Browser, browserRun } from "agents/browser";
-
-export class ResearchObject extends DurableObject<Env> {
-  readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
-  readonly lifecycle = Lifecycle.install(this).use(this.browser);
-
-  async fetch(): Promise<Response> {
-    const { cdp, restarted } = await this.browser.connect();
-    if (restarted) {
-      // A new browser: earlier pages are gone.
-    }
-    try {
-      await cdp.send("Page.navigate", { url: "https://example.com" });
-    } finally {
-      cdp.close(); // the browser keeps running
-    }
-    return new Response("done");
-  }
-}
-```
-
-On an `Agent`, call `this.lifecycle.use(this.browser)` in the constructor instead.
-
-### Details
-
-- The browser's record is stored at `browser:session:<name>`: the Browser Run session id and timestamps.
-- Each scope has a record at `browser:scope:<length of name>:<name>:<scope>`: the Browser Run session it last worked in and its tab there. A scope whose record names an older session was restarted. All of a browser's scope records share one lock. The 100 most recently used are kept; a scope dropped past that starts fresh. Listing them is why `Browser` needs a store with `list`.
-- There's no cleanup job. Browser Run shuts down an idle browser on its own, and the next `connect()` notices and starts a new one.
-- When a browser is lost or closed, a `browser:retired:<name>` marker is left behind. That marker is how the next `connect()` knows to report `restarted: true`. Markers are never deleted.
-- CDP commands and Live View links count as activity and refresh the record at most once a minute. A refresh never brings back a browser that was closed or replaced.
-- If two callers start a browser at the same time, the first one wins and the other closes its extra browser. Storage locks never wait on Browser Run network calls.
-- If the browser dies between the liveness check and the WebSocket connection, `connect()` starts a new one instead of failing, and reports `restarted: true` to a scope that worked in the old one.
-
 ### The host observer
 
-`connect({ hostConnection: true })` (internal) also opens a second CDP connection to the same browser, in parallel with the first, and returns it as `BrowserConnection.hostConnection` (internal), with the `Browser`'s `hostObserver` hook. `BrowserSession` always asks for it and runs its host-only observer on it (see [Browser Tools](./browser-tools.md#the-host-observer)). A raw `connect()` doesn't open one. Every session opens it, with or without a hook, because the observer answers page dialogs, which otherwise hang the tab; it costs about one round trip per session. There's no off switch; `Browser.connect` holds the decision in one place, so if one is added later (it would be `dialogs: false`), it's a few lines there.
-
-- **Why a separate socket.** CDP sessions belong to the connection that made them, so model code on the first socket can't reach or detach the observer's. Opening both at once keeps the cost to about one round trip; opened one after the other, it was a whole extra WebSocket upgrade (about 300 ms).
-- **Failure is soft.** If the second socket doesn't open within 2 seconds, the session goes on without it, and a socket that arrives later is closed. Both sockets close together, so the observer never keeps the Durable Object in memory longer than the model's socket did.
 - **A provider must say whether a second connection reaches the same browser.** Browser Run's does: it accepts several connections to one session. Kitesurf's doesn't: a Kitesurf browser is its WebSocket, so a second socket would be a second browser. `browserRun()` is the only `Browser` provider today; a provider added later has to declare this, and `Browser` must skip the observer when it can't have one.
 
 ## Key decisions
