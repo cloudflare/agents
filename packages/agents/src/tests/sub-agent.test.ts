@@ -1451,6 +1451,13 @@ describe("SubAgent", () => {
     });
   });
 
+  it("a sub-agent lets go of its root channel when it is emptied, so deleting it does not abort an open call", async () => {
+    const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+    expect(
+      await agent.subAgentHoldsRootChannelAfterEmptyForTest("emptied")
+    ).toEqual({ before: true, after: false });
+  });
+
   it("keepAliveWhile() runs to completion inside a sub-agent", async () => {
     // Mirror AIChatAgent._reply's exact call shape.
     const name = uniqueName();
