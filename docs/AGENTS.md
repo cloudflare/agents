@@ -29,16 +29,11 @@ There is no automated sync workflow. Changes here must be manually ported to `cl
 
 - Write for SDK users, not contributors — assume the reader is building something with the Agents SDK
 - Be concrete: code snippets over prose, real examples over abstract descriptions
-- No contractions (Cloudflare style guide requirement — "do not" not "don't")
-- Use TypeScript for all code examples
-- Link within a package directory using relative paths (`./state.md`)
 - Link across package directories with an absolute repository URL, and name the installed package path in prose when relevant
 
 ## Adding a new doc
 
-1. Write the markdown file in the directory owned by its package
-2. Add it to that package's `index.md`
-3. If it documents a design decision, consider whether a companion entry in `/design` is warranted
+If it documents a design decision, consider whether a companion entry in `/design` is warranted
 
 ## TODO backlog
 
