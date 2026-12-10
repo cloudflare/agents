@@ -41,7 +41,9 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # A prose-only change: its formatting is all that `check` would look at.
+  # A prose-only change: of what `check` runs, only the formatting and the
+  # conventions checks (docs style, links and layout, RFC format,
+  # changesets) look at prose, and neither needs a build.
   prose:
     needs: changes
     if: needs.changes.outputs.code == 'false'
@@ -53,6 +55,7 @@ jobs:
       - uses: ./.github/actions/install
 
       - run: pnpm exec oxfmt --check .
+      - run: pnpm run check:conventions
 
   # Build every project, then run the repo-wide checks (sherif, exports,
   # oxfmt, oxlint, typecheck).
@@ -62,7 +65,12 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-24.04
     steps:
+      # Full history, so that origin/main and its merge base with this pull
+      # request exist: changeset-present (pnpm run check:conventions) compares
+      # with them, and in a shallow checkout it finds no change to check.
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - uses: ./.github/actions/install
 
