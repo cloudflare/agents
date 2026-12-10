@@ -829,7 +829,7 @@ type MCPServersState = {
 type MCPServer = {
   name: string;
   server_url: string;
-  auth_url: string | null;
+  auth_url: string | null; // null for readonly connections
   state:
     | "ready"
     | "authenticating"

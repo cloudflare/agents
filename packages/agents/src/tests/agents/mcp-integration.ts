@@ -1,4 +1,4 @@
-import { Agent } from "../../index.ts";
+import { Agent, type Connection, type ConnectionContext } from "../../index.ts";
 import {
   type AgentMcpOAuthProvider,
   DurableObjectOAuthClientProvider
@@ -212,6 +212,24 @@ export class McpIntegrationAgent extends Agent {
         this.#history.set(id, seen);
       }
     });
+  }
+
+  /** A browser that connects with `?readonly=true` is a view-only viewer. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: ConnectionContext
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("readonly") === "true";
+  }
+
+  /** `connectServer` on a sub-agent of this agent. */
+  async childConnectServer(
+    child: string,
+    url: string,
+    options: { callbackHost?: string }
+  ): Promise<AddServerOutcome> {
+    const agent = await this.subAgent(McpIntegrationAgent, child);
+    return agent.connectServer(url, options);
   }
 
   /** Configure elicitation handlers, as an app's onStart does. */
