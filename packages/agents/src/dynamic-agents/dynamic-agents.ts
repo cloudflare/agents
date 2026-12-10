@@ -909,6 +909,11 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         `[Agent] Could not empty sub-agent ${className} "${name}" before deleting it:`,
         error
       );
+    } finally {
+      // Deleting the facet in this turn would abort the child while the
+      // runtime is still closing the call above, and that is recorded as
+      // an exception. A microtask is not enough: yield a whole turn.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
   }
 
@@ -920,6 +925,9 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   async emptyStorage(rootClassName: string): Promise<void> {
     this.#rootClassNameOverride = rootClassName;
     this.#emptying = true;
+    // Let go of the channel to the root: while it is held, the call that
+    // started this facet stays open, and deleting the facet aborts it.
+    this.#releaseRootChannel();
     // No sub-agent is made from here on, so this ends; a child recorded
     // before the refusal took hold is read on the next pass.
     for (
