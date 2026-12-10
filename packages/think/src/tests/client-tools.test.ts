@@ -22,9 +22,9 @@ async function freshAgent(name?: string) {
   return getAgentByName(env.ThinkClientToolsAgent, name ?? crypto.randomUUID());
 }
 
-async function connectWS(room: string) {
+async function connectWS(room: string, query = "") {
   const res = await exports.default.fetch(
-    `http://example.com/agents/think-client-tools-agent/${room}`,
+    `http://example.com/agents/think-client-tools-agent/${room}${query}`,
     { headers: { Upgrade: "websocket" } }
   );
   expect(res.status).toBe(101);
@@ -752,6 +752,43 @@ describe("Think — tool result application", () => {
 });
 
 // ── Tool approval ────────────────────────────────────────────────
+
+// A readonly connection cannot answer a tool call: its approvals and tool
+// results change nothing and continue nothing.
+describe("Think — a tool answer from a readonly connection", () => {
+  it.each([
+    [MSG_TOOL_APPROVAL, "approval-requested", { approved: true }],
+    [
+      MSG_TOOL_RESULT,
+      "input-available",
+      { toolName: "client_action", output: "result data" }
+    ]
+  ] as const)("%s leaves the call %s", async (type, state, answer) => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room, "?role=viewer");
+    await collectMessages(ws, 3);
+
+    const toolCallId = "tc-viewer";
+    await agent.persistToolCallMessage([
+      makeUserMessage("hello"),
+      makeToolMessage(toolCallId, "client_action", state)
+    ]);
+
+    ws.send(
+      JSON.stringify({ type, toolCallId, autoContinue: true, ...answer })
+    );
+
+    await handled(agent, type);
+    await settled(agent);
+    const messages = (await agent.getMessages()) as UIMessage[];
+    const toolPart = messages.find((m) => m.role === "assistant")!
+      .parts[0] as Record<string, unknown>;
+    expect(toolPart.state).toBe(state);
+
+    await closeWS(ws);
+  });
+});
 
 describe("Think — tool approval", () => {
   it("approved=true transitions to approval-responded", async () => {

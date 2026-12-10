@@ -240,8 +240,12 @@ Client (readonly)                     Agent
 | Call `@callable()` methods that don't write state      | Yes      |
 | Call `@callable()` methods that call `this.setState()` | **No**   |
 | Send state updates via client-side `setState()`        | **No**   |
+| Answer a chat tool call (tool result or approval)      | **No**   |
+| Push a chat transcript to `AIChatAgent`                | **No**   |
 
 The enforcement happens inside `setState()` itself. When a `@callable()` method tries to call `this.setState()` and the current connection context is readonly, the framework throws an `Error("Connection is readonly")`. This means you don't need manual permission checks in your RPC methods — any callable that writes state is automatically blocked for readonly connections.
+
+In `AIChatAgent` and Think, a tool result or a tool approval from a readonly connection is ignored: the call stays as it was, and no continuation starts. `AIChatAgent` also ignores a transcript a readonly connection pushes (`cf_agent_chat_messages`), so the stored chat does not change. Readonly connections can still send chat messages, stop a reply and clear the chat; gate those in your own code if a viewer should not.
 
 ## Caveats
 

@@ -9,7 +9,7 @@ import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
 import { Think } from "../../think";
-import { getCurrentAgent } from "agents";
+import { getCurrentAgent, type Connection } from "agents";
 import type {
   ChatErrorContext,
   ChunkContext,
@@ -924,6 +924,14 @@ export type BilledRowsResult = { rowsRead: number; rowsWritten: number };
 
 export class ThinkClientToolsAgent extends Think {
   readonly #billed = new BilledRowsForTest(this.ctx.storage.sql);
+
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
   private _useTextOnly = false;
   private _useSlowStream = false;
   private _useSlowClientToolStream = false;
