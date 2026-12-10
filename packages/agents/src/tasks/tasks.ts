@@ -183,11 +183,11 @@ const DISPATCH_BUDGET_MS = 5_000;
 const PLATFORM_RETRY_MS = 30_000;
 
 /**
- * Farthest a running run's wake may be while its attempt executes: the
+ * Farthest (10 s, under the platform alarm re-arm warning of 10 a minute) a running run's wake may be while its attempt executes: the
  * attempt outlives its dispatch, so this wake is what notices a reset that
  * killed it (#2847). One alarm write per interval while a run executes.
  */
-const LIVE_WAKE_MS = 5_000;
+const LIVE_WAKE_MS = 10_000;
 /**
  * The generation of a run whose attempt a platform failure ended in a live
  * isolate: no attempt holds it, so it is not polled, and a fresh isolate
