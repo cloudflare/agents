@@ -6,6 +6,10 @@
  *   tsx scripts/public-api.ts --report <file> write names and signatures (for diffs)
  *   tsx scripts/public-api.ts --allow-list    rewrite the allow-list from the build
  *
+ * Run it as `pnpm run check:public-api [<flag>]`: that builds the packages
+ * first (Nx's cached build, a second or two when nothing changed), so it never
+ * reads `dist` older than the source. Run directly, it reads `dist` as it is.
+ *
  * The check fails when a package gains an export subpath, or a public entry
  * gains an exported symbol, that is not on `scripts/public-api-allow-list.json`.
  * Removals pass. Entries documented as internal (sibling-package support)
