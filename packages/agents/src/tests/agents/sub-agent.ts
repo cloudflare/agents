@@ -2324,7 +2324,7 @@ export class TestSubAgentParent extends Agent {
    */
   /**
    * Start a never-ending alarm run in a facet and, after its dispatch
-   * budget passed, report the root's alarm: it must stay within 5 s, so a
+   * budget passed, report the root's alarm: it must stay within 10 s, so a
    * reset of the tree is noticed in seconds (#2847).
    */
   async subAgentRootAlarmDuringLongRun(
