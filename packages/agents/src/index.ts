@@ -1462,10 +1462,10 @@ export class Agent<
             }
 
             connection.send(
-              JSON.stringify({
-                mcp: this.getMcpServers(),
-                type: MessageType.CF_AGENT_MCP_SERVERS
-              })
+              this._mcpServersMessage(
+                this.getMcpServers(),
+                this.isConnectionReadonly(connection)
+              )
             );
           } else {
             this._webSockets.setProtocolEnabled(connection, false);
@@ -1711,7 +1711,16 @@ export class Agent<
    * @param readonly Whether the connection should be readonly (default: true)
    */
   setConnectionReadonly(connection: Connection, readonly = true) {
+    const promoted = !readonly && this.isConnectionReadonly(connection);
     markConnectionReadonly(connection, readonly);
+    // A connection made writable is sent the `auth_url`s it was not sent
+    // while readonly.
+    if (promoted && this.isConnectionProtocolEnabled(connection)) {
+      const servers = this.getMcpServers();
+      if (Object.values(servers.servers).some((server) => server.auth_url)) {
+        connection.send(this._mcpServersMessage(servers, false));
+      }
+    }
   }
 
   /**
@@ -4176,13 +4185,52 @@ export class Agent<
     );
   }
 
+  /**
+   * Send the MCP server list to every protocol-enabled connection, with each
+   * server's `auth_url` only to writable ones. Readonly connections, and
+   * sockets a sub-agent does not list yet, get `auth_url: null`.
+   */
   private broadcastMcpServers() {
+    const servers = this.getMcpServers();
+    if (!Object.values(servers.servers).some((server) => server.auth_url)) {
+      this._broadcastProtocol(this._mcpServersMessage(servers, false));
+      return;
+    }
+    const writable: Connection[] = [];
+    for (const connection of this.getConnections()) {
+      if (
+        !this._protocolBroadcastExcludeIds.has(connection.id) &&
+        this.isConnectionProtocolEnabled(connection) &&
+        !this.isConnectionReadonly(connection)
+      ) {
+        writable.push(connection);
+      }
+    }
     this._broadcastProtocol(
-      JSON.stringify({
-        mcp: this.getMcpServers(),
-        type: MessageType.CF_AGENT_MCP_SERVERS
-      })
+      this._mcpServersMessage(servers, true),
+      writable.map((connection) => connection.id)
     );
+    const withLinks = this._mcpServersMessage(servers, false);
+    for (const connection of writable) connection.send(withLinks);
+  }
+
+  /** A `cf_agent_mcp_servers` frame, with `auth_url: null` when readonly. */
+  private _mcpServersMessage(
+    servers: MCPServersState,
+    readonly: boolean
+  ): string {
+    const mcp: MCPServersState = readonly
+      ? {
+          ...servers,
+          servers: Object.fromEntries(
+            Object.entries(servers.servers).map(([id, server]) => [
+              id,
+              { ...server, auth_url: null }
+            ])
+          )
+        }
+      : servers;
+    return JSON.stringify({ mcp, type: MessageType.CF_AGENT_MCP_SERVERS });
   }
 }
 

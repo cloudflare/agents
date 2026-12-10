@@ -237,6 +237,7 @@ Client (readonly)                     Agent
 | Action                                                 | Allowed? |
 | ------------------------------------------------------ | -------- |
 | Receive state broadcasts                               | Yes      |
+| Receive the MCP server list, without `auth_url`        | Yes      |
 | Call `@callable()` methods that don't write state      | Yes      |
 | Call `@callable()` methods that call `this.setState()` | **No**   |
 | Send state updates via client-side `setState()`        | **No**   |
