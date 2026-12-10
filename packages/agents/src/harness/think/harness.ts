@@ -92,6 +92,8 @@ import {
   type ChatTurnResult,
   type InterruptedToolPart,
   type ChatDeps,
+  type ChatOrigin,
+  chatOriginIn,
   heldTrustIn
 } from "../../chat/chat-host";
 import type { ChatLane } from "../../chat/chat-functions";
@@ -522,7 +524,7 @@ type LiveRun = {
    */
   hookStep?: number;
   /** The tab the operation runs for, once it was read from its run. */
-  origin?: { readonly tab: string | undefined };
+  origin?: { readonly tab: ChatOrigin | undefined };
   /** Whether the shared chat dispatch submitted the operation. */
   dispatched?: true;
   /** The attempt's operation span: its model calls and tool runs are under it. */
@@ -2468,20 +2470,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * @internal The tab (the run's `chat.origin`, which the shared dispatch
+   * @internal The tab (the run's `chat` metadata, which the shared dispatch
    * sets for a tab's request and for a tool answer's continuation) whose
    * operation of `session` the caller runs inside, read synchronously.
    */
-  originOf(session: ThinkSessionId): string | undefined {
+  originOf(session: ThinkSessionId): ChatOrigin | undefined {
     if (this.insideOperation(session) === undefined) return undefined;
     const runId = runningChatTurn();
     if (runId === undefined) return undefined;
     // Read once per operation: a run's origin does not change, and every
     // tool call and hook of the turn asks for it.
     const live = this.#live.get(session);
-    if (!live) return originIn(this.#tasks.peek(runId));
+    if (!live) return chatOriginIn(this.#tasks.peek(runId)?.metadata);
     if (live.origin === undefined) {
-      live.origin = { tab: originIn(this.#tasks.peek(runId)) };
+      live.origin = { tab: chatOriginIn(this.#tasks.peek(runId)?.metadata) };
     }
     return live.origin.tab;
   }
@@ -7131,15 +7133,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     }
     try {
       // The tab the operation ran for, from the record this report holds.
-      const origin = (record.metadata?.chat as { origin?: unknown } | undefined)
-        ?.origin;
+      const origin = chatOriginIn(record.metadata);
       await this.#extensions.hook("onTurnEnd", {
         ...result,
         ...((record.result as OperationOutcome | undefined)?.continuation && {
           continuation: true
         }),
         ...(message && { message }),
-        ...(typeof origin === "string" && { origin })
+        ...(origin && { origin })
       });
     } catch (error) {
       console.error("ThinkHarness onTurnEnd hook failed", error);

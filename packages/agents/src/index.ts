@@ -1697,9 +1697,15 @@ export class Agent<
    * @throws Error if called from a readonly connection context
    */
   setState(state: TState): void {
-    // Check if the current context has a readonly connection
+    // Check if the current context has a readonly connection, or runs for
+    // one that has closed since it asked
     const store = agentContext.getStore();
-    if (store?.connection && this.isConnectionReadonly(store.connection)) {
+    const connection = store?.connection;
+    if (
+      connection
+        ? this.isConnectionReadonly(connection)
+        : store?.readonlyCaller === true
+    ) {
       throw new Error("Connection is readonly");
     }
     this._state.set(state, "server");

@@ -129,6 +129,10 @@
       {
         "class_name": "StuckAgentToolChild",
         "name": "StuckAgentToolChild"
+      },
+      {
+        "class_name": "ReadonlyTurnAgent",
+        "name": "ReadonlyTurnAgent"
       }
       // Agent-tool children are addressed as facets of
       // `AIChatAgentToolParent`, so they do not need migration entries.
@@ -221,6 +225,10 @@
     {
       "new_sqlite_classes": ["ContinueOverrideAgent"],
       "tag": "v19"
+    },
+    {
+      "new_sqlite_classes": ["ReadonlyTurnAgent"],
+      "tag": "v20"
     }
   ]
 }

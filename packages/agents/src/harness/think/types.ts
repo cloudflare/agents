@@ -19,6 +19,7 @@ import type {
   streamText
 } from "ai";
 import type { ClientToolSchema } from "../../chat/client-tools";
+import type { ChatOrigin } from "../../chat/chat-host";
 import type {
   ChatRecoveryConfig,
   ChatRecoveryOptions
@@ -497,9 +498,9 @@ export type ThinkTurnEndContext = ThinkOperationResult & {
   readonly message?: UIMessage;
   /**
    * @internal The tab whose request or tool answer the operation ran for
-   * (its run's `chat.origin`), when the shared chat dispatch started it.
+   * (its run's `chat` metadata), when the shared chat dispatch started it.
    */
-  readonly origin?: string;
+  readonly origin?: ChatOrigin;
   /**
    * @internal Whether the operation's last model call continued a reply,
    * as `beforeTurn` was told. From the stored result, so a report made

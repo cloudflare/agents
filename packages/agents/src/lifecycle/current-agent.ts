@@ -68,6 +68,11 @@ export type AgentContextStore = {
   request: Request | undefined;
   /** Extension-owned value selected for this invocation, when applicable. */
   email: unknown;
+  /**
+   * @internal The work runs for a readonly connection that may since have
+   * closed: `setState()` refuses it when there is no connection to check.
+   */
+  readonly readonlyCaller?: boolean;
 };
 
 /** Values returned by {@link getCurrentAgent}. */

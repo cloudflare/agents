@@ -56,6 +56,7 @@ import {
 import { mergeUserMessages } from "./merge-user-messages";
 import { originMessageIds } from "./origin-message-ids";
 import {
+  chatOriginOf,
   endedDeliveriesIn,
   forgetToldEnd,
   messageIdsOf,
@@ -1049,7 +1050,7 @@ async function applyAnswer(
   // The continuation's run names the tab that answered, as a request's
   // names the tab that sent it.
   const answeredFrom = options.connection
-    ? { metadata: { chat: { origin: options.connection.id } } }
+    ? { metadata: { chat: chatOriginOf(options.connection) } }
     : {};
   const storeTools = async () => {
     if (!Array.isArray(options.clientTools) || !options.clientTools.length)
@@ -1912,7 +1913,7 @@ async function acceptChatRequest(
       {
         requestId: request.requestId,
         // The tab that sent it, for an end its turn never sends.
-        metadata: { chat: { origin: connection.id } },
+        metadata: { chat: chatOriginOf(connection) },
         ...(request.trigger === "submit-message" &&
           lane.arrival && { arrival: lane.arrival })
       }

@@ -246,7 +246,8 @@ import {
   mcpExtension,
   registerDeliverySink,
   sendDelivery,
-  moveReleaseStreams
+  moveReleaseStreams,
+  originContext
 } from "agents/internal";
 import {
   WORKFLOW_NOTIFICATION_SINK,
@@ -1986,23 +1987,13 @@ export class Think<
           this.#respondingContext = responding;
           // As in 0.24, the response hook runs inside the connection of
           // the tab the turn ran for (its request, or the tool answer that
-          // continued it), when that tab is still there.
-          const tab =
-            end.origin === undefined
-              ? undefined
-              : this.getConnection(end.origin);
+          // continued it), when that tab is still there; a readonly tab's
+          // stays readonly once it has gone.
+          const tab = originContext(this, end.origin, () =>
+            this.getConnections()
+          );
           const respond = (run: () => Promise<void>) =>
-            tab
-              ? agentContext.run(
-                  {
-                    agent: this,
-                    connection: tab,
-                    request: undefined,
-                    email: undefined
-                  },
-                  run
-                )
-              : run();
+            tab ? agentContext.run(tab, run) : run();
           try {
             await respond(async () =>
               this.onChatResponse({
@@ -4872,14 +4863,8 @@ export class Think<
         ? ({
             ...tool,
             execute: (input: unknown, options: never) => {
-              const connection = this.#turnConnectionNow();
-              if (!connection) return execute(input, options);
-              const store = {
-                agent: this,
-                connection,
-                request: undefined,
-                email: undefined
-              };
+              const store = this.#turnContextNow();
+              if (!store) return execute(input, options);
               const result = agentContext.run(store, () =>
                 execute(input, options)
               );
@@ -4899,20 +4884,24 @@ export class Think<
     return wrapped;
   }
 
-  /** The open connection of the tab whose turn the caller runs inside. */
-  #turnConnectionNow(): Connection | undefined {
-    const origin = this.harness.originOf(this.harness.session().id);
-    return origin === undefined ? undefined : this.getConnection(origin);
+  /**
+   * The agent context of the tab whose turn the caller runs inside: its
+   * socket while that is open (never another socket that has its id), and
+   * still readonly once it has gone when it was. None when no tab asked.
+   */
+  #turnContextNow() {
+    return originContext(
+      this,
+      this.harness.originOf(this.harness.session().id),
+      () => this.getConnections()
+    );
   }
 
   /** Run `run` with the connection of the tab whose turn calls it, if any. */
   async #insideTurn<T>(run: () => Promise<T>): Promise<T> {
-    const connection = this.#turnConnectionNow();
-    if (!connection) return run();
-    return agentContext.run(
-      { agent: this, connection, request: undefined, email: undefined },
-      run
-    );
+    const store = this.#turnContextNow();
+    if (!store) return run();
+    return agentContext.run(store, run);
   }
 
   /** The surface `bindActiveDeliverySurface()` bound, while it is bound. */
