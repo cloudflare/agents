@@ -24,12 +24,17 @@ type ServersMessage = {
  */
 async function openBrowser(
   name: string,
-  { readonly, child }: { readonly: boolean; child?: string }
+  {
+    readonly,
+    id = crypto.randomUUID(),
+    child
+  }: { readonly: boolean; id?: string; child?: string }
 ) {
   const path = `/agents/mcp-integration-agent/${name}${
     child ? `/sub/mcp-integration-agent/${child}` : ""
   }`;
   const url = new URL(`${CLIENT_ORIGIN}${path}`);
+  url.searchParams.set("_pk", id);
   if (readonly) url.searchParams.set("readonly", "true");
   const response = await exports.default.fetch(url, {
     headers: { Upgrade: "websocket" }
@@ -45,6 +50,7 @@ async function openBrowser(
     }
   });
   return {
+    id,
     ws,
     /** Every MCP server list the browser was sent, oldest first. */
     lists,
@@ -116,6 +122,23 @@ describe("MCP authorization links and readonly connections", () => {
     await eventually(async () => editor.lists.length > 0);
     expect(editor.lists[0][added.id]?.auth_url).toBe(added.authUrl);
     editor.ws.close();
+    viewer.ws.close();
+  });
+
+  it("sends a pending link to a viewer once it is made writable", async () => {
+    const agent = await newAgent();
+    const added = await agent.connectServer(MCP_URL, {
+      callbackHost: CLIENT_ORIGIN
+    });
+    if (added.state !== "authenticating") throw new Error("expected a link");
+    const viewer = await openBrowser(agentName(agent), { readonly: true });
+    await eventually(async () => viewer.lists.length > 0);
+    expect(viewer.linksSeen()).toEqual([]);
+
+    expect(await agent.setReadonly(viewer.id, false)).toBe(true);
+    await eventually(
+      async () => viewer.latest(added.id)?.auth_url === added.authUrl
+    );
     viewer.ws.close();
   });
 

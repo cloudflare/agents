@@ -1711,7 +1711,16 @@ export class Agent<
    * @param readonly Whether the connection should be readonly (default: true)
    */
   setConnectionReadonly(connection: Connection, readonly = true) {
+    const promoted = !readonly && this.isConnectionReadonly(connection);
     markConnectionReadonly(connection, readonly);
+    // A connection made writable is sent the `auth_url`s it was not sent
+    // while readonly.
+    if (promoted && this.isConnectionProtocolEnabled(connection)) {
+      const servers = this.getMcpServers();
+      if (Object.values(servers.servers).some((server) => server.auth_url)) {
+        connection.send(this._mcpServersMessage(servers, false));
+      }
+    }
   }
 
   /**

@@ -222,6 +222,14 @@ export class McpIntegrationAgent extends Agent {
     return new URL(ctx.request.url).searchParams.get("readonly") === "true";
   }
 
+  /** Make a connected browser writable, or readonly again. */
+  setReadonly(connectionId: string, readonly: boolean): boolean {
+    const connection = this.getConnection(connectionId);
+    if (!connection) return false;
+    this.setConnectionReadonly(connection, readonly);
+    return true;
+  }
+
   /** `connectServer` on a sub-agent of this agent. */
   async childConnectServer(
     child: string,
