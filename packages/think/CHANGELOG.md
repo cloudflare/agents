@@ -1,5 +1,13 @@
 # @cloudflare/think
 
+## 0.25.2
+
+### Patch Changes
+
+- [#4024](https://github.com/cloudflare/agents/pull/4024) [`52a0879`](https://github.com/cloudflare/agents/commit/52a08792e9cf29ce1771f9197b2a96142dcf4471) Thanks [@github-actions](https://github.com/apps/github-actions)! - `Think.addMessages({ broadcast: false })` honors the option again: no transcript is sent to connected tabs for those messages.
+
+- [#4049](https://github.com/cloudflare/agents/pull/4049) [`c92b47b`](https://github.com/cloudflare/agents/commit/c92b47b8027ec08cac432f07d7bc4d6aa402c3eb) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A chat turn's `getCurrentAgent().connection` is the socket that sent the request while that socket is open, not another socket with the same id, and a turn a readonly connection asked for stays readonly for `setState()` after the connection closes.
+
 ## 0.25.1
 
 This release fixes tools returned from `beforeTurn`, gives tools and tool hooks the turn's earlier steps again, and keeps the files of evicted media and fetched responses inside their own folders.

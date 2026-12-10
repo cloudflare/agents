@@ -1,5 +1,29 @@
 # @cloudflare/agents
 
+## 0.36.0
+
+### Minor Changes
+
+- [#4042](https://github.com/cloudflare/agents/pull/4042) [`2479e92`](https://github.com/cloudflare/agents/commit/2479e9292d5bb3dced76e4d3404f254f1a7328ce) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move to [Pi 1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0): the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.9.0`, and the `agents` CLI bundles `@earendil-works/pi-tui` 1.9.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+### Patch Changes
+
+- [#4028](https://github.com/cloudflare/agents/pull/4028) [`fc135a7`](https://github.com/cloudflare/agents/commit/fc135a7c2e5b88c61ab154fce0f26c858b48b434) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Gemini 3 and later can continue a turn after another model's tool calls: agents sends Google's documented placeholder thought signature for function calls that have none. See [Thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures?generate-content=true).
+
+- [#4047](https://github.com/cloudflare/agents/pull/4047) [`437bc24`](https://github.com/cloudflare/agents/commit/437bc24e356ab45c5960a4bd3149ec042c79f733) Thanks [@github-actions](https://github.com/apps/github-actions)! - A running task's wake now comes every 10 s instead of 5 s, so a chat turn longer than 50 s no longer re-arms its Durable Object alarm more than 10 times a minute (`RecurringDurableObjectAlarmWarning`).
+
+- [#4043](https://github.com/cloudflare/agents/pull/4043) [`c4cadee`](https://github.com/cloudflare/agents/commit/c4cadee469e0833fc86b19b8060147138c825560) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Send MCP servers' `auth_url` only to writable connections; readonly connections get the server list with `auth_url: null`.
+
+- [#4025](https://github.com/cloudflare/agents/pull/4025) [`9a8b010`](https://github.com/cloudflare/agents/commit/9a8b010bea502e8dd3c4db2a89e113a57e130108) Thanks [@github-actions](https://github.com/apps/github-actions)! - `agents/harness/opencode` supports opencode 2.5.0 (`@opencode/sdk` and `@opencode/plugin`); the peer range stays `^2.2.3`, so no upgrade is required.
+
+- [#4024](https://github.com/cloudflare/agents/pull/4024) [`52a0879`](https://github.com/cloudflare/agents/commit/52a08792e9cf29ce1771f9197b2a96142dcf4471) Thanks [@github-actions](https://github.com/apps/github-actions)! - `Think.addMessages({ broadcast: false })` honors the option again: no transcript is sent to connected tabs for those messages.
+
+- [#4048](https://github.com/cloudflare/agents/pull/4048) [`4d13821`](https://github.com/cloudflare/agents/commit/4d138217c47e5bd70a8f81b9f0f5acdfa8e36f6c) Thanks [@github-actions](https://github.com/apps/github-actions)! - Deleting a sub-agent (`dynamicAgents.delete()`, `clearAgentToolRuns()` or a child's `destroy()`) no longer aborts the child while its calls are still closing, so Workers Observability and tail traces stop recording `WorkerRuntimeError: Worker invocation ended with exception`.
+
+- [#4051](https://github.com/cloudflare/agents/pull/4051) [`24dffca`](https://github.com/cloudflare/agents/commit/24dffcaa4f1b44bbdbdac07e3589050d1cbb2eb3) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A tool result, tool approval or (in `AIChatAgent`) pushed transcript from a readonly connection is ignored. See [Readonly connections](https://developers.cloudflare.com/agents/agent-class/readonly-connections/).
+
+- [#4049](https://github.com/cloudflare/agents/pull/4049) [`c92b47b`](https://github.com/cloudflare/agents/commit/c92b47b8027ec08cac432f07d7bc4d6aa402c3eb) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A chat turn's `getCurrentAgent().connection` is the socket that sent the request while that socket is open, not another socket with the same id, and a turn a readonly connection asked for stays readonly for `setState()` after the connection closes.
+
 ## 0.35.1
 
 This release runs Gemini through `agents/models/pi-ai`, adds experimental decisions with Clef, and fixes Think's `beforeTurn` tools and several chat recovery and resume bugs. `routeAgentRequest()` no longer routes a path with an empty segment, which affects clients that set `basePath` or `prefix` with a stray slash.
