@@ -75,6 +75,7 @@ import {
   type HeldAnswer
 } from "./chat-host";
 import { parseProtocolMessage } from "./parse-protocol";
+import { isConnectionReadonly } from "../websockets/connection-flags";
 import {
   applyToolUpdate,
   toolApprovalUpdate,
@@ -2086,6 +2087,9 @@ export async function chatDispatch(
       await clearChat(deps, lane);
       return true;
     case "tool-result":
+      // A readonly connection does not answer a tool call: its answer
+      // changes nothing, as one for a call that has gone.
+      if (isConnectionReadonly(connection)) return true;
       deps.emit?.("tool:result", {
         toolCallId: event.toolCallId,
         toolName: event.toolName
@@ -2108,6 +2112,7 @@ export async function chatDispatch(
       );
       return true;
     case "tool-approval":
+      if (isConnectionReadonly(connection)) return true;
       deps.emit?.("tool:approval", {
         toolCallId: event.toolCallId,
         approved: event.approved

@@ -828,6 +828,14 @@ function ensureReleasedAgentToolTable(sql: SqlStorage): void {
 }
 
 export class TestChatAgent extends AIChatAgent<Env> {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
   /** Messages the chat protocol left to the app's `onMessage`. */
   private _forwardedMessages: string[] = [];
 

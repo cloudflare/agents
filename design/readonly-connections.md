@@ -36,7 +36,7 @@ RPC errors from blocked callables surface as rejected promises from `agent.call(
 
 ## How enforcement works
 
-Readonly is enforced in two places:
+Readonly is enforced in three places:
 
 ### 1. Client-side `setState()` — in the message handler
 
@@ -51,6 +51,10 @@ When a `@callable()` method calls `this.setState()`, the public `setState()` met
 The error propagates through the RPC handler's try/catch and is sent back as an RPC error response (`{ success: false, error: "Connection is readonly" }`).
 
 This path handles: any `@callable()` that calls `this.setState()` internally.
+
+### 3. Chat tool answers — in the chat dispatch
+
+The shared chat dispatch (`chatDispatch` in `packages/agents/src/chat/chat-functions.ts`), which `AIChatAgent` and Think run before the base `onMessage`, ignores a `tool-result` or `tool-approval` frame from a readonly connection: the call is not settled and no continuation starts, as for an answer to a call that has gone. `AIChatAgent` likewise ignores a transcript (`cf_agent_chat_messages`) a readonly connection pushes, so a pushed copy cannot settle a call either. Chat requests, stops and clears from a readonly connection are still accepted.
 
 ### Why `setState()` and not the RPC handler?
 

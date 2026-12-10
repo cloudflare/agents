@@ -982,6 +982,9 @@ export class AIChatAgent<
           return;
         }
         if (event?.type === "messages") {
+          // A readonly tab's transcript is not stored: ignored, as if not
+          // sent.
+          if (this.isConnectionReadonly(connection)) return;
           await this._messagesFromTab(
             connection,
             event.messages as UIMessage[]
