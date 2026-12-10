@@ -13,7 +13,12 @@ import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentContextStore
 } from "../internal_context";
-import { isConnectionReadonly } from "../websockets/connection-flags";
+import {
+  getConnectionFlag,
+  isConnectionReadonly,
+  registerInternalConnectionKeys,
+  setConnectionFlag
+} from "../websockets/connection-flags";
 import { readUIMessageStream } from "ai";
 import { deltaJoiner } from "./joined-deltas";
 import type { UIMessage, UIMessageChunk } from "ai";
@@ -931,14 +936,25 @@ export type ChatOrigin = {
   readonly originReadonly?: true;
 };
 
-const originSocketKeys = new WeakMap<Connection, string>();
+/**
+ * A socket's key for `originSocket`. It is made by the server and kept in
+ * the socket's attachment, so it is the same after the object hibernates
+ * and a new socket under the same id has none.
+ */
+const CF_CHAT_SOCKET_KEY = "_cf_chat_socket";
+registerInternalConnectionKeys(CF_CHAT_SOCKET_KEY);
+
+function socketKeyOf(connection: Connection): string | undefined {
+  const key = getConnectionFlag(connection, CF_CHAT_SOCKET_KEY);
+  return typeof key === "string" ? key : undefined;
+}
 
 /** @internal The `chat` metadata of a run that `connection` starts. */
 export function chatOriginOf(connection: Connection): ChatOrigin {
-  let key = originSocketKeys.get(connection);
+  let key = socketKeyOf(connection);
   if (key === undefined) {
     key = crypto.randomUUID();
-    originSocketKeys.set(connection, key);
+    setConnectionFlag(connection, CF_CHAT_SOCKET_KEY, key);
   }
   return {
     origin: connection.id,
@@ -969,7 +985,7 @@ export function originContext(
   if (origin?.originSocket === undefined) return undefined;
   let socket: Connection | undefined;
   for (const connection of connections()) {
-    if (originSocketKeys.get(connection) === origin.originSocket) {
+    if (socketKeyOf(connection) === origin.originSocket) {
       socket = connection;
     }
   }
