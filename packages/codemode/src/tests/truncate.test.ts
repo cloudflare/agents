@@ -240,3 +240,23 @@ describe("truncateResult", () => {
     expect(truncateResult(undefined, { maxChars: 1 })).toBeUndefined();
   });
 });
+
+const isWellFormed = (s: string) =>
+  !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(
+    s
+  );
+
+describe("surrogate pairs", () => {
+  it("truncateResponse does not split a surrogate pair", () => {
+    const out = truncateResponse("a" + "😀".repeat(20), { maxChars: 10 });
+    expect(isWellFormed(out)).toBe(true);
+  });
+
+  it("truncateResult does not split a surrogate pair", () => {
+    const out = truncateResult(
+      { data: "a\n" + "😀".repeat(60) },
+      { maxChars: 50 }
+    ) as { data: string };
+    expect(isWellFormed(out.data)).toBe(true);
+  });
+});
