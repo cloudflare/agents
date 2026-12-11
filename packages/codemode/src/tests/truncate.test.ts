@@ -241,10 +241,15 @@ describe("truncateResult", () => {
   });
 });
 
+const isWellFormed = (s: string) =>
+  !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(
+    s
+  );
+
 describe("surrogate pairs", () => {
   it("truncateResponse does not split a surrogate pair", () => {
     const out = truncateResponse("a" + "😀".repeat(20), { maxChars: 10 });
-    expect(out.isWellFormed()).toBe(true);
+    expect(isWellFormed(out)).toBe(true);
   });
 
   it("truncateResult does not split a surrogate pair", () => {
@@ -252,6 +257,6 @@ describe("surrogate pairs", () => {
       { data: "a\n" + "😀".repeat(60) },
       { maxChars: 50 }
     ) as { data: string };
-    expect(out.data.isWellFormed()).toBe(true);
+    expect(isWellFormed(out.data)).toBe(true);
   });
 });
