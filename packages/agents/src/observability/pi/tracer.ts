@@ -68,7 +68,10 @@ import type {
   TelemetryPropagation,
   TelemetrySpan
 } from "@earendil-works/pi-telemetry";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spanName, normalizeProviderName } from "../genai/telemetry";
+import type { NativeSpan, NativeTracing } from "../tracing/native";
+import { bindSpanToInvocation } from "../tracing/tracer";
 import {
   ATTR,
   fitContent,
@@ -94,6 +97,7 @@ import {
   stableSpanId,
   type TracingWarning
 } from "./otlp";
+import { type AnchorScope, anchorScope } from "./anchor-scope";
 import { ourPart } from "./tee";
 
 /** The extension that reads content. Installing another of this name replaces it. */
@@ -277,6 +281,11 @@ export type TracerOptions = PiTracingContent & {
     run: PiRun
   ) => Readonly<Record<string, string | number | boolean | undefined>>;
   readonly warn: (warning: TracingWarning) => void;
+  /**
+   * Workers tracing, for anchor spans (`Tracer.anchored`). Without it, or on
+   * a runtime without span links, agent spans have no anchors.
+   */
+  readonly runtime?: NativeTracing;
 };
 
 type ContentKind = Exclude<keyof PiTracingContent, "content">;
@@ -365,6 +374,8 @@ class ToolCall {
   result?: string;
   /** pi aborted the call: written when its run settles, since a closing harness aborts calls it resumes later. */
   aborted = false;
+  /** The anchor of the call's phase running in this process, renamed with the call's span. */
+  anchor?: NativeSpan;
   constructor(
     readonly run: Run,
     readonly span: SpanRecord
@@ -1189,6 +1200,9 @@ export class Tracer {
     tool.piName = piName;
     tool.span.set({ [ATTR.toolName]: piName });
     tool.span.name = spanName("execute_tool", piName);
+    this.guard("anchor", tool.run, () =>
+      tool.anchor?.updateName?.(tool.span.name)
+    );
   }
 
   endTool(tool: ToolCall, outcome: string): void {
@@ -1244,6 +1258,64 @@ export class Tracer {
       this.failed(options.name, parent?.run, error);
     }
     return call(callback, new PiSpan(this, parent?.run));
+  }
+
+  /**
+   * Runs `body` under an anchor: a Workers tracing span with `agentSpan`'s
+   * name, linked to it, so what the runtime records in `body` nests under it
+   * in the Worker's trace. It ends when `body` settles, or with the
+   * invocation. No anchor without Workers tracing or span links.
+   */
+  private anchored<T>(
+    run: Run | undefined,
+    agentSpan: Pick<SpanRecord, "name" | "traceId" | "spanId">,
+    body: (anchor: NativeSpan | undefined) => Promise<T>
+  ): Promise<T> {
+    // pi starts a phase's follow-up work, such as the tool calls a model
+    // request asked for, from inside that phase, so the work carries the
+    // phase's anchor after it ends. The runtime traces nothing under an ended
+    // span: open this anchor where the ended one was opened instead.
+    const scope = anchorScope.getStore();
+    if (scope?.ended) {
+      return scope.outer(() => this.anchored(run, agentSpan, body));
+    }
+
+    const runtime = this.options.runtime;
+    let ran: Promise<T> | undefined;
+    try {
+      // The active span says whether this request is traced and the runtime
+      // links spans. Outside a request there's none, and no anchor.
+      const active = runtime?.getActiveSpan();
+      if (runtime && active?.isTraced && typeof active.addLink === "function") {
+        const outer = AsyncLocalStorage.snapshot();
+        const root = scope?.root ?? outer;
+        return runtime.startActiveSpan(agentSpan.name, (anchor) => {
+          const opened: AnchorScope = { ended: false, outer, root };
+          const close = bindSpanToInvocation(anchor);
+          this.guard("anchor", run, () =>
+            anchor.addLink?.({
+              context: {
+                traceId: agentSpan.traceId,
+                spanId: agentSpan.spanId,
+                traceFlags: 1 // sampled
+              }
+            })
+          );
+          ran = anchorScope.run(opened, () => body(anchor));
+          const end = () => {
+            opened.ended = true;
+            this.guard("anchor", run, close);
+          };
+          ran.then(end, end);
+          return ran;
+        });
+      }
+    } catch (error) {
+      // `body` never throws, so this is the runtime's. Tracing never throws
+      // into pi: `body` runs unanchored, unless it already ran.
+      this.failed("anchor", run, error);
+    }
+    return ran ?? body(undefined);
   }
 
   private submit<T>(
@@ -1302,7 +1374,22 @@ export class Tracer {
     const phase = tool
       ? new ToolPhase(this, run, tool)
       : new Phase(this, run, parent.caller);
-    return call(callback, phase).finally(() =>
+    // A tool's phase runs the call: it's under the call's anchor. Any other
+    // phase does the run's work, such as its model requests: it's under the
+    // run's. A run outlives a process, so each phase has its own anchor.
+    const anchorTo = tool?.span ?? {
+      name: spanName("invoke_agent", this.agentNameOf(run)),
+      traceId: run.traceId,
+      spanId: run.spanId
+    };
+    const anchoring = this.anchored(run, anchorTo, (anchor) => {
+      if (!tool) return call(callback, phase);
+      tool.anchor = anchor;
+      return call(callback, phase).finally(() => {
+        if (tool.anchor === anchor) tool.anchor = undefined;
+      });
+    });
+    return anchoring.finally(() =>
       this.guard("phase", run, () => {
         run.phases--;
         // Requests no hook gave a response for. One pi-ai ended was
@@ -1377,7 +1464,9 @@ export class Tracer {
       poll
     );
     phase?.chats.push(chat);
-    const done = call(callback, chat);
+    const done = span
+      ? this.anchored(run, span, () => call(callback, chat))
+      : call(callback, chat);
     // pi-ai's request span ends when its callback settles.
     done.then(
       () => (chat.requestEnded = Date.now()),

@@ -27,6 +27,7 @@ import type {
   RegistrySnapshot
 } from "@earendil-works/pi-durable";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
+import { nativeTracing } from "../tracing/cloudflare";
 import {
   Exporter,
   type OTLPSink,
@@ -281,7 +282,8 @@ export function piTracing(options: PiTracingOptions): PiTracing {
     systemInstructions: options.systemInstructions,
     tools: options.tools,
     toolCalls: options.toolCalls,
-    errors: options.errors
+    errors: options.errors,
+    runtime: nativeTracing
   });
   const extension = tracer.extension();
   const tracing: PiTracing = {

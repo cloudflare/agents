@@ -362,6 +362,21 @@ function bindToInvocation(span: ManagedSpan): boolean {
 }
 
 /**
+ * INTERNAL: bounds a span opened outside a tracer, such as with native tracing,
+ * as {@link SpanLifetime.boundToInvocation} bounds a tracer's: it's truncated
+ * when the current invocation ends, or at once if that has already happened.
+ * Returns a close that's safe to call after truncation.
+ */
+export function bindSpanToInvocation(writer: SpanWriter): () => void {
+  const span = new ManagedSpan(writer);
+  if (bindToInvocation(span)) {
+    span.truncate();
+  }
+
+  return () => span.close();
+}
+
+/**
  * INTERNAL: writes attributes onto an open managed span. Lets instrumentation
  * defer expensive attribute computation until after the isTraced check (span
  * names must exist at open time; attributes need not). Not part of the public
