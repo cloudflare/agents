@@ -22,7 +22,7 @@ import { tracer } from "../../observability/tracing/cloudflare";
 import { agentSpanAttributes } from "../../observability/agent-span-attributes";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
 import * as aiSdk from "ai";
-import { toolCallErrorText } from "./stream-errors";
+import { createToolCallErrorText } from "./stream-errors";
 import { turnAttributes, turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
 
 /** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
@@ -5877,7 +5877,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const stream = result.toUIMessageStream({
       originalMessages: [] as UIMessage[],
       generateMessageId: () => messageId,
-      onError: toolCallErrorText,
+      onError: createToolCallErrorText(),
 
       // The participant who started the turn runs its client tools.
       messageMetadata: ({ part }) =>

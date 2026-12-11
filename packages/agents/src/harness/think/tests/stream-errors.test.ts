@@ -1,8 +1,8 @@
-import { streamText, tool } from "ai";
+import { InvalidToolInputError, NoSuchToolError, streamText, tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { toolCallErrorText } from "../stream-errors";
+import { createToolCallErrorText } from "../stream-errors";
 
 async function errorTexts(toolName: string, input: unknown, onError?: boolean) {
   const model = new MockLanguageModelV3({
@@ -39,7 +39,7 @@ async function errorTexts(toolName: string, input: unknown, onError?: boolean) {
   });
   const out: string[] = [];
   const reader = result
-    .toUIMessageStream(onError ? { onError: toolCallErrorText } : {})
+    .toUIMessageStream(onError ? { onError: createToolCallErrorText() } : {})
     .getReader();
   for (;;) {
     const { done, value } = await reader.read();
@@ -63,8 +63,28 @@ describe("toolCallErrorText", () => {
     for (const t of texts) expect(t).toMatch(/nope/);
   });
 
+  it("keeps the reason on the output error AI SDK 6 sends", () => {
+    // AI SDK 6 passes the error, then only its message for the same call.
+    const onError = createToolCallErrorText();
+    const invalid = new InvalidToolInputError({
+      toolName: "ask",
+      toolInput: "{}",
+      cause: new Error("question must be a string")
+    });
+    expect(onError(invalid)).toMatch(/Invalid input for tool ask/);
+    expect(onError(invalid.message)).toBe(invalid.message);
+    const unknown = new NoSuchToolError({ toolName: "nope" });
+    expect(onError(unknown)).toMatch(/nope/);
+    expect(onError(unknown.message)).toBe(unknown.message);
+  });
+
   it("masks other errors", () => {
-    expect(toolCallErrorText(new Error("secret"))).toBe("An error occurred.");
-    expect(toolCallErrorText("secret")).toBe("An error occurred.");
+    const onError = createToolCallErrorText();
+    expect(onError(new Error("secret"))).toBe("An error occurred.");
+    expect(onError("secret")).toBe("An error occurred.");
+    // A message is shown only after its own error was.
+    expect(onError("Invalid input for tool ask: secret")).toBe(
+      "An error occurred."
+    );
   });
 });
