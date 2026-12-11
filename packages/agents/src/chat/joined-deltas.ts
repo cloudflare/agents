@@ -1,7 +1,7 @@
 import type { UIMessageChunk } from "ai";
 
 /**
- * Join each run of one part's text or reasoning deltas into one delta.
+ * Join each run of one part's text, reasoning or tool input deltas into one delta.
  *
  * The AI SDK's `readUIMessageStream` copies the whole message for every
  * chunk it reads, so a reply fed to it a delta at a time costs the square
@@ -21,8 +21,8 @@ export function deltaJoiner(): {
 } {
   let run:
     | {
-        type: "text-delta" | "reasoning-delta";
-        id: string;
+        /** The field that holds the delta's text. */
+        field: "delta" | "inputTextDelta";
         deltas: string[];
         /** What every delta of the run carries beside its text, as JSON. */
         rest: string;
@@ -34,14 +34,26 @@ export function deltaJoiner(): {
     if (!run) return [];
     // The last delta's fields, as the reader would hold them, with the
     // run's text.
-    const joined = { ...run.last, delta: run.deltas.join("") };
+    const joined = {
+      ...run.last,
+      [run.field]: run.deltas.join("")
+    };
     run = undefined;
     return [joined as UIMessageChunk];
   };
   return {
     push(chunk) {
-      if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") {
-        const { delta, ...others } = chunk;
+      const field =
+        chunk.type === "text-delta" || chunk.type === "reasoning-delta"
+          ? "delta"
+          : chunk.type === "tool-input-delta"
+            ? "inputTextDelta"
+            : undefined;
+      if (field) {
+        const { [field]: delta, ...others } = chunk as unknown as Record<
+          string,
+          string
+        >;
         let rest: string | undefined;
         try {
           rest = JSON.stringify(others);
@@ -51,8 +63,7 @@ export function deltaJoiner(): {
         if (rest !== undefined) {
           const before = run && run.rest !== rest ? end() : [];
           run ??= {
-            type: chunk.type,
-            id: chunk.id,
+            field,
             deltas: [],
             rest,
             last: chunk
