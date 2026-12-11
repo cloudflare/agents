@@ -240,3 +240,18 @@ describe("truncateResult", () => {
     expect(truncateResult(undefined, { maxChars: 1 })).toBeUndefined();
   });
 });
+
+describe("surrogate pairs", () => {
+  it("truncateResponse does not split a surrogate pair", () => {
+    const out = truncateResponse("a" + "😀".repeat(20), { maxChars: 10 });
+    expect(out.isWellFormed()).toBe(true);
+  });
+
+  it("truncateResult does not split a surrogate pair", () => {
+    const out = truncateResult(
+      { data: "a\n" + "😀".repeat(60) },
+      { maxChars: 50 }
+    ) as { data: string };
+    expect(out.data.isWellFormed()).toBe(true);
+  });
+});
