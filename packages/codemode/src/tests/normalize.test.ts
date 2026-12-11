@@ -43,7 +43,7 @@ describe("normalizeCode", () => {
     it("strips a trailing line comment from an arrow", () => {
       const result = normalizeCode("async () => 1 // done");
       expect(result).toBe("async () => 1");
-      expect(() => new Function(`return (\n${result}\n)();`)).not.toThrow();
+      expect(() => new Function(`return (${result})();`)).not.toThrow();
     });
   });
 
