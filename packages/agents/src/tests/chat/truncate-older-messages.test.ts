@@ -577,3 +577,60 @@ describe("truncateOlderToolResults", () => {
     expect(results[1].output).toContain("[truncated");
   });
 });
+
+const isWellFormed = (s: string) =>
+  !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(
+    s
+  );
+
+describe("surrogate pairs", () => {
+  it("truncateOlderMessages keeps text well-formed", () => {
+    const msgs = [textMessage("m1", "a" + "😀".repeat(10))];
+    const cut = truncateOlderMessages(msgs, {
+      keepRecent: 0,
+      maxTextChars: 2
+    });
+    const part = cut[0].parts[0] as { text: string };
+    expect(isWellFormed(part.text)).toBe(true);
+  });
+
+  it("truncateOlderToolResults keeps output well-formed", () => {
+    const uiMsgs = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "q" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-t",
+            toolCallId: "tc1",
+            state: "output-available",
+            input: {},
+            output: "ok"
+          }
+        ]
+      }
+    ] as unknown as UIMessage[];
+    const modelMsgs = [
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "tc1",
+            toolName: "t",
+            output: { type: "text", value: "a" + "😀".repeat(60) }
+          }
+        ]
+      }
+    ] as unknown as ModelMessage[];
+    const cut = truncateOlderToolResults(modelMsgs, uiMsgs, {
+      keepRecent: 0,
+      maxToolOutputChars: 41
+    });
+    const out = (cut[0] as ToolModelMessage).content[0] as {
+      output: { value: string };
+    };
+    expect(isWellFormed(out.output.value)).toBe(true);
+  });
+});
