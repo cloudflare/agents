@@ -553,6 +553,8 @@ export class AgentClient<
       resolve: (value: unknown) => void;
       reject: (error: Error) => void;
       stream?: StreamOptions;
+      /** Serialized request, used to unbuffer it if it rejects unsent. */
+      payload?: string;
       /**
        * Whether the request was actually transmitted to the server.
        * Requests issued while disconnected sit in PartySocket's internal
@@ -830,9 +832,22 @@ export class AgentClient<
     for (const [id, pending] of this._pendingCalls) {
       if (onlyTransmitted && !pending.transmitted) continue;
       this._pendingCalls.delete(id);
+      if (!pending.transmitted) this.#unbuffer(pending.payload);
       pending.reject(error);
       pending.stream?.onError?.(reason);
     }
+  }
+
+  /**
+   * Remove a rejected, never-sent request from PartySocket's send buffer
+   * so it can't be flushed on a later connection and run twice.
+   */
+  #unbuffer(payload: string | undefined) {
+    if (payload === undefined) return;
+    const socket = this as unknown as { _messageQueue?: unknown[] };
+    const queue = socket._messageQueue;
+    const index = queue ? queue.indexOf(payload) : -1;
+    if (index !== -1) queue!.splice(index, 1);
   }
 
   setState(state: State) {
@@ -890,6 +905,12 @@ export class AgentClient<
 
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
+      const payload = JSON.stringify({
+        args,
+        id,
+        method,
+        type: MessageType.RPC
+      } satisfies RPCRequest);
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
       const { stream: streamOptions, timeout } = splitCallOptions(options);
@@ -908,6 +929,7 @@ export class AgentClient<
         timeoutId = setTimeout(() => {
           const pending = this._pendingCalls.get(id);
           this._pendingCalls.delete(id);
+          if (pending && !pending.transmitted) this.#unbuffer(pending.payload);
           const errorMessage = `RPC call to ${method} timed out after ${effectiveTimeout}ms`;
           pending?.stream?.onError?.(errorMessage);
           reject(new Error(errorMessage));
@@ -923,6 +945,7 @@ export class AgentClient<
           if (timeoutId) clearTimeout(timeoutId);
           resolve(value);
         },
+        payload,
         stream: streamOptions,
         // If the socket is open, send() below transmits synchronously;
         // otherwise the request is buffered until the next open event
@@ -930,14 +953,7 @@ export class AgentClient<
         transmitted: this.readyState === this.OPEN
       });
 
-      const request: RPCRequest = {
-        args,
-        id,
-        method,
-        type: MessageType.RPC
-      };
-
-      this.send(JSON.stringify(request));
+      this.send(payload);
     });
   }
 }
