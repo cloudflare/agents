@@ -1,5 +1,17 @@
 # @cloudflare/agents
 
+## 0.37.0
+
+### Minor Changes
+
+- [#4069](https://github.com/cloudflare/agents/pull/4069) [`85b53f1`](https://github.com/cloudflare/agents/commit/85b53f1340d2e8a0daf3dfc412cc72f5e8cf4c45) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move to [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0): the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.10.0`, and the `agents` CLI bundles `@earendil-works/pi-tui` 1.10.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+### Patch Changes
+
+- [#4064](https://github.com/cloudflare/agents/pull/4064) [`f428f2c`](https://github.com/cloudflare/agents/commit/f428f2c19ff0622bcee4ab33ad93fa27c11cf58f) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `truncateOlderMessages()` and `truncateOlderToolResults()` splitting UTF-16 surrogate pairs, which left lone surrogates in truncated text.
+
+- [#4057](https://github.com/cloudflare/agents/pull/4057) [`572f4cc`](https://github.com/cloudflare/agents/commit/572f4ccea593f2f1fd31b42f28387bc056277d4c) Thanks [@github-actions](https://github.com/apps/github-actions)! - Join runs of `tool-input-delta` chunks before building a reply message, so a large streamed tool input no longer costs quadratic CPU and memory.
+
 ## 0.36.0
 
 ### Minor Changes
