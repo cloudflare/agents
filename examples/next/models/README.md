@@ -125,7 +125,7 @@ pi-ai, the same two forms under `/pi`:
 curl 'http://localhost:8787/pi?model=@cf/deepseek-ai/deepseek-v4.1-flash-1017&prompt=hello'
 curl 'http://localhost:8787/pi?vendor=anthropic:claude-opus-4-8&prompt=hello'
 curl 'http://localhost:8787/pi/stream?vendor=anthropic:claude-opus-4-8&prompt=explain+durable+objects'
-curl 'http://localhost:8787/pi/tools?vendor=openai:gpt-5-mini&prompt=weather+in+Lisbon'
+curl 'http://localhost:8787/pi/tools?vendor=openai:gpt-5.4-mini&prompt=weather+in+Lisbon'
 curl 'http://localhost:8787/pi/fallback'
 ```
 

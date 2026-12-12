@@ -59,7 +59,7 @@ describe("pi-ai: cut-off model streams are retryable", () => {
     );
     const ai = createAI({ binding: asAi(binding) });
     const { message } = await collectEvents(
-      ai.stream(ai(openaiModel("gpt-5-mini")), userContext("hi"))
+      ai.stream(ai(openaiModel("gpt-5.4-mini")), userContext("hi"))
     );
 
     expect(message.stopReason).toBe("error");
