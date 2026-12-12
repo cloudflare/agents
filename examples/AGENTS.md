@@ -16,137 +16,11 @@ Each runnable child is an independent workspace package matched by
 `examples/next/harnesses/*`; `examples/next/README.md` records the stack order.
 Move an example into the main catalog only after its public API stabilizes.
 
-Full-stack examples use the [Cloudflare Vite plugin](https://developers.cloudflare.com/workers/vite-plugin/) for development and builds. Server-only examples use Wrangler directly.
-
-Framework-specific examples that intentionally demonstrate a non-React client
-may replace the React Vite plugin with that framework's plugin. They must not
-install React-only UI dependencies such as Kumo or Streamdown merely to match
-the default example shell; accessible framework-native markup and focused CSS
-are appropriate for these examples. All other structural conventions still
-apply.
-
-## Required structure
-
-Full-stack examples must have:
-
-```
-example-name/
-  package.json          # name, dependencies, scripts
-  vite.config.ts        # must use @cloudflare/vite-plugin
-  wrangler.jsonc        # Workers config (not .toml)
-  tsconfig.json         # must extend agents/tsconfig
-  index.html            # Vite entry point
-  README.md             # What this example demonstrates, how to run it
-  public/
-    favicon.ico         # Cloudflare favicon
-  src/
-    server.ts           # Worker entry point
-    client.tsx          # React client entry
-    styles.css          # Kumo + Tailwind imports
-```
-
-Server-only examples must have:
-
-```
-example-name/
-  package.json          # name, dependencies, scripts
-  wrangler.jsonc        # Workers config (not .toml)
-  tsconfig.json
-  README.md             # What this example demonstrates, how to run it
-  src/
-    index.ts            # Worker entry point
-```
-
 ## Conventions
-
-### Scripts
-
-Full-stack examples use `start` (not `dev`) for the development server:
-
-```json
-{
-  "scripts": {
-    "start": "vite dev",
-    "deploy": "vite build && wrangler deploy",
-    "types": "wrangler types env.d.ts --include-runtime false"
-  }
-}
-```
-
-Server-only examples can use Wrangler directly:
-
-```json
-{
-  "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "types": "wrangler types env.d.ts --include-runtime false"
-  }
-}
-```
-
-### wrangler.jsonc
-
-- Include `"$schema": "./node_modules/wrangler/config-schema.json"` — relative to the example root so it resolves both in the workspace and when the example is copied out and installed standalone
-- Full-stack apps with client routing: add `"assets": { "not_found_handling": "single-page-application" }`
-- Use `"run_worker_first"` to route API/agent paths to the Worker
-- Do not set `"directory"` in assets — the Vite plugin handles this
 
 ### vite.config.ts
 
-Full-stack examples must use the React, Cloudflare, and Tailwind Vite plugins. Examples that use `@callable()` or other decorators must also include the `agents()` plugin from `agents/vite`:
-
-```ts
-import { cloudflare } from "@cloudflare/vite-plugin";
-import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
-import agents from "agents/vite";
-import { defineConfig } from "vite";
-
-export default defineConfig({
-  plugins: [agents(), react(), cloudflare(), tailwindcss()]
-});
-```
-
 The `agents()` plugin handles TC39 decorator transforms (Oxc doesn't support them yet). It's safe to include even if the example doesn't use decorators.
-
-### index.html
-
-Include the theme flash prevention script and favicon:
-
-```html
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="/favicon.ico" />
-    <title>Example Title</title>
-    <script>
-      (() => {
-        const stored = localStorage.getItem("theme");
-        const mode = stored || "light";
-        document.documentElement.setAttribute("data-mode", mode);
-        document.documentElement.style.colorScheme = mode;
-      })();
-    </script>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/client.tsx"></script>
-  </body>
-</html>
-```
-
-### tsconfig.json
-
-Extend the base config:
-
-```json
-{
-  "extends": "agents/tsconfig"
-}
-```
 
 ### env.d.ts
 
@@ -164,26 +38,11 @@ Never commit actual secrets. Use `.env` / `.env.example`.
 
 ### UI — Kumo
 
-Full-stack examples use [Kumo](https://kumo-ui.com/) (`@cloudflare/kumo`) for components, with Kumo's default theme (no custom overrides).
-
 #### Kumo basics
 
 - Use Kumo components (`Button`, `Surface`, `Text`, `Badge`, `Empty`, etc.) instead of hand-rolled HTML
-- Use `@phosphor-icons/react` for icons (Kumo's icon library)
 - Use Kumo semantic color tokens (`text-kumo-default`, `bg-kumo-base`, `border-kumo-line`, etc.) instead of raw Tailwind colors
 - `Text` does not accept a `className` prop — wrap in a `<span>` if you need custom classes
-- Use the `data-mode` attribute for dark mode — no `dark:` Tailwind variants
-
-#### CSS imports (in `src/styles.css`)
-
-```css
-@import "tailwindcss";
-@import "@cloudflare/kumo/styles/tailwind";
-/* Tailwind ignores node_modules by default, so we source Kumo for class extraction. */
-@source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
-```
-
-The `@source` path is relative to `src/styles.css`, so it points at the example's own `node_modules` (`../node_modules`). That resolves both in the pnpm workspace (each package gets its own `node_modules` with symlinks) and when the example is copied out and installed standalone — don't use a monorepo-root-relative path like `../../../node_modules`.
 
 #### Required UI patterns
 
@@ -292,10 +151,9 @@ const result = await agent.call("doSomething", ["hello"]);
 Every example needs one. Keep it short:
 
 1. One sentence: what this example demonstrates
-2. How to run it (`pnpm install && pnpm run start` for full-stack examples, `pnpm install && pnpm run dev` for server-only examples)
-3. Any required env vars
-4. Code snippets showing the key pattern
-5. Links to related examples
+2. Any required env vars
+3. Code snippets showing the key pattern
+4. Links to related examples
 
 ## Known issues to clean up
 

@@ -14,21 +14,6 @@ If it demonstrates a single feature, it belongs in `/examples`. If it teaches an
 
 ## Structure
 
-Guides are runnable apps with the same structural conventions as examples:
-
-```
-guide-name/
-  package.json
-  vite.config.ts        # must use @cloudflare/vite-plugin
-  wrangler.jsonc        # not .toml
-  tsconfig.json         # must extend agents/tsconfig
-  index.html
-  src/
-    server.ts
-    client.tsx
-  README.md             # the main artifact — this is the tutorial
-```
-
 The README is the guide. The code is the supporting material.
 
 ## README expectations
@@ -42,11 +27,6 @@ A guide README should walk a reader through the application, explaining both wha
 5. **Best practices** — pitfalls, recommendations, what to do in production
 
 Keep it narrative. The reader should be able to follow the README top-to-bottom and understand the pattern without reading every line of source code.
-
-## Conventions
-
-- Follow the same Vite, wrangler, and tsconfig conventions as `/examples` (see `/examples/AGENTS.md`)
-- Use `.env.example` for secrets
 
 ## Current guides
 

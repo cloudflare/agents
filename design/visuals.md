@@ -7,15 +7,6 @@ The playground (and eventually all examples) uses [Kumo](https://kumo-ui.com/), 
 ### Setup
 
 - **Package**: `@cloudflare/kumo` (installed at monorepo root as a devDependency)
-- **Icons**: `@phosphor-icons/react` v2 (Kumo's peer icon library, also at root). Always use the `*Icon` suffixed exports (e.g. `TrashIcon`, `ShieldIcon`) — the bare names (`Trash`, `Shield`) are deprecated.
-- **Tailwind v4**: Requires `@tailwindcss/vite` in `vite.config.ts` (alongside `@vitejs/plugin-react` and `@cloudflare/vite-plugin`). Kumo ships its own Tailwind plugin; imported in `styles.css`:
-  ```css
-  @import "tailwindcss";
-  @import "@cloudflare/kumo/styles/tailwind";
-  /* Tailwind ignores node_modules by default, so we source Kumo for class extraction. */
-  @source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
-  ```
-  Note: the `@source` path is relative to `src/styles.css` and points at the example's own `node_modules` (`../node_modules`). It resolves both in the pnpm workspace (each package gets its own `node_modules` with symlinks) and when the example is copied out and installed standalone — don't use a monorepo-root-relative path like `../../../node_modules`.
 
 ### Dark mode
 
@@ -31,7 +22,6 @@ Each example includes these UI elements, inlined per-example rather than from a 
 
 | Pattern               | Source              | Purpose                                                                           |
 | --------------------- | ------------------- | --------------------------------------------------------------------------------- |
-| `PoweredByCloudflare` | `@cloudflare/kumo`  | "Powered by Cloudflare" footer badge — **every example should include this**      |
 | `CloudflareLogo`      | `@cloudflare/kumo`  | Cloudflare logo component with glyph/full variants                                |
 | `ModeToggle`          | Inlined per example | Light/dark toggle using `localStorage` + `data-mode` attribute                    |
 | `ConnectionIndicator` | Inlined per example | Colored dot + label for WebSocket state (`connecting`/`connected`/`disconnected`) |
