@@ -581,6 +581,62 @@ describe("deliverToSurfaces", () => {
     expect(emails[0].text).toMatch(/^The answer was interrupted/);
   });
 
+  it("waits for the run that continues a response cut after a tool call, before any text", async () => {
+    const stub = fresh();
+    await stub.receive(
+      {
+        type: "message",
+        eventId: "e1",
+        message: {
+          id: "e1",
+          role: "user",
+          parts: [{ type: "text", text: "hi" }]
+        }
+      },
+      {
+        route: "default",
+        participant: { id: "alice" },
+        surface: {
+          version: 1,
+          channelKey: "email",
+          address: { from: "agent@example.com", to: "alice@example.com" },
+          label: "Email · alice@example.com"
+        }
+      }
+    );
+    await stub.emit([
+      { type: "run-start", operations: ["e1"] },
+      chunk({
+        type: "tool-input-available",
+        toolCallId: "t1",
+        toolName: "createReminder",
+        input: {}
+      }),
+      chunk({
+        type: "tool-output-available",
+        toolCallId: "t1",
+        output: { created: true }
+      })
+    ]);
+    await stub.wake();
+    // The turn goes on in a later response after the reset.
+    await stub.emit([
+      { type: "run-start", operations: ["e1"] },
+      chunk({ type: "text-start", id: "a" }),
+      chunk({ type: "text-delta", id: "a", delta: "Reminder created" }),
+      chunk({ type: "text-end", id: "a" }),
+      { type: "run-end", operations: ["e1"] }
+    ]);
+    await until(
+      () => stub.getEmails(),
+      (e) => e.length >= 1
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await stub.getEmails()).toEqual([
+      expect.objectContaining({ text: "Reminder created" })
+    ]);
+  });
+
   it("streams the response to a Chat SDK thread through its adapter", async () => {
     const stub = fresh();
     await answer(stub, [], async () => ({

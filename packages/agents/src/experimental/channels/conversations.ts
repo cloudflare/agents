@@ -521,9 +521,11 @@ export class Channels extends LifecycleCapability {
     const ending = await streams.status(responseId);
     if (ending?.state !== "errored") return "ended";
     // It finished a step (saved): a later run goes on from there and does
-    // not repeat it, so what this one holds is part of the answer.
+    // not repeat it, so what this one holds is part of the answer. A step
+    // that wrote no text (a tool call) leaves the reader nothing to show, so
+    // it still waits to learn whether a later response answers.
     if (
-      finished ||
+      (finished && wrote) ||
       ((options.from ?? 0) > 0 && !(await this.#replaceable(responseId)))
     ) {
       return "interrupted";
