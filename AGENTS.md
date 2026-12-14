@@ -19,7 +19,6 @@ examples/          # Self-contained demo apps (see examples/AGENTS.md)
   mcp-client/      # MCP client example
   ...              # ~20 examples total
 
-experimental/      # Work-in-progress experiments (not published, no stability guarantees)
 
 site/              # Deployed websites
   agents/          # agents.cloudflare.com (Astro)
@@ -119,7 +118,7 @@ Oxlint does **not** handle formatting — Oxfmt does.
 
 ## Testing
 
-Tests use **vitest** with `@cloudflare/vitest-pool-workers` for running inside the Workers runtime.
+Tests use **vitest** with `@cloudflare/vitest-plugin` for running inside the Workers runtime.
 
 ```bash
 pnpm run test             # agents + ai-chat unit/integration tests
@@ -135,6 +134,8 @@ Test locations:
 
 Each test directory has its own `vitest.config.ts` and (for Workers tests) a `wrangler.jsonc`.
 
+Integration tests fake HTTP servers with [msw](https://mswjs.io), not by mocking `globalThis.fetch` or injecting a fake `fetch`. See "Faking HTTP servers in integration tests" in `packages/agents/AGENTS.md`.
+
 For a repo-wide rollup of **what proves feature X works, at which layer, and which CI run guards it** — plus the tracked skip/quarantine debt — see [`design/test-coverage-matrix.md`](design/test-coverage-matrix.md).
 
 ## Contributing
@@ -149,7 +150,7 @@ pnpm exec changeset       # interactive prompt — pick packages, semver bump, d
 
 This creates a markdown file in `.changeset/` that gets consumed during release.
 
-Keep the changeset description to a single line that links to the relevant documentation for details. Don't write multi-paragraph explanations — the docs are the source of truth. For example:
+Keep the changeset description to a single line. Don't write multi-paragraph explanations — the docs are the source of truth. Link to the relevant documentation when it tells the reader more than the line does, which it usually will; skip the link when it would add nothing. For example:
 
 ```md
 ---
@@ -172,7 +173,7 @@ CI runs on every PR (`pnpm install --frozen-lockfile && pnpm run build && pnpm r
 
 ## Learned Workspace Facts
 
-- `packages/shell/` (`@cloudflare/shell`) is deprecated. Agent workspaces are a `Workspace` from `@cloudflare/computer` (github.com/cloudflare/computer); do not add new uses of Shell.
+- `@cloudflare/shell` has been removed from this repo; its last released source is at the git tag `@cloudflare/shell@0.5.0`. Agent workspaces are a `Workspace` from `@cloudflare/computer` (github.com/cloudflare/computer); do not add new uses of Shell.
 - Think's `workspace` is a Computer `Workspace`. Its workspace tools are Computer's `createAITools`, called with no options; execution backends and their modules are configured on the `Workspace`. Do not add Think options for them.
 
 ## Learned User Preferences

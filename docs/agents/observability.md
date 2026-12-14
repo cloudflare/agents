@@ -27,7 +27,7 @@ Events are routed to named channels based on their type:
 | `agents:state`      | `state:update`                                                                                                                                                           | State sync events                                                      |
 | `agents:rpc`        | `rpc`, `rpc:error`                                                                                                                                                       | RPC method calls and failures                                          |
 | `agents:message`    | `message:request`, `message:response`, `message:clear`, `message:cancel`, `message:error`, `tool:result`, `tool:approval`                                                | Chat message and tool lifecycle                                        |
-| `agents:chat`       | `chat:request:failed`, `chat:recovery:*`, `chat:stream:stalled`, `chat:context:compacted`                                                                                | Chat request, recovery, stream-stall, and context-compaction lifecycle |
+| `agents:chat`       | `chat:request:failed`, `chat:recovery:*`, `chat:stream:stalled`, `chat:context:compacted`, `chat:continuation:dropped`                                                   | Chat request, recovery, stream-stall, and context-compaction lifecycle |
 | `agents:transcript` | `chat:transcript:repaired`                                                                                                                                               | Transcript repair events                                               |
 | `agents:fiber`      | `fiber:run:*`, `fiber:recovery:*`                                                                                                                                        | Durable fiber lifecycle                                                |
 | `agents:agent_tool` | `agent_tool:recovery:*`                                                                                                                                                  | Parent/child agent-tool recovery                                       |
@@ -160,7 +160,7 @@ These events are emitted by `AIChatAgent` from `@cloudflare/ai-chat`. They track
 
 | Type                      | Payload                                                                  | When                                                                                                                                                                                                                                                             |
 | ------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chat:request:failed`     | `{ requestId?, stage, messagesPersisted?, error }`                       | A Think chat request fails while parsing, persisting, running, or streaming                                                                                                                                                                                      |
+| `chat:request:failed`     | `{ requestId?, stage, messagesPersisted?, error }`                       | A Think chat request fails while parsing, persisting, running, or streaming. `AIChatAgent` emits it when a reply's stream fails                                                                                                                                  |
 | `chat:recovery:detected`  | `{ incidentId, requestId, attempt, maxAttempts, recoveryKind }`          | An interrupted chat fiber is first observed                                                                                                                                                                                                                      |
 | `chat:recovery:attempt`   | `{ incidentId, requestId, attempt, maxAttempts, recoveryKind }`          | The framework begins a recovery attempt                                                                                                                                                                                                                          |
 | `chat:recovery:scheduled` | `{ incidentId, requestId, attempt, maxAttempts, recoveryKind }`          | A retry or continuation callback is scheduled                                                                                                                                                                                                                    |
@@ -174,15 +174,16 @@ These events are emitted by `AIChatAgent` from `@cloudflare/ai-chat`. They track
 
 ### Chat context events
 
-| Type                     | Payload                                       | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chat:context:compacted` | `{ reason, shortened, requestId?, attempt? }` | Think compacted the session to handle a context-window overflow. `reason` is `"proactive"` (the `contextOverflow.proactive` guard fired before a step) or `"reactive"` (`contextOverflow.reactive` fired after an overflow). `shortened` is whether compaction actually reduced history — `false` means a retry would overflow again. See [Context-window overflow recovery](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#context-window-overflow-recovery). |
+| Type                        | Payload                                       | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `chat:context:compacted`    | `{ reason, shortened, requestId?, attempt? }` | Think compacted the session to handle a context-window overflow. `reason` is `"proactive"` (the `contextOverflow.proactive` guard fired before a step) or `"reactive"` (`contextOverflow.reactive` fired after an overflow). `shortened` is whether compaction actually reduced history — `false` means a retry would overflow again. See [Context-window overflow recovery](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#context-window-overflow-recovery).                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `chat:continuation:dropped` | `{ requestId, reason, stoppedRequestId? }`    | `AIChatAgent` or Think dropped an auto-continuation: a tool result or approval scheduled it, and it will not run. `reason` is `"answered"` (the reply it would continue already has its answer), `"moved_on"` (a newer message follows that reply), `"stopped"` (it was stopped before it ran) or `"awaiting_client"` (the reply still waits on a client for another tool result or an approval). `requestId` is the continuation's own id, or `null` for a result a stop dropped before it had a continuation. `stoppedRequestId` is the turn whose stop dropped it, when the stop was of a turn. The tool result stays in the transcript. Think's continuation after a durable pause is approved or rejected (`approveExecution`, `rejectExecution`) is never dropped as `"answered"` or `"moved_on"`: those two reasons are for client tool results, and a person's decision always gets its reply. |
 
 ### Transcript events
 
-| Type                       | Payload                                                            | When                                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chat:transcript:repaired` | `{ requestId?, removedToolCalls, normalizedInputs, toolCallIds? }` | Think repairs a persisted transcript before sending it to the provider. `removedToolCalls` counts orphaned tool calls healed (preserved as errored results, not deleted); it also fires if an incomplete tool call survives repair and is dropped by the `ignoreIncompleteToolCalls` backstop. `normalizedInputs` counts stringified/missing tool inputs that were repaired. |
+| Type                       | Payload                                                                                                      | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `chat:transcript:repaired` | `{ requestId?, removedToolCalls, normalizedInputs, toolCallIds?, removedReasoningParts?, removedMessages? }` | Think repairs a persisted transcript before sending it to the provider. `removedToolCalls` counts orphaned tool calls healed (preserved as errored results, not deleted); it also fires if an incomplete tool call survives repair and is dropped by the `ignoreIncompleteToolCalls` backstop. `normalizedInputs` counts stringified/missing tool inputs that were repaired. `removedReasoningParts` counts reasoning parts removed from the end of assistant messages. `removedMessages` holds each assistant message removed because it held nothing without that reasoning, as it was stored. |
 
 ### Fiber events
 
@@ -291,6 +292,104 @@ are defaults; `beforeTurn` can override `functionId` or the corresponding
 metadata fields for applications with a different identity model. Payload
 storage is off by default. Set `storeMessages` and/or `storeTools` on the Think
 agent to opt in; these are wrapper settings, not span attributes.
+
+The Agents pages in the Cloudflare dashboard and the agent-traces API list a
+Worker's agent traces only when the Worker opts in. The opt-in is a setting of
+Workers Observability, not of this package: set `observability.agents.enabled`
+to `true` in the Wrangler configuration, beside `traces`:
+
+```jsonc
+{
+  "observability": {
+    "traces": { "enabled": true },
+    "agents": { "enabled": true }
+  }
+}
+```
+
+Wrangler may warn about the key (`Unexpected fields found in observability
+field: "agents"`) and still deploys it.
+
+### What an `AIChatAgent` trace shows
+
+Each call of `onChatMessage` is an `invoke_agent` span named for your class.
+It opens before the call and ends when the reply's stream ends. It carries
+`gen_ai.agent.name`, `gen_ai.agent.id` and `gen_ai.conversation.id` (the
+instance name) and the turn's `cloudflare.agents.turn.*` attributes. A stop
+ends it at the stop, marked `cloudflare.agents.canceled`. A turn recovered
+after a reset has one span for each attempt.
+
+In an agent that is not a sub-agent, the spans of a turn that is stopped, or
+that another message arrives during, reach an exporter with their names
+only, as on the previous release.
+
+When `onChatMessage` calls a wrapped `streamText` or `generateText`
+(`wrapAISDK`), that call's `chat` and `execute_tool` spans are children of
+this span, and its model, usage and finish reason are written on it. The
+wrapped call opens no `invoke_agent` span of its own.
+
+The turn's other work is grouped under spans that are not GenAI operations.
+Each carries `cloudflare.agents.component` set to `ai_chat`.
+
+- `chat_interaction` covers accepting a request from a client. When the
+  request joins waiting messages into one, `merge_queued_messages` is under it.
+- `chat_turn` covers one attempt of the turn. Under it, in order:
+  `persist_incoming_messages`, `prepare_chat_context` (the wait for MCP
+  connections), `repair_interrupted_tools` (only when a tool call left
+  unfinished is settled), the `invoke_agent` span, and `persist_chat_result`
+  (storing the finished reply).
+
+### What a Think trace shows
+
+Beside the `invoke_agent`, `chat` and `execute_tool` spans, Think groups its
+own work under spans that are not GenAI operations. Each carries
+`cloudflare.agents.component` set to `think`.
+
+- **A turn.** A `prepare_agent` span, with the turn's
+  `cloudflare.agents.turn.*` attributes, covers building the turn before its
+  `invoke_agent` span opens. When the turn called tools, the `invoke_agent`
+  span carries `cloudflare.agents.tool.count`. It also carries the token
+  details the model reported, summed over the turn's model calls
+  (`gen_ai.usage.cache_creation.input_tokens`,
+  `gen_ai.usage.cache_read.input_tokens` and
+  `gen_ai.usage.reasoning.output_tokens`). When a turn is stopped, its span ends
+  at the stop. In an agent that is not a sub-agent, the stopped turn's
+  spans reach an exporter with their names only, as on the previous release.
+- **A chat request.** As for `AIChatAgent`, a request from a client is
+  accepted inside `chat_interaction`. Think stores the request's messages as
+  its turn starts, inside `persist_incoming_messages`, and each attempt of
+  the turn then runs inside `chat_turn`, with the `invoke_agent` span and
+  `persist_chat_result` (the store of the reply) under it. These carry the
+  turn's `cloudflare.agents.turn.*` attributes.
+- **A submission.** `submitMessages()` accepts inside `chat_submission`, with
+  `accept_chat_submission` under it. The submission's run is a `chat_submission`
+  span with `execute_chat_submission` under it.
+- **A start.** `think_start` covers Think's start. Under it, in order:
+  `initialize_think_session`, `hydrate_think_session`, `initialize_think_chat`,
+  the Agent's own `agent_start` (which has no `think` component attribute),
+  `recover_think_durable_work` and `reconcile_think_schedules`.
+
+### Limits of a chat trace
+
+- **The tree of a turn.** On `AIChatAgent`, a request from a client gives
+  `chat_interaction`, with `chat_turn` under it and the turn's other spans
+  under `chat_turn`. On Think, `prepare_agent` and `chat_turn` are both
+  directly under `chat_interaction`, and so is `persist_incoming_messages`
+  when the turn stores messages the request brought: `prepare_agent` is beside
+  `chat_turn`, not under it.
+- **A turn cut at a root.** In an agent that is not a sub-agent, a later
+  message from a client (such as a stop, or a request from a second tab) cuts the
+  running turn's spans: they reach an exporter with their names only, and the
+  turn has no `persist_chat_result` span. A stopped `AIChatAgent` turn at a
+  root is not listed in the Agents pages of the dashboard. In a sub-agent the
+  same turns are exported whole, with the turn's attributes, and a stopped
+  turn is marked `cloudflare.agents.canceled`.
+- **`chat_turn` at a root.** On an `AIChatAgent` that is not a sub-agent, the
+  `chat_turn` of a turn that starts as a client's request is accepted ends
+  at that acceptance, and is marked `cloudflare.agents.span.truncated` =
+  `true`. Its
+  `invoke_agent` child runs on and keeps its attributes. The `chat_turn` of a
+  continuation is not truncated.
 
 ### AI SDK v6 and v7
 
@@ -500,3 +599,107 @@ await generateText({
 
 Do not include tokens, credentials, user input, or other secrets. Context
 filtering reduces accidental exposure; it is not a security boundary.
+
+## Pi tracing
+
+`agents/observability/pi` traces a [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) `Harness` as [OpenTelemetry GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), built from Pi's own telemetry, and sends them to an OTLP sink such as the `otlp` binding. It is experimental. With `PiHarness`, set its `tracing` option instead (refer to [Trace runs](./harnesses/pi.md#trace-runs)): the harness fills in the identity and flushes for you.
+
+To trace a `Harness` you open yourself, pass its options through `instrument` and flush after the work:
+
+```ts
+import { piTracing } from "agents/observability/pi";
+
+const tracing = piTracing({
+  exporter: env.OTLP,
+  agentId: this.ctx.id.toString()
+});
+
+const harness = await Harness.open(
+  storage,
+  tracing.instrument({ models, registry }),
+  context
+);
+tracing.observe(harness);
+
+// After the request or alarm that ran Pi's work:
+this.ctx.waitUntil(tracing.flush());
+```
+
+`instrument` returns the options with tracing's telemetry, and with a view of your registry that adds tracing's extension, `tracing.extension` (named `agents.tracing`), after your extensions. It never changes your registry. If you pass your own `telemetry`, it still receives every span.
+
+`tracing.observe(harness)` watches the harness's commits for runs that Pi's scheduler ends outside the run's own spans, such as a run whose abort handler a crash kept cutting off until `settings.restartLimit` ended it. It also watches for tool calls that the scheduler ends that way, which get an `execute_tool` span with error status. Without it, such a run's `invoke_agent` span and such a call's `execute_tool` span are never written, and the run tracing starts for an input that joins another run or is withdrawn stays in memory until a limit evicts it. Call it on every harness you open with tracing. `PiHarness` calls it for you.
+
+One `piTracing()` can serve any number of harnesses, over one storage or several.
+
+To wire tracing yourself, for example to choose a conversation's extensions by hand, use its two parts instead of `instrument`:
+
+```ts
+registry.install(tracing.extension); // last, after your extensions
+
+const harness = await Harness.open(
+  storage,
+  { models, registry, telemetry: tracing.telemetry },
+  context
+);
+tracing.observe(harness);
+```
+
+`tracing.telemetry` gives spans their structure, timings, usage and status. `tracing.extension` records their content. Install the extension last, so it records requests as they were sent, and include it in any list of extensions you select. Unlike `instrument`, this does not forward Pi's spans to a telemetry of your own.
+
+Each run is one `invoke_agent` span, with a `chat` span for each model request and an `execute_tool` span for each tool call. A subagent's run nests under the tool call that started it. A run that a restart interrupts keeps its trace: Pi stores each task's trace context with the task, and the process that resumes the task continues the same spans. Token usage and cost are on the `chat` spans. A deferred response (`settings.stream.deferred`) has two: the request, and the poll that fetched the answer, which carries the answer's usage.
+
+Spans get their timings, usage and status from Pi's telemetry, and their content from `tracing.extension`. It is added to `settings.extensions` when you set that list. A conversation that selects its own extensions (an `extensions` array in its agent state) must list `tracing.extension`, or its spans have no content.
+
+| Option                                                           | What it sets                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exporter`                                                       | Required. Where spans go: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` in tests.                                                                                                                                                                                                                       |
+| `agentId`, `conversationId`, `agentName`                         | `gen_ai.agent.id`, `gen_ai.conversation.id` (default: Pi's session ID for the conversation, refer to [Conversation IDs](#conversation-ids)) and `gen_ai.agent.name`. `agentName` is a string, which names the runs that are not subagents, or a function of the run. A subagent defaults to its tool's name, and any other run to `"pi"`. |
+| `attributes`                                                     | More attributes on every span of a run, such as a tenant ID. Asked once a run in each process, when its first span opens, and for a subagent's run separately. Return IDs, not content.                                                                                                                                                   |
+| `content`                                                        | All content on or off: messages, system instructions, full tool definitions, tool arguments and results, and error text. Off by default. Tool names are always recorded.                                                                                                                                                                  |
+| `messages`, `systemInstructions`, `tools`, `toolCalls`, `errors` | One kind of content each, overriding `content`: `{ content: true, errors: false }` records everything but error text. Each takes `true`, `false`, or a function asked as spans are written.                                                                                                                                               |
+| `onError`                                                        | Tracing's own warnings, such as a failed export. Default: a line on `console.warn`.                                                                                                                                                                                                                                                       |
+
+Tracing never fails or slows Pi. A failed export is reported through `onError` and dropped, not retried.
+
+### Conversation IDs
+
+By default, `gen_ai.conversation.id` is Pi's session ID for the conversation: a UUID that Pi creates with each conversation, stores with it, and sends to the model provider as `sessionId`. Every run of a conversation reports the same ID, across restarts and in every process. A forked conversation gets a new one. A subagent's runs report their root run's ID, so one trace has one conversation ID. `pi.conversation.id` is Pi's own number for the conversation, which is only unique within one storage. Tracing reads the session ID before the run's first model request, so a run that makes no request in a process that has not read it, such as one that Pi's scheduler ends after a restart, reports no conversation ID.
+
+To use your own ID instead, pass `conversationId`. It applies to every span of the run and to its subagents. Pass a string when one storage holds one session, such as a Durable Object per chat:
+
+```ts
+const tracing = piTracing({
+  exporter: env.OTLP,
+  agentId: this.ctx.id.toString(),
+  conversationId: this.ctx.id.toString()
+});
+```
+
+When one storage holds several sessions, pass a function. It receives the run, with Pi's conversation number, which you map to your session:
+
+```ts
+const tracing = piTracing({
+  exporter: env.OTLP,
+  conversationId: (run) => sessionIdFor(run.conversationId)
+});
+```
+
+There is no conversation ID per submission. Put a user's ID in `attributes` rather than `conversationId`, because one user has many conversations. It is set on every span of the run, so you can group token usage and cost by user:
+
+```ts
+const tracing = piTracing({
+  exporter: env.OTLP,
+  attributes: () => ({ "user.id": userId })
+});
+```
+
+To show users an ID they can quote when they report a problem, show your own `conversationId`, or read Pi's session ID for the conversation:
+
+```ts
+import { ProviderDoc } from "@earendil-works/pi-durable";
+
+const sessionId = await conversation.commit(
+  async (tx) => (await tx.doc(ProviderDoc, conversation.id)).sessionId,
+  context
+);
+```

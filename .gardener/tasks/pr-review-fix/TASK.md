@@ -30,6 +30,7 @@ limits:
   input-tokens: 400000
   output-tokens: 200000
   max-effect-operations: 40
+  runs-per-author: 30/day
 ---
 Someone reviewed a pull request that Gardener opened. Your job is one review round: fix what the
 review threads found, push one commit onto the pull request's branch, answer each thread where it
@@ -44,7 +45,8 @@ Your checkout is the pull request's head commit.
 
 1. **Check the branch.** If the pull request's head branch does not start with `gardener/`, or
    your checkout is not the pull request's head commit (a manual run without a pull request number
-   checks out the default branch), finish immediately without adding any steps.
+   checks out the default branch), or the pull request is closed or merged, finish immediately
+   without adding any steps.
 2. **Check the round count.** Read the pull request's conversation comments with the provider API
    (`GET /repos/{owner}/{repo}/issues/{number}/comments?per_page=100`, reading every page until
    one returns fewer than 100). Count only comments written by
@@ -56,7 +58,7 @@ Your checkout is the pull request's head commit.
    here, then finish without changing code.
 3. **Read the unresolved review threads** with the provider API's GraphQL transport: the pull
    request's `reviewThreads(first: 100)` with each thread's `id`, `isResolved`, `path`, `line`,
-   its `comments(first: 50)` with `databaseId`, author login and body, and its latest comment as
+   its `comments(first: 50)` with `fullDatabaseId`, author login and body, and its latest comment as
    `latest: comments(last: 1)`. Answer every unresolved thread, not only those from the review that
    started this run: a round can absorb a review whose own run GitHub dropped. Skip a thread whose
    latest comment is by `github-actions[bot]` and contains `<!-- gardener-operation:`: you already
@@ -64,13 +66,25 @@ Your checkout is the pull request's head commit.
    review that started this run as feedback to verify, since a reviewer may write findings there
    rather than inline.
 4. **Verify each finding.** Read the code and reproduce the problem, ideally with a failing test.
-   A finding is real only if you can show it. Decline the rest, with a reason.
+   A finding is real only if you can show it. Decline the rest, with a reason. A reviewer's
+   suggested fix is one option, not the plan: find the cause, choose the simplest fix that removes
+   it, and prefer one that adds no new public API.
+   Decline a finding about a case that already fails the same way on the default branch and isn't
+   part of what this pull request set out to fix: it isn't something this pull request broke, and
+   widening the fix to cover it is a maintainer's call. A case the pull request's own issue
+   describes but the fix misses is a real finding, even though it fails on the default branch too. Say
+   so in the reply. Never copy data out of a dependency (address tables, defaults, constants) into
+   this repository to work around one of its versions.
 5. **Fix the real ones** in the checkout using `repository.exec`. Keep changes minimal and focused
    on the findings. Add or update tests for each fix. Follow `AGENTS.md` and the nested
    `AGENTS.md` for the area you change. Then check the result the way CI does:
    - This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a fresh
      shell, so run every Node command through
-     `npx -y -p node@24 -p pnpm@11.19.0 -- <command>`.
+     `npx -y -p node@24 -p pnpm@<version> -- <command>`, where `<version>` is the pnpm version in
+     the root `package.json` `packageManager` field.
+   - A command is killed after 30 seconds unless you pass `timeoutMs`. Give every install, build,
+     check and test command `timeoutMs: 600000` (the maximum), and pipe its output through
+     `tail -n 80`; the exit status, not the shortened output, says whether it passed.
    - Install once with `pnpm install --frozen-lockfile`, format what you touched with
      `pnpm exec oxfmt <files>`, then run `pnpm run build` and `pnpm run check` from the
      repository root. Both must pass.
@@ -84,8 +98,8 @@ Your checkout is the pull request's head commit.
    listing the fixes. If nothing needs to change, add no commit: that is what ends the review loop.
    If there is also nothing to answer, add no steps at all.
 7. **Answer each thread in place.** Reply to each thread you are answering with one
-   `pull_request.review_comment.reply`, setting `commentId` to the `databaseId` of the thread's
-   first comment.
+   `pull_request.review_comment.reply`, setting `commentId` to the `fullDatabaseId` of the thread's
+   first comment, as the decimal string GitHub returns.
    - **Fixed:** say what changed and which test shows it, and link the commit. Write `{{commit}}`
      in the body and add the reference
      `{"/body": {"placeholders": {"commit": {"step": "fix", "output": "commitUrl"}}}}`.
@@ -98,6 +112,7 @@ Your checkout is the pull request's head commit.
    `<!-- gardener-review-round -->` on its own line, then a line on what this round did, a bullet
    per thread (fixed or declined),
    an answer to any feedback in the review body, and which tests you ran and whether they passed.
+   If you pushed a commit, end with a line saying CI on it waits for a maintainer to approve it.
    Keep it under 150 words.
 
 Add the steps in this order: the commit, the replies, the resolves, the summary. A plan may

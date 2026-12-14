@@ -16,8 +16,13 @@ This example is the only documentation for them for now.
   ```ts
   readonly harness = new OpenCodeHarness({
     opencode: ({ storage }) =>
-      OpenCodeWorkerd.create({ storage, plugins: [this.ai.plugin] }),
-    defaults: { model: this.ai("@cf/moonshotai/kimi-k2.7-code") }
+      OpenCodeWorkerd.create({
+        storage,
+        config: { automations: false },
+        models: { fetch: false, snapshot: false },
+        plugins: [this.ai.plugin]
+      }),
+    defaults: { model: this.ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017") }
   });
   ```
 
@@ -80,7 +85,7 @@ Each browser gets its own Durable Object, named by a random id kept in
 chats and another's: anyone who has it can read and use them. A real app
 routes to an object the user is authorized for, and puts quotas on prompts:
 this example only caps a prompt at 100,000 characters. OpenCode adds
-about 3.7 MB (gzip) to the Worker, so deploying needs the Workers Paid plan.
+about 4.6 MB (gzip) to the Worker, so deploying needs the Workers Paid plan.
 
 ## What to try
 
@@ -101,6 +106,14 @@ By default OpenCode wraps plugin tools in its `execute` code-mode tool;
 `options: { codemode: false }` offers each one to the model by name.
 
 There's no shell: `exec` runs JavaScript modules only, with no npm.
+
+OpenCode's automations (reminders, timers, cron jobs) aren't supported here
+yet. In a Durable Object they would be created but never run, because
+OpenCode's Workers build doesn't run them
+([anomalyco/opencode#66133](https://github.com/anomalyco/opencode/issues/66133)).
+Set `config: { automations: false }` in `OpenCodeWorkerd.create`, as this
+example does, so the model isn't offered them and doesn't promise a reminder
+that never comes.
 
 The OpenCode CLI can't attach to a session here yet. OpenCode doesn't
 expose its in-process HTTP handler

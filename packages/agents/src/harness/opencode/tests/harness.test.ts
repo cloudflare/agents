@@ -76,6 +76,19 @@ describe("OpenCodeHarness on OpenCode v2", () => {
     expect(unprefixed).toEqual(["session"]);
   });
 
+  it("offers the model no automation tools with automations off", async () => {
+    const off = await fresh().prompt("namespaces");
+    const on = await fresh(`automations-on-${crypto.randomUUID()}`).prompt(
+      "namespaces"
+    );
+    const offered = (text: string | undefined) =>
+      (text ?? "").replace(/^namespaces: /, "").split(", ");
+    // The catalog is read the same way in both: `opencode` is always there.
+    expect(offered(off.text)).toContain("opencode");
+    expect(offered(on.text)).toContain("automation");
+    expect(offered(off.text)).not.toContain("automation");
+  });
+
   it("dedupes a submission by operation id", async () => {
     const stub = fresh();
     const receipt = await stub.submit("hello", { operationId: "op-1" });

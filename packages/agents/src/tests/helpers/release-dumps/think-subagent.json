@@ -1,0 +1,2157 @@
+{
+  "build": "rel",
+  "master": [
+    {
+      "type": "table",
+      "name": "cf_agent_tool_runs",
+      "tbl": "cf_agent_tool_runs",
+      "sql": "CREATE TABLE cf_agent_tool_runs (\n          run_id TEXT PRIMARY KEY,\n          parent_tool_call_id TEXT,\n          agent_type TEXT NOT NULL,\n          input_preview TEXT,\n          input_redacted INTEGER NOT NULL DEFAULT 1,\n          status TEXT NOT NULL,\n          summary TEXT,\n          output_json TEXT,\n          error_message TEXT,\n          interrupted_reason TEXT,\n          child_still_running INTEGER,\n          display_metadata TEXT,\n          display_order INTEGER NOT NULL DEFAULT 0,\n          started_at INTEGER NOT NULL,\n          completed_at INTEGER\n        , detached INTEGER NOT NULL DEFAULT 0, detached_on_finish TEXT, detached_notify_source TEXT, detached_max_budget_at INTEGER, finish_claimed_at INTEGER, finish_delivered_at INTEGER, give_up_claimed_at INTEGER, give_up_delivered_at INTEGER, detached_no_progress_budget_ms INTEGER, last_progress_at INTEGER, detached_on_milestones TEXT, event_delivery TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_chat_progress",
+      "tbl": "cf_agents_chat_progress",
+      "sql": "CREATE TABLE cf_agents_chat_progress (\n        key TEXT PRIMARY KEY,\n        retired INTEGER NOT NULL,\n        legacy INTEGER NOT NULL DEFAULT 0\n      ) WITHOUT ROWID\n    "
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_context_blocks",
+      "tbl": "cf_agents_context_blocks",
+      "sql": "CREATE TABLE cf_agents_context_blocks (\n        label TEXT PRIMARY KEY,\n        content TEXT NOT NULL,\n        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP\n      )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_facet_runs",
+      "tbl": "cf_agents_facet_runs",
+      "sql": "CREATE TABLE cf_agents_facet_runs (\n          owner_path TEXT NOT NULL,\n          owner_path_key TEXT NOT NULL,\n          run_id TEXT NOT NULL,\n          created_at INTEGER NOT NULL,\n          PRIMARY KEY (owner_path_key, run_id)\n        )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_fibers",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE TABLE cf_agents_fibers (\n          fiber_id TEXT PRIMARY KEY,\n          idempotency_key TEXT UNIQUE,\n          name TEXT NOT NULL,\n          status TEXT NOT NULL,\n          snapshot TEXT,\n          metadata_json TEXT,\n          error_message TEXT,\n          created_at INTEGER NOT NULL,\n          started_at INTEGER,\n          completed_at INTEGER\n        )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_jobs",
+      "tbl": "cf_agents_jobs",
+      "sql": "CREATE TABLE cf_agents_jobs (\n        id TEXT PRIMARY KEY NOT NULL,\n        capability TEXT NOT NULL,\n        fn TEXT NOT NULL,\n        time INTEGER NOT NULL,\n        payload TEXT,\n        retry_options TEXT,\n        singleflight INTEGER NOT NULL DEFAULT 0,\n        hung_timeout_seconds INTEGER,\n        exclusive INTEGER NOT NULL DEFAULT 0,\n        recovery_loop INTEGER NOT NULL DEFAULT 0,\n        running INTEGER NOT NULL DEFAULT 0,\n        execution_started_at INTEGER,\n        created_at INTEGER NOT NULL DEFAULT (unixepoch())\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_mcp_servers",
+      "tbl": "cf_agents_mcp_servers",
+      "sql": "CREATE TABLE cf_agents_mcp_servers (\n      id TEXT PRIMARY KEY NOT NULL,\n      name TEXT NOT NULL,\n      server_url TEXT NOT NULL,\n      callback_url TEXT NOT NULL,\n      client_id TEXT,\n      auth_url TEXT,\n      server_options TEXT\n    )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_runs",
+      "tbl": "cf_agents_runs",
+      "sql": "CREATE TABLE cf_agents_runs (\n          id TEXT PRIMARY KEY NOT NULL,\n          name TEXT NOT NULL,\n          snapshot TEXT,\n          created_at INTEGER NOT NULL,\n          completed_at INTEGER,\n          outcome TEXT,\n          error_message TEXT\n        )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_session_attachment_chunks",
+      "tbl": "cf_agents_session_attachment_chunks",
+      "sql": "CREATE TABLE cf_agents_session_attachment_chunks (\n        hash TEXT NOT NULL,\n        idx INTEGER NOT NULL,\n        data BLOB NOT NULL,\n        PRIMARY KEY (hash, idx)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_session_attachment_meta",
+      "tbl": "cf_agents_session_attachment_meta",
+      "sql": "CREATE TABLE cf_agents_session_attachment_meta (\n        hash TEXT PRIMARY KEY,\n        bytes INTEGER NOT NULL,\n        media_type TEXT NOT NULL,\n        chunks INTEGER NOT NULL\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_session_attachment_refs",
+      "tbl": "cf_agents_session_attachment_refs",
+      "sql": "CREATE TABLE cf_agents_session_attachment_refs (\n        session_id TEXT NOT NULL,\n        message_id TEXT NOT NULL,\n        hash TEXT NOT NULL,\n        PRIMARY KEY (session_id, message_id, hash)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_session_compactions",
+      "tbl": "cf_agents_session_compactions",
+      "sql": "CREATE TABLE cf_agents_session_compactions (\n        session_id TEXT NOT NULL,\n        id TEXT NOT NULL,\n        seq INTEGER NOT NULL,\n        summary TEXT NOT NULL,\n        from_message_id TEXT NOT NULL,\n        to_message_id TEXT NOT NULL,\n        created_at INTEGER NOT NULL,\n        PRIMARY KEY (session_id, id)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_session_config",
+      "tbl": "cf_agents_session_config",
+      "sql": "CREATE TABLE cf_agents_session_config (\n        session_id TEXT NOT NULL,\n        key TEXT NOT NULL,\n        value TEXT NOT NULL,\n        PRIMARY KEY (session_id, key)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_session_message_chunks",
+      "tbl": "cf_agents_session_message_chunks",
+      "sql": "CREATE TABLE cf_agents_session_message_chunks (\n        session_id TEXT NOT NULL,\n        id TEXT NOT NULL,\n        idx INTEGER NOT NULL,\n        content TEXT NOT NULL,\n        PRIMARY KEY (session_id, id, idx)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_session_messages",
+      "tbl": "cf_agents_session_messages",
+      "sql": "CREATE TABLE cf_agents_session_messages (\n        session_id TEXT NOT NULL,\n        id TEXT NOT NULL,\n        seq INTEGER NOT NULL,\n        parent_id TEXT,\n        type TEXT NOT NULL DEFAULT 'message',\n        role TEXT NOT NULL,\n        content TEXT NOT NULL,\n        content_chunks INTEGER NOT NULL DEFAULT 0,\n        token_estimate INTEGER NOT NULL DEFAULT 0,\n        created_at INTEGER NOT NULL,\n        content_hash TEXT,\n        PRIMARY KEY (session_id, id)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_state",
+      "tbl": "cf_agents_state",
+      "sql": "CREATE TABLE cf_agents_state (\n        id TEXT PRIMARY KEY NOT NULL,\n        state TEXT\n      )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_stream_blocks",
+      "tbl": "cf_agents_stream_blocks",
+      "sql": "CREATE TABLE cf_agents_stream_blocks (\n        stream_id TEXT NOT NULL,\n        block INTEGER NOT NULL,\n        seq_from INTEGER NOT NULL,\n        seq_to INTEGER NOT NULL,\n        body TEXT NOT NULL,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL,\n        PRIMARY KEY (stream_id, block)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_streams",
+      "tbl": "cf_agents_streams",
+      "sql": "CREATE TABLE cf_agents_streams (\n        stream_id TEXT PRIMARY KEY,\n        state TEXT NOT NULL CHECK (state IN (\n          'streaming', 'completed', 'errored'\n        )),\n        tag TEXT,\n        metadata TEXT,\n        error_message TEXT,\n        chunk_count INTEGER NOT NULL DEFAULT 0,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL,\n        closed_at INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_task_runs",
+      "tbl": "cf_agents_task_runs",
+      "sql": "CREATE TABLE cf_agents_task_runs (\n        run_id TEXT PRIMARY KEY,\n        definition TEXT NOT NULL,\n        input TEXT,\n        state TEXT NOT NULL CHECK (state IN (\n          'pending', 'running', 'waiting',\n          'completed', 'failed', 'cancelled'\n        )),\n        result TEXT,\n        error_name TEXT,\n        error_message TEXT,\n        status_message TEXT,\n        metadata TEXT,\n        idempotency_key TEXT UNIQUE,\n        retain INTEGER NOT NULL DEFAULT 1,\n        attempt INTEGER NOT NULL DEFAULT 0,\n        generation TEXT,\n        next_at INTEGER,\n        wait_reason TEXT,\n        cancel_requested INTEGER NOT NULL DEFAULT 0,\n        cancel_reason TEXT,\n        created_at INTEGER NOT NULL,\n        started_at INTEGER,\n        updated_at INTEGER NOT NULL,\n        settled_at INTEGER\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "index",
+      "name": "cf_agents_task_runs_definition",
+      "tbl": "cf_agents_task_runs",
+      "sql": "CREATE INDEX cf_agents_task_runs_definition\n      ON cf_agents_task_runs (definition, created_at)\n    "
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_task_steps",
+      "tbl": "cf_agents_task_steps",
+      "sql": "CREATE TABLE cf_agents_task_steps (\n        run_id TEXT NOT NULL,\n        step_name TEXT NOT NULL,\n        kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),\n        state TEXT NOT NULL CHECK (state IN (\n          'running', 'waiting', 'completed', 'failed'\n        )),\n        result TEXT,\n        error_name TEXT,\n        error_message TEXT,\n        attempt INTEGER NOT NULL DEFAULT 0,\n        next_at INTEGER,\n        created_at INTEGER NOT NULL,\n        started_at INTEGER,\n        updated_at INTEGER NOT NULL,\n        completed_at INTEGER,\n        PRIMARY KEY (run_id, step_name)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_workflows",
+      "tbl": "cf_agents_workflows",
+      "sql": "CREATE TABLE cf_agents_workflows (\n          id TEXT PRIMARY KEY NOT NULL,\n          workflow_id TEXT NOT NULL UNIQUE,\n          workflow_name TEXT NOT NULL,\n          status TEXT NOT NULL CHECK(status IN (\n            'queued', 'running', 'paused', 'errored',\n            'terminated', 'complete', 'waiting',\n            'waitingForPause', 'unknown'\n          )),\n          metadata TEXT,\n          error_name TEXT,\n          error_message TEXT,\n          created_at INTEGER NOT NULL DEFAULT (unixepoch()),\n          updated_at INTEGER NOT NULL DEFAULT (unixepoch()),\n          completed_at INTEGER\n        )"
+    },
+    {
+      "type": "table",
+      "name": "cf_think_action_ledger",
+      "tbl": "cf_think_action_ledger",
+      "sql": "CREATE TABLE cf_think_action_ledger (\n        key TEXT PRIMARY KEY,\n        action_name TEXT NOT NULL,\n        request_id TEXT,\n        tool_call_id TEXT,\n        input_hash TEXT NOT NULL,\n        status TEXT NOT NULL,\n        result_json TEXT,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "index",
+      "name": "cf_think_action_ledger_sweep",
+      "tbl": "cf_think_action_ledger",
+      "sql": "CREATE INDEX cf_think_action_ledger_sweep\n      ON cf_think_action_ledger (status, updated_at)\n    "
+    },
+    {
+      "type": "table",
+      "name": "cf_think_action_pending_approvals",
+      "tbl": "cf_think_action_pending_approvals",
+      "sql": "CREATE TABLE cf_think_action_pending_approvals (\n        execution_id TEXT PRIMARY KEY,\n        action_name TEXT NOT NULL,\n        tool_call_id TEXT NOT NULL,\n        request_id TEXT,\n        input_json TEXT NOT NULL,\n        descriptor_json TEXT,\n        created_at INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "index",
+      "name": "cf_think_action_pending_created",
+      "tbl": "cf_think_action_pending_approvals",
+      "sql": "CREATE INDEX cf_think_action_pending_created\n      ON cf_think_action_pending_approvals (created_at)\n    "
+    },
+    {
+      "type": "table",
+      "name": "cf_think_scheduled_tasks",
+      "tbl": "cf_think_scheduled_tasks",
+      "sql": "CREATE TABLE cf_think_scheduled_tasks (\n        owner_key TEXT NOT NULL,\n        task_id TEXT NOT NULL,\n        schedule_hash TEXT NOT NULL,\n        task_hash TEXT NOT NULL,\n        schedule_id TEXT,\n        next_run_at INTEGER,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL,\n        PRIMARY KEY (owner_key, task_id)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "cf_think_submissions",
+      "tbl": "cf_think_submissions",
+      "sql": "CREATE TABLE cf_think_submissions (\n        submission_id TEXT PRIMARY KEY,\n        idempotency_key TEXT UNIQUE,\n        request_id TEXT,\n        stream_id TEXT,\n        status TEXT NOT NULL,\n        messages_json TEXT NOT NULL,\n        metadata_json TEXT,\n        error_message TEXT,\n        created_at INTEGER NOT NULL,\n        messages_applied_at INTEGER,\n        started_at INTEGER,\n        completed_at INTEGER,\n        -- Closed vocabulary: 'completed' | 'aborted' | 'retry'. NULL is legacy\n        -- or an unsettled attempt; 'retry' is NOT terminal completion evidence.\n        result_status TEXT,\n        output_json TEXT,\n        message_id TEXT\n      )"
+    },
+    {
+      "type": "index",
+      "name": "cf_think_submissions_request_status_idx",
+      "tbl": "cf_think_submissions",
+      "sql": "CREATE INDEX cf_think_submissions_request_status_idx\n      ON cf_think_submissions (request_id, status)\n    "
+    },
+    {
+      "type": "index",
+      "name": "cf_think_submissions_status_completed_idx",
+      "tbl": "cf_think_submissions",
+      "sql": "CREATE INDEX cf_think_submissions_status_completed_idx\n      ON cf_think_submissions (status, completed_at, created_at)\n    "
+    },
+    {
+      "type": "index",
+      "name": "cf_think_submissions_status_created_idx",
+      "tbl": "cf_think_submissions",
+      "sql": "CREATE INDEX cf_think_submissions_status_created_idx\n      ON cf_think_submissions (status, created_at, submission_id)\n    "
+    },
+    {
+      "type": "index",
+      "name": "idx_agent_tool_runs_parent_tool_call_id",
+      "tbl": "cf_agent_tool_runs",
+      "sql": "CREATE INDEX idx_agent_tool_runs_parent_tool_call_id\n        ON cf_agent_tool_runs(parent_tool_call_id, display_order)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_cf_agents_streams_tag",
+      "tbl": "cf_agents_streams",
+      "sql": "CREATE INDEX idx_cf_agents_streams_tag\n      ON cf_agents_streams(tag, created_at)\n    "
+    },
+    {
+      "type": "index",
+      "name": "idx_facet_runs_owner_path_key",
+      "tbl": "cf_agents_facet_runs",
+      "sql": "CREATE INDEX idx_facet_runs_owner_path_key\n        ON cf_agents_facet_runs(owner_path_key)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_fibers_name_status_created",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE INDEX idx_fibers_name_status_created\n        ON cf_agents_fibers(name, status, created_at, fiber_id)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_fibers_status_completed",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE INDEX idx_fibers_status_completed\n        ON cf_agents_fibers(status, completed_at, created_at)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_fibers_status_created",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE INDEX idx_fibers_status_created\n        ON cf_agents_fibers(status, created_at, fiber_id)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_workflows_name",
+      "tbl": "cf_agents_workflows",
+      "sql": "CREATE INDEX idx_workflows_name ON cf_agents_workflows(workflow_name)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_workflows_status",
+      "tbl": "cf_agents_workflows",
+      "sql": "CREATE INDEX idx_workflows_status ON cf_agents_workflows(status)\n      "
+    },
+    {
+      "type": "table",
+      "name": "think_config",
+      "tbl": "think_config",
+      "sql": "CREATE TABLE think_config (\n        key TEXT NOT NULL,\n        value TEXT NOT NULL,\n        PRIMARY KEY (key)\n      )"
+    }
+  ],
+  "tables": {
+    "cf_agent_tool_runs": {
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "parent_tool_call_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "agent_type",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_preview",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_redacted",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "1",
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "output_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "interrupted_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "child_still_running",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "display_metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "display_order",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "detached_on_finish",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_notify_source",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_max_budget_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "finish_claimed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "finish_delivered_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "give_up_claimed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "give_up_delivered_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_no_progress_budget_ms",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "last_progress_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_on_milestones",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "event_delivery",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_chat_progress": {
+      "cols": [
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "retired",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "legacy",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "key": "chat",
+          "retired": 14,
+          "legacy": 0
+        }
+      ]
+    },
+    "cf_agents_context_blocks": {
+      "cols": [
+        {
+          "name": "label",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "content",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "DATETIME",
+          "nn": 0,
+          "d": "CURRENT_TIMESTAMP",
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "label": "_system_prompt",
+          "content": "",
+          "updated_at": "2026-12-03 15:47:36"
+        }
+      ]
+    },
+    "cf_agents_facet_runs": {
+      "cols": [
+        {
+          "name": "owner_path",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "owner_path_key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_fibers": {
+      "cols": [
+        {
+          "name": "fiber_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "snapshot",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_jobs": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "capability",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "fn",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "time",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retry_options",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "singleflight",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "hung_timeout_seconds",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "exclusive",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "recovery_loop",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "running",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "execution_started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_mcp_servers": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "server_url",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "callback_url",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "client_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "auth_url",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "server_options",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_runs": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "snapshot",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "outcome",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "id": "KE87S4XY8WlZmmJuX9Jmf",
+          "name": "__cf_internal_chat_turn:open-long",
+          "snapshot": "{\"__cfThinkChatFiberSnapshot\":{\"kind\":\"think-chat-turn\",\"version\":1,\"requestId\":\"open-long\",\"recoveryRootRequestId\":\"open-long\",\"continuation\":false,\"latestMessageId\":\"u-open-long\",\"latestMessageRole\":\"user\",\"latestUserMessageId\":\"u-open-long\",\"startedAt\":1796312903889,\"originMessageIds\":[\"u-open-long\"]},\"user\":null}",
+          "created_at": 1796312903889,
+          "completed_at": null,
+          "outcome": null,
+          "error_message": null
+        }
+      ]
+    },
+    "cf_agents_session_attachment_chunks": {
+      "cols": [
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "idx",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "data",
+          "type": "BLOB",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_session_attachment_meta": {
+      "cols": [
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "bytes",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "media_type",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "chunks",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_session_attachment_refs": {
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 3
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_session_compactions": {
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "seq",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "from_message_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "to_message_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_session_config": {
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "value",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_session_message_chunks": {
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "idx",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 3
+        },
+        {
+          "name": "content",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_session_messages": {
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "seq",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "type",
+          "type": "TEXT",
+          "nn": 1,
+          "d": "'message'",
+          "pk": 0
+        },
+        {
+          "name": "role",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "content",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "content_chunks",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "token_estimate",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "content_hash",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 12,
+      "rows": [
+        {
+          "session_id": "",
+          "id": "1ced384d-a645-444e-a134-223348cc6fe0",
+          "seq": 4,
+          "parent_id": "u-r0rfzvbz",
+          "type": "message",
+          "role": "assistant",
+          "content": "{\"id\":\"1ced384d-a645-444e-a134-223348cc6fe0\",\"role\":\"assistant\",\"parts\":[{\"type\":\"step-start\"},{\"type\":\"tool-getWeather\",\"toolCallId\":\"call_3521b53d\",\"toolName\":\"getWeather\",\"state\":\"output-available\",\"input\":{\"city\":\"Lisbon\"},\"output\":{\"city\":\"Lisbon\",\"condition\":\"sunny\",\"temperatureC\":21}},{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"w1 w2 w3 w4 w5 w6 \",\"state\":\"done\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 31,
+          "created_at": 1796312856987,
+          "content_hash": "01a1ac7663b1e15a3e60c543037717d0526a4ed6fe7a05ab554d89a36bc987e8"
+        },
+        {
+          "session_id": "",
+          "id": "21bf33da-0816-4ab1-912a-679d13f2fc77",
+          "seq": 10,
+          "parent_id": "u-sa2vjh6r",
+          "type": "message",
+          "role": "assistant",
+          "content": "{\"id\":\"21bf33da-0816-4ab1-912a-679d13f2fc77\",\"role\":\"assistant\",\"parts\":[{\"type\":\"step-start\"},{\"type\":\"tool-pauseAction\",\"toolCallId\":\"call_f8e6b93b\",\"toolName\":\"pauseAction\",\"state\":\"output-available\",\"input\":{\"message\":\"hi\"},\"output\":{\"status\":\"paused\",\"executionId\":\"actpause_f17b23bd-8b53-41c1-8fb0-e521652f4d00\",\"action\":\"pauseAction\",\"message\":\"This action is awaiting human approval. Stop and wait for the approval result before proceeding.\"},\"approvalDescriptor\":{\"requestId\":\"req-1gsbc6xv\",\"toolCallId\":\"call_f8e6b93b\",\"action\":\"pauseAction\",\"summary\":\"Approve pause action\",\"input\":{\"message\":\"hi\"},\"permissions\":[],\"kind\":\"durable-pause\"}},{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"w1 w2 w3 w4 w5 w6 \",\"state\":\"done\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 70,
+          "created_at": 1796312861456,
+          "content_hash": "66aec52ba532e121ceeefb2676005cede677e020bd37bddd1f4646c89642139a"
+        },
+        {
+          "session_id": "",
+          "id": "2a5e578c-ea0f-46d3-8783-06443278086a",
+          "seq": 8,
+          "parent_id": "srv-4bf911e2-46a6-49a4-a14f-9f3e6a752048",
+          "type": "message",
+          "role": "assistant",
+          "content": "{\"id\":\"2a5e578c-ea0f-46d3-8783-06443278086a\",\"role\":\"assistant\",\"parts\":[{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"w1 w2 w3 w4 w5 w6 w7 w8 \",\"state\":\"done\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 15,
+          "created_at": 1796312860760,
+          "content_hash": "a79007c8f65facb0b0527caf65474251f17589bc66d5a95d869420de2164e571"
+        },
+        {
+          "session_id": "",
+          "id": "3ee878b6-084b-4d2f-928e-b51efb0081b9",
+          "seq": 6,
+          "parent_id": "m-sub-6m6w8lbm",
+          "type": "message",
+          "role": "assistant",
+          "content": "{\"id\":\"3ee878b6-084b-4d2f-928e-b51efb0081b9\",\"role\":\"assistant\",\"parts\":[{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"w1 w2 w3 w4 w5 w6 w7 w8 \",\"state\":\"done\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 15,
+          "created_at": 1796312858114,
+          "content_hash": "1d4c6962baed5ebaf23f2ccc0abf44f2beebfb834a19b9acf30fb2428a4fa791"
+        },
+        {
+          "session_id": "",
+          "id": "8ba06b38-a971-4c7e-a415-7c7dc6e77ddb",
+          "seq": 2,
+          "parent_id": "u-2a1wi824",
+          "type": "message",
+          "role": "assistant",
+          "content": "{\"id\":\"8ba06b38-a971-4c7e-a415-7c7dc6e77ddb\",\"role\":\"assistant\",\"parts\":[{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"w1 w2 w3 w4 w5 w6 w7 w8 \",\"state\":\"done\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 15,
+          "created_at": 1796312856193,
+          "content_hash": "962dc834f963fae9d1f9716dc9cda9ef350f26419076f4b145fa4254bc7c5ff3"
+        },
+        {
+          "session_id": "",
+          "id": "m-sub-6m6w8lbm",
+          "seq": 5,
+          "parent_id": "1ced384d-a645-444e-a134-223348cc6fe0",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"m-sub-6m6w8lbm\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"a submitted question\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 9,
+          "created_at": 1796312857960,
+          "content_hash": "17c6b5cfad70c6c75bf53168f170ea6c6eaec1e9ed2ea96d09d6096ce6de643e"
+        },
+        {
+          "session_id": "",
+          "id": "srv-4bf911e2-46a6-49a4-a14f-9f3e6a752048",
+          "seq": 7,
+          "parent_id": "3ee878b6-084b-4d2f-928e-b51efb0081b9",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"srv-4bf911e2-46a6-49a4-a14f-9f3e6a752048\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"a saved question\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 8,
+          "created_at": 1796312860532,
+          "content_hash": "bd3504d7a8c6d5adc2a6415b79348c4233c9b46bf05cd39f179de2389b941cb6"
+        },
+        {
+          "session_id": "",
+          "id": "u-2a1wi824",
+          "seq": 1,
+          "parent_id": null,
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-2a1wi824\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"hello there\"}],\"metadata\":{\"channel\":\"web\"}}",
+          "content_chunks": 0,
+          "token_estimate": 7,
+          "created_at": 1796312855935,
+          "content_hash": "0f4c580227149667b8f11844f28c6c967b3a07cf338586ffc32401e4e7ba4ade"
+        },
+        {
+          "session_id": "",
+          "id": "u-open-long",
+          "seq": 11,
+          "parent_id": "21bf33da-0816-4ab1-912a-679d13f2fc77",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-open-long\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"a long reply, still streaming at the dump\"}],\"metadata\":{\"channel\":\"web\"}}",
+          "content_chunks": 0,
+          "token_estimate": 15,
+          "created_at": 1796312903780,
+          "content_hash": "176c43e1d1e6e8b6a78986c89799cbf05b90ebc763ec3e4a0b3e4edb5ddae551"
+        },
+        {
+          "session_id": "",
+          "id": "u-open-queued",
+          "seq": 12,
+          "parent_id": "u-open-long",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-open-queued\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"queued behind it\"}],\"metadata\":{\"channel\":\"web\"}}",
+          "content_chunks": 0,
+          "token_estimate": 8,
+          "created_at": 1796312906250,
+          "content_hash": "34547d8de2b971bf75fbc80ed043e7f85746076c2a82c4c71917f3a7b2e4824a"
+        },
+        {
+          "session_id": "",
+          "id": "u-r0rfzvbz",
+          "seq": 3,
+          "parent_id": "8ba06b38-a971-4c7e-a415-7c7dc6e77ddb",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-r0rfzvbz\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"weather please\"}],\"metadata\":{\"channel\":\"web\"}}",
+          "content_chunks": 0,
+          "token_estimate": 8,
+          "created_at": 1796312856750,
+          "content_hash": "690cb2fd6781e0a83d3eab589a8193ec8f729a49217e520dc4ef1b46b141e187"
+        },
+        {
+          "session_id": "",
+          "id": "u-sa2vjh6r",
+          "seq": 9,
+          "parent_id": "2a5e578c-ea0f-46d3-8783-06443278086a",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-sa2vjh6r\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"pause please\"}],\"metadata\":{\"channel\":\"web\"}}",
+          "content_chunks": 0,
+          "token_estimate": 7,
+          "created_at": 1796312861223,
+          "content_hash": "dae5400ab8d0db77b36020e706d71bf0c8a11b5d12221c5313ad103ff84501c0"
+        }
+      ]
+    },
+    "cf_agents_state": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_stream_blocks": {
+      "cols": [
+        {
+          "name": "stream_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "block",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "seq_from",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "seq_to",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "body",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "stream_id": "RScC0IX3_qV8ASHskMOOJ",
+          "block": 0,
+          "seq_from": 0,
+          "seq_to": 13,
+          "body": "[\"{\\\"type\\\":\\\"start\\\",\\\"messageId\\\":\\\"5126e7bc-fbcd-4409-9932-97beefb13396\\\"}\",\"{\\\"type\\\":\\\"start-step\\\"}\",\"{\\\"type\\\":\\\"text-start\\\",\\\"id\\\":\\\"t0\\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w1 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w2 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w3 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w4 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w5 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w6 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w7 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w8 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w9 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w10 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w11 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w12 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w13 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w14 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w15 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w16 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w17 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w18 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w19 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w20 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w21 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w22 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w23 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w24 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w25 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w26 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w27 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w28 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w29 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w30 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w31 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w32 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w33 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w34 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w35 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w36 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w37 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w38 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w39 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w40 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w41 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w42 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w43 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w44 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w45 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w46 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w47 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w48 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w49 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w50 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w51 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w52 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w53 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w54 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w55 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w56 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w57 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w58 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w59 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w60 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w61 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w62 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w63 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w64 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w65 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w66 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w67 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w68 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w69 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w70 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w71 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w72 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w73 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w74 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w75 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w76 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w77 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w78 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w79 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w80 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w81 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w82 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w83 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w84 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w85 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w86 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w87 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w88 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w89 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w90 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w91 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w92 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w93 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w94 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w95 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w96 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w97 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w98 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w99 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w100 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w101 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w102 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w103 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w104 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w105 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w106 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w107 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w108 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w109 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w110 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w111 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w112 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w113 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w114 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w115 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w116 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w117 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w118 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w119 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w120 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w121 \\\"}\"]",
+          "created_at": 1796312904059,
+          "updated_at": 1796312916059
+        }
+      ]
+    },
+    "cf_agents_streams": {
+      "cols": [
+        {
+          "name": "stream_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "tag",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "chunk_count",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "closed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "stream_id": "RScC0IX3_qV8ASHskMOOJ",
+          "state": "streaming",
+          "tag": "open-long",
+          "metadata": "{\"cfChat\":1,\"originMessageIds\":[\"u-open-long\"]}",
+          "error_message": null,
+          "chunk_count": 0,
+          "created_at": 1796312903959,
+          "updated_at": 1796312903959,
+          "closed_at": null
+        }
+      ]
+    },
+    "cf_agents_task_runs": {
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "definition",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retain",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "1",
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "generation",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "wait_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "cancel_requested",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "cancel_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "settled_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_task_steps": {
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "step_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_workflows": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "workflow_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "workflow_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_think_action_ledger": {
+      "cols": [
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "action_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "tool_call_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_think_action_pending_approvals": {
+      "cols": [
+        {
+          "name": "execution_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "action_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "tool_call_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_json",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "descriptor_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "execution_id": "actpause_f17b23bd-8b53-41c1-8fb0-e521652f4d00",
+          "action_name": "pauseAction",
+          "tool_call_id": "call_f8e6b93b",
+          "request_id": "req-1gsbc6xv",
+          "input_json": "{\"message\":\"hi\"}",
+          "descriptor_json": "{\"requestId\":\"req-1gsbc6xv\",\"toolCallId\":\"call_f8e6b93b\",\"action\":\"pauseAction\",\"summary\":\"Approve pause action\",\"input\":{\"message\":\"hi\"},\"permissions\":[],\"kind\":\"durable-pause\"}",
+          "created_at": 1796312861396
+        }
+      ]
+    },
+    "cf_think_scheduled_tasks": {
+      "cols": [
+        {
+          "name": "owner_key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "task_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "schedule_hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "task_hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "schedule_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "next_run_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_think_submissions": {
+      "cols": [
+        {
+          "name": "submission_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "stream_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "messages_json",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "messages_applied_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result_status",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "output_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 2,
+      "rows": [
+        {
+          "submission_id": "sub-6m6w8lbm",
+          "idempotency_key": null,
+          "request_id": "sub-6m6w8lbm",
+          "stream_id": null,
+          "status": "completed",
+          "messages_json": "[{\"id\":\"m-sub-6m6w8lbm\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"a submitted question\"}]}]",
+          "metadata_json": null,
+          "error_message": null,
+          "created_at": 1796312857593,
+          "messages_applied_at": 1796312857960,
+          "started_at": 1796312857803,
+          "completed_at": 1796312858182,
+          "result_status": null,
+          "output_json": null,
+          "message_id": "3ee878b6-084b-4d2f-928e-b51efb0081b9"
+        },
+        {
+          "submission_id": "open-sub",
+          "idempotency_key": null,
+          "request_id": "open-sub",
+          "stream_id": null,
+          "status": "running",
+          "messages_json": "[{\"id\":\"m-open-sub\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"a submission queued behind it\"}]}]",
+          "metadata_json": null,
+          "error_message": null,
+          "created_at": 1796312906417,
+          "messages_applied_at": null,
+          "started_at": 1796312906555,
+          "completed_at": null,
+          "result_status": null,
+          "output_json": null,
+          "message_id": null
+        }
+      ]
+    },
+    "think_config": {
+      "cols": [
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "value",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    }
+  },
+  "kv": {
+    "cf:chat-recovery:progress": 14,
+    "cf_agents:mcp_schema_version": 1,
+    "cf_agents:queue_schema_version": 1,
+    "cf_agents:schedules_schema_version": 2,
+    "cf_agents:schema_version": 14,
+    "cf_agents:sessions_schema_version": 1,
+    "cf_agents:state_schema_version": 1,
+    "cf_agents:streams_schema_version": 2,
+    "cf_agents:tasks_schema_version": 1,
+    "cf_agents_facet_name": "gf-fthink",
+    "cf_agents_is_facet": true,
+    "cf_agents_parent_path": [
+      {
+        "className": "ProbeHub",
+        "name": "h-gf-fthink"
+      }
+    ],
+    "cf_think_action_ledger:last_swept_at": 1796312855218,
+    "cf_think_action_pending_approvals:last_swept_at": 1796312855218
+  },
+  "alarm": null,
+  "rowsAreComplete": true,
+  "source": "probes/audit-shell/rb/gf-fthink-rel.json (audit-shell; written by the release build of its probe: agents 0.34.0, think 0.24.0, ai-chat 0.12.3): a Think that was a SUB-AGENT of a hub: 12 session messages, one parked approval, no fiber rows."
+}

@@ -1,4 +1,5 @@
 import type { Agent } from "./index";
+import { backoffDelay } from "./retries";
 import { camelCaseToKebabCase } from "./utils";
 
 const namespaceMapCache = new WeakMap<
@@ -159,17 +160,6 @@ function isRetryableDurableObjectError(error: unknown): boolean {
   return typed.retryable === true && typed.overloaded !== true;
 }
 
-function routingRetryDelayMs(
-  attempt: number,
-  options: ResolvedRoutingRetryOptions
-): number {
-  const upperBoundMs = Math.min(
-    options.maxDelayMs,
-    options.baseDelayMs * 2 ** (attempt - 1)
-  );
-  return Math.floor(Math.random() * upperBoundMs);
-}
-
 async function retryDurableObjectOperation<T>(
   operation: () => Promise<T>,
   context: RoutingRetryContext,
@@ -191,7 +181,11 @@ async function retryDurableObjectOperation<T>(
         throw error;
       }
 
-      const delayMs = routingRetryDelayMs(attempt, resolved);
+      const delayMs = backoffDelay(attempt, {
+        baseMs: resolved.baseDelayMs,
+        maxMs: resolved.maxDelayMs,
+        jitter: "full"
+      });
       try {
         await resolved.onRetry?.({
           error,
@@ -259,6 +253,12 @@ function resolveCorsHeaders(
  * Durable Object. The target may extend `Agent` or compose `Lifecycle`
  * directly into a plain `DurableObject`.
  *
+ * The prefix, binding and name must be the first segments of the pathname,
+ * with no empty segments among them, so `//agents/:binding/:name` and
+ * `/agents//:binding/:name` do not match. To check who may reach an Agent,
+ * use `onBeforeRequest` and `onBeforeConnect`, which receive the matched
+ * binding and name.
+ *
  * @param request - Incoming Worker request.
  * @param env - Worker environment containing Durable Object bindings.
  * @param options - Routing options.
@@ -302,15 +302,23 @@ export async function routeAgentRequest<Env>(
     string
   >;
   const prefixParts = (options?.prefix || "agents").split("/");
-  const parts = new URL(request.url).pathname.split("/").filter(Boolean);
-  const prefixMatches = prefixParts.every(
-    (part, index) => parts[index] === part
-  );
-  if (!prefixMatches || parts.length < prefixParts.length + 2) return null;
+  // The pathname starts with "/", so the route begins at the second segment.
+  // An empty segment anywhere up to the instance name (as in `//agents/...`
+  // or `/agents//binding/name`) is not a match: the route has to sit at the
+  // exact positions that a check on the raw pathname would read.
+  const parts = new URL(request.url).pathname
+    .split("/")
+    .slice(1, prefixParts.length + 3);
+  if (
+    parts.length < prefixParts.length + 2 ||
+    parts.some((part) => part === "") ||
+    !prefixParts.every((part, index) => parts[index] === part)
+  ) {
+    return null;
+  }
 
   const namespaceName = parts[prefixParts.length];
   const name = parts[prefixParts.length + 1];
-  if (!name || !namespaceName) return null;
 
   const boundNamespace = map[namespaceName];
   if (!boundNamespace) {
@@ -400,18 +408,21 @@ export async function getAgentByName<
     ? namespace.jurisdiction(options.jurisdiction)
     : namespace;
   const id = target.idFromName(name);
-  const stub = target.get(id, durableObjectGetOptions(options));
 
-  // SAFETY: Agent exposes this internal initializer specifically for native
-  // RPC calls, which bypass the lifecycle-installed fetch handler.
-  const lifecycleStub = stub as unknown as {
-    __unsafe_ensureInitialized(props?: Props): Promise<void>;
-  };
-  await retryDurableObjectOperation(
-    () => lifecycleStub.__unsafe_ensureInitialized(options?.props),
+  // A new stub per attempt: a reset of the object (the retryable case)
+  // leaves the stub that saw it broken, so retrying through it fails again.
+  return await retryDurableObjectOperation(
+    async () => {
+      const stub = target.get(id, durableObjectGetOptions(options));
+      // SAFETY: Agent exposes this internal initializer specifically for
+      // native RPC calls, which bypass the lifecycle-installed fetch handler.
+      const lifecycleStub = stub as unknown as {
+        __unsafe_ensureInitialized(props?: Props): Promise<void>;
+      };
+      await lifecycleStub.__unsafe_ensureInitialized(options?.props);
+      return stub;
+    },
     { name },
     options?.routingRetry
   );
-
-  return stub;
 }

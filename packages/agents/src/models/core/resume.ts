@@ -59,24 +59,49 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   return out;
 }
 
-/** Index just past the last `\n\n` in `buffer`, or -1 when none is complete. */
-function lastEventBoundary(buffer: Uint8Array): number {
-  for (let i = buffer.length - 2; i >= 0; i--) {
-    if (buffer[i] === 0x0a && buffer[i + 1] === 0x0a) return i + 2;
+const CR = 0x0d;
+const LF = 0x0a;
+
+/**
+ * Length of the event separator starting at `i`, or 0 when none does. The
+ * separators are the ones AI Gateway splits a run's events by, so `from`
+ * matches its count: `\r\n\r\n`, `\r\n\n`, `\n\r\n`, `\n\n` and `\r\r`.
+ * Gemini's Generate Content stream uses `\r\n\r\n`. No separator is a prefix
+ * of another, so a match never depends on bytes not yet received.
+ */
+function separatorAt(buffer: Uint8Array, i: number): number {
+  if (buffer[i] === CR) {
+    if (buffer[i + 1] === CR) return 2;
+    if (buffer[i + 1] !== LF) return 0;
+    if (buffer[i + 2] === LF) return 3;
+    return buffer[i + 2] === CR && buffer[i + 3] === LF ? 4 : 0;
   }
-  return -1;
+  if (buffer[i] === LF) {
+    if (buffer[i + 1] === LF) return 2;
+    return buffer[i + 1] === CR && buffer[i + 2] === LF ? 3 : 0;
+  }
+  return 0;
 }
 
-/** Complete SSE events in `buffer`: `\n\n` terminators, counted once each. */
-function countEvents(buffer: Uint8Array): number {
+/**
+ * The complete SSE events at the front of `buffer`: how many, and the index
+ * just past the last. Each is split at the first separator after the one
+ * before, as AI Gateway splits them.
+ */
+function completeEvents(buffer: Uint8Array): { count: number; end: number } {
   let count = 0;
-  for (let i = 0; i + 1 < buffer.length; i++) {
-    if (buffer[i] === 0x0a && buffer[i + 1] === 0x0a) {
-      count++;
+  let end = 0;
+  for (let i = 0; i < buffer.length;) {
+    const length = separatorAt(buffer, i);
+    if (length === 0) {
       i++;
+    } else {
+      i += length;
+      end = i;
+      count++;
     }
   }
-  return count;
+  return { count, end };
 }
 
 /**
@@ -169,12 +194,11 @@ export function resumableBody(
             }
             if (value === undefined || value.length === 0) continue;
             pending = concat(pending, value);
-            const boundary = lastEventBoundary(pending);
-            if (boundary > 0) {
-              const complete = pending.slice(0, boundary);
-              controller.enqueue(complete);
-              delivered += countEvents(complete);
-              pending = pending.slice(boundary);
+            const { count, end } = completeEvents(pending);
+            if (count > 0) {
+              controller.enqueue(pending.slice(0, end));
+              delivered += count;
+              pending = pending.slice(end);
             }
           }
         } catch (error) {

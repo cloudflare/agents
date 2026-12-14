@@ -1,0 +1,2 @@
+{"action":"LiveFail","state":{"run":"backoff","events":["detected","attempt","scheduled"],"reports":0}}
+{"action":"Recover","params":{"decision":"decline"},"state":{"run":"ended","events":["detected","attempt","scheduled","skipped"],"reports":1}}

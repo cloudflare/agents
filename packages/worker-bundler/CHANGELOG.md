@@ -1,5 +1,11 @@
 # @cloudflare/worker-bundler
 
+## 0.2.7
+
+### Patch Changes
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Python packages with native extensions get wheels for the Python the compatibility date picks, not always 3.12.
+
 ## 0.2.6
 
 ### Patch Changes

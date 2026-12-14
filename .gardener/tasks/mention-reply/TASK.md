@@ -18,7 +18,6 @@ tools:
   - repository.merge_base
 effects:
   - issue.comment.create
-  - issue.comment.update
   - issue.label.add
   - issue.label.remove
   - issue.close
@@ -34,6 +33,8 @@ effects:
   - pull_request.reviewer.remove
   - pull_request.update
   - pull_request.update_branch
+  - pull_request.review_comment.reply
+  - pull_request.review_thread.resolve
   - pull_request.open
   - pull_request.open_draft
   - discussion.comment.create
@@ -52,6 +53,7 @@ limits:
   max-tool-calls: 200
   input-tokens: 400000
   output-tokens: 200000
+  max-effect-operations: 25
 ---
 A maintainer mentioned you in a comment. Do what they ask, using only the effects this task
 declares, then reply once on the same thread: `issue.comment.create` for an issue,
@@ -87,8 +89,12 @@ Your reply:
 3. Check your change before committing it, the way CI does:
    - This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a fresh
      shell, so run every Node command through
-     `npx -y -p node@24 -p pnpm@11.19.0 -- <command>`, for example
-     `npx -y -p node@24 -p pnpm@11.19.0 -- pnpm install --frozen-lockfile`.
+     `npx -y -p node@24 -p pnpm@<version> -- <command>`, where `<version>` is the pnpm version in
+     the root `package.json` `packageManager` field, for example
+     `npx -y -p node@24 -p pnpm@<version> -- pnpm install --frozen-lockfile`.
+   - A command is killed after 30 seconds unless you pass `timeoutMs`. Give every install, build,
+     check and test command `timeoutMs: 600000` (the maximum), and pipe its output through
+     `tail -n 80`; the exit status, not the shortened output, says whether it passed.
    - Install once, then format what you touched with `pnpm exec oxfmt <files>`.
    - Run `pnpm run build`, then `pnpm run check`, from the repository root. `AGENTS.md`
      requires `check` before any change is done. Both must pass.
@@ -130,12 +136,22 @@ checkout, run the relevant checks, and commit it with `commit.create` to the pul
 with `expectedHeadSha` set to its head. Do not open a separate pull request for it. You can only
 push to pull requests from this repository, not forks.
 
+- If the change makes the pull request's description wrong, rewrite it with `pull_request.update`
+  **before** the commit: that step checks the pull request is still at the checked-out head, which
+  fails once your own commit has moved it.
+- If the comment asks you to address review threads, answer each one you dealt with after the
+  commit: reply with `pull_request.review_comment.reply` (its `commentId` is the `fullDatabaseId`
+  of a comment in the thread, as the decimal string GitHub returns), and resolve with `pull_request.review_thread.resolve` only the threads
+  your commit fixed. Answer at most 10 threads, and say in your reply if more remain.
+- So add the steps in this order: the description, the commit, the thread replies and resolves,
+  then your reply.
+
 **Merge conflicts.** When asked to fix a pull request's conflicts or to merge its base branch in,
 call `repository.merge_base` before changing anything. Resolve every file it lists as conflicted,
 keeping the intent of both sides, run the relevant checks, and commit the merge with `commit.merge_base`, using the values it returned. If a conflict needs a decision only a person can make, or the tool
 refuses, change nothing and explain why in your reply. Never rebase, reset or push with git.
 
-Commits you push do not start the pull request's checks; say so in your reply.
+CI on a commit you push waits for a maintainer to approve it; say so in your reply.
 
 **Rebasing.** Only when explicitly asked to rebase a pull request, use
 `pull_request.update_branch` with `method` `rebase`, using its current head and base. It fails on

@@ -47,7 +47,7 @@ export class MyAgent extends Think<Env> {
     // Resolved via Think's built-in workers-ai-provider off the `AI` binding.
     // Use a "@cf/..." id for Workers AI, or a "provider/model" slug like
     // "openai/gpt-5.5" to route through AI Gateway.
-    return "@cf/moonshotai/kimi-k2.7-code";
+    return "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
   }
 }
 
@@ -400,7 +400,6 @@ path.
 | `getSystemPrompt()`        | `"You are a helpful assistant."` | Instructions at the top of the system prompt, above context blocks. The default is used only with no context blocks                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `getTools()`               | `{}`                             | AI SDK `ToolSet` for the agentic loop                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `getScheduledTasks()`      | `{}`                             | Code-declared recurring prompts or handlers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `getScheduledTasksScope()` | `"root"`                         | Which instances arm the declared tasks — `"root"` (top-level agent only) or `"all"` (sub-agents too)                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `getDefaultTimezone()`     | `undefined`                      | Default timezone for wall-clock scheduled tasks                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `getMessengers()`          | `{}`                             | Messenger ingress and delivery declarations — see [Messengers](./messengers.md)                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `getActions()`             | `{}`                             | Server actions (idempotency, approvals, authorization) compiled into tools — see [Actions](./actions.md)                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -421,7 +420,7 @@ path.
 | `waitForMcpConnections`    | `false`                          | Wait for MCP servers before inference                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `chatRecovery`             | Always on                        | Durable recovery configuration. See [`ChatRecoveryConfig`](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md#stream-recovery) for all options and defaults.                                                                                                                                                                                                                                                                                                                                         |
 | `chatStreamStallTimeoutMs` | `0` (off)                        | Opt-in inactivity watchdog: abort a turn whose model stream produces no chunk for this long (measures the gap between chunks, including tool execution — set above your slowest model TTFT + tool, e.g. `120_000`). Emits a `chat:stream:stalled` event; the stall routes into bounded recovery (see below) instead of an infinite spinner, and only terminalizes once the budget is exhausted. Override per-turn via `TurnConfig.chatStreamStallTimeoutMs` (returned from `beforeTurn`) for a turn with a known-slow tool. |
-| `contextOverflow`          | `undefined`                      | Opt-in mid-turn context-overflow handling: `{ reactive?, maxRetries?, proactive? }`. Requires `classifyChatError` + a session compaction function. See [Context-window overflow recovery](#context-window-overflow-recovery).                                                                                                                                                                                                                                                                                               |
+| `contextOverflow`          | `undefined`                      | Opt-in mid-turn context-overflow handling: `{ reactive?, maxRetries?, proactive? }`. Requires a session compaction function. See [Context-window overflow recovery](#context-window-overflow-recovery).                                                                                                                                                                                                                                                                                                                     |
 
 ### AI Gateway options
 
@@ -584,7 +583,10 @@ Outside Think, import it from `agents/skills/runner`. It is a separate entry
 point because it loads `just-bash` and `@cloudflare/codemode`.
 
 The runner runs JavaScript, Python, and Bash scripts under `scripts/`. Python
-runs as Python Dynamic Workers and Bash runs through `just-bash`. There is no
+runs as Python Dynamic Workers and Bash runs through `just-bash`. `just-bash`
+is an optional peer dependency that the runner loads when a Bash script runs:
+install it if your skills have Bash scripts. A Worker that extends Think
+bundles without it. There is no
 in-Worker bundler: a JavaScript script must be one self-contained module, so
 compile TypeScript or multi-file scripts (for example with esbuild) before
 storing the skill.
@@ -617,6 +619,8 @@ Network access, tools, and workspace writes are opt-in. The default timeout is
 
 Think always wraps chat turns in recoverable fibers. If the Durable Object is evicted mid-stream, Think reconstructs any buffered chunks, persists partial output, and schedules either a continuation of the assistant turn or a retry of the unanswered user turn. A continuation streams into the interrupted assistant message, so the recovered answer stays one message. An interrupted regeneration recovers on its own branch, beside the response it replaces. `chatRecovery = false` is no longer supported; assign an object only to tune recovery.
 
+A continuation is a new model call, and with no output limit set a reasoning model can spend the provider's default budget on reasoning and add no text, so where that matters, return a `maxOutputTokens` from [`beforeTurn`](./lifecycle-hooks.md#turnconfig).
+
 A stream-stall watchdog abort (`chatStreamStallTimeoutMs`, above) is treated as just another interruption and routes into this same bounded path. Think calls `onChatRecovery` (see below), preserves the settled partial, and schedules a continuation, so a transient hang recovers automatically. If the stall happens before the model produces its first chunk, there is no partial to continue, so Think retries the unanswered user message instead. A persistently hanging provider exhausts the budget and terminalizes through the **same** exhaustion handling as a deploy/eviction interruption: `onExhausted` fires, the `chat:recovery:exhausted` event is emitted, and the configured `terminalMessage` is shown (not a raw stall error).
 
 For a stall, `onChatRecovery` runs while the turn is still live. `recoveryData` is the latest value the turn passed to `this.stash()`, and `createdAt` is when the turn started. Returning `{ continue: false }` ends the turn as interrupted, and `{ persist: false }` discards the partial unless it holds settled tool results. `recoveryKind` describes the partial the hook was shown: if the hook discards it, or it holds nothing Think persists, the user's message is the latest message again and Think retries that turn instead of continuing. A `chat()` caller receives `onInterrupted()` for the stalled attempt, because the recovered answer arrives later through the transcript rather than through its callback.
@@ -646,9 +650,43 @@ export class MyAgent extends Think<Env> {
 
 The same recovery events are available through `agents/observability` on the `chat` channel. Transcript repairs are emitted on the `transcript` channel.
 
+#### A server tool a restart cut off
+
+A server tool whose call a restart cut off is not run again by default. When the turn recovers, the model is told the call was interrupted and may or may not have taken effect, and it decides what to do next. This keeps a payment, an email or any other side effect from happening twice without the model knowing.
+
+A tool that is safe to run twice, such as a read or an idempotent write, can opt into running again after a restart. Mark it with `recovery: "rerun"`:
+
+```typescript
+import { tool } from "ai";
+import { z } from "zod";
+
+export class MyAgent extends Think<Env> {
+  getTools() {
+    return {
+      lookup: {
+        ...tool({
+          description: "Look up an order",
+          inputSchema: z.object({ id: z.string() }),
+          execute: async ({ id }) => this.env.ORDERS.get(id)
+        }),
+        recovery: "rerun"
+      }
+    };
+  }
+}
+```
+
+Calls the conversation moved past (an approval that was never given, an approved call that never ran, a client tool that was never answered) are repaired as described below; `recovery` does not change them.
+
 #### Repairing interrupted tool calls
 
 When a turn is interrupted mid-flight, the transcript can contain a tool call with no settled result. Before the next provider call, Think repairs each such call so the model does not silently re-run it and the provider does not reject the transcript with `AI_MissingToolResultsError`. The default flips the interrupted call to an errored tool result, so the record survives and conversion still has a tool result for it.
+
+This covers a client tool call or approval request the user never answered before sending a new message, and a call the user approved that never ran. The error text says which: a client tool "may still have run", an unanswered approval "did not run". A result that arrives for a settled call is ignored, so make a client tool with side effects safe to run twice. A continuation turn keeps the calls in the message it continues that a client can still answer. While there is one, `continueLastTurn()` changes nothing and returns `{ requestId: "", status: "skipped", reason: "awaiting-client" }` without calling the model, and the client's answer starts the continuation.
+
+The same repair removes the reasoning a reply ends in. A reply cut off right after the model's reasoning would otherwise fail every later request on Anthropic, which rejects an assistant message whose final block is a thinking block.
+
+A reply that holds nothing once that reasoning is gone (it was cut off while the model was still reasoning) is not stored, and one that is already stored is removed. Refer to [A reply that holds nothing](../agents/client-tools-continuation.md#a-reply-that-holds-nothing).
 
 Override `repairInterruptedToolPart` to customize the repaired shape. The common case is a client-resolved tool — for example an `ask_user` question that has no server `execute` and is normally answered by the user's next message. Converting it to a plain text part lets the model treat it as ordinary conversation rather than a tool error, and keeps the question verbatim through compaction:
 
@@ -677,26 +715,22 @@ This runs during transcript repair — before the repaired transcript is persist
 
 [Compaction](https://github.com/cloudflare/agents/blob/main/docs/agents/sessions.md#compaction) is checked **between turns** — `compactAfter()` runs after each `appendMessage()`. But a single long, tool-heavy turn grows the prompt step by step inside one `streamText` loop and can exceed the model's context window **mid-turn**, before the next pre-turn check. The provider then rejects the request (`"prompt is too long"`, `context_length_exceeded`), and the turn would otherwise die terminally.
 
-Think recovers from this with two opt-in, provider-agnostic layers, both configured through the `contextOverflow` property. Both are off by default, so existing behavior is unchanged. Both reuse your session's compaction function, so they require a `configureSession()` with `onCompaction()` configured. Both require [`classifyChatError`](./lifecycle-hooks.md#classifychaterror) to tell Think which errors are overflows — Think ships no provider-specific matching in core.
+Think recovers from this with two opt-in, provider-agnostic layers, both configured through the `contextOverflow` property. Both are off by default, so existing behavior is unchanged. Both reuse your session's compaction function, so they require a `configureSession()` with `onCompaction()` configured. Think recognises the common providers' context-window errors (Anthropic, OpenAI, Google, Bedrock, Mistral, Workers AI) by itself; override [`classifyChatError`](./lifecycle-hooks.md#classifychaterror) to classify errors it does not know, and your classification wins.
 
-**1. Reactive backstop — `contextOverflow.reactive`.** When a turn fails with an error you classify as `"context_overflow"`, Think discards the truncated partial, runs `session.compact()`, and re-runs the turn from the compacted history. The partial is not persisted: the turn restarts from scratch, so keeping the cut-off assistant message would orphan it beside the recovered answer. It is bounded by `contextOverflow.maxRetries` (default `1`); if compaction cannot shorten history or the budget is spent, the overflow surfaces terminally through `onChatError` with `classification: "context_overflow"` — it never loops or ends silently.
+**1. Reactive backstop — `contextOverflow.reactive`.** When a turn fails with a context-overflow error, Think discards the truncated partial, runs `session.compact()`, and re-runs the turn from the compacted history. The partial is not persisted: the turn restarts from scratch, so keeping the cut-off assistant message would orphan it beside the recovered answer. It is bounded by `contextOverflow.maxRetries` (default `1`); if compaction cannot shorten history or the budget is spent, the overflow surfaces terminally through `onChatError` with `classification: "context_overflow"` — it never loops or ends silently.
 
 ```typescript
-import { Think, defaultContextOverflowClassifier } from "@cloudflare/think";
+import { Think } from "@cloudflare/think";
 
 export class MyAgent extends Think<Env> {
   override contextOverflow = { reactive: true };
-
-  // The bundled classifier covers the common providers (Anthropic, OpenAI,
-  // Google, Bedrock, …). Assign it directly, or write your own.
-  override classifyChatError = defaultContextOverflowClassifier;
 }
 ```
 
 **2. Proactive guard — `contextOverflow.proactive`.** Heads off the provider error before it happens. Before each step, Think reads the previous step's model-reported `usage.inputTokens` (provider-agnostic) and, if it crosses `maxInputTokens * (headroom ?? 0.9)`, compacts in place and feeds the recompacted history into the upcoming step. If a provider omits `inputTokens`, it falls back to `usage.totalTokens` (a safe over-approximation — it compacts slightly early rather than missing the threshold). It compacts at most `proactive.maxCompactions` times per turn (default `1`) — independent of the reactive `maxRetries` budget — so a history that cannot shorten does not compact on every step.
 
 ```typescript
-import { Think, defaultContextOverflowClassifier } from "@cloudflare/think";
+import { Think } from "@cloudflare/think";
 
 export class MyAgent extends Think<Env> {
   override contextOverflow = {
@@ -704,8 +738,6 @@ export class MyAgent extends Think<Env> {
     // Compact mid-turn once a step approaches 90% of a 200K window.
     proactive: { maxInputTokens: 200_000 }
   };
-
-  override classifyChatError = defaultContextOverflowClassifier;
 }
 ```
 
@@ -726,8 +758,8 @@ export class MyAgent extends Think<Env> {
   getModel() {
     const tier = this.getConfig<MyConfig>()?.modelTier ?? "fast";
     const models = {
-      fast: "@cf/moonshotai/kimi-k2.7-code",
-      capable: "@cf/meta/llama-4-scout-17b-16e-instruct"
+      fast: "@cf/qwen/qwen3.8-27b",
+      capable: "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
     };
     return models[tier];
   }
@@ -762,8 +794,8 @@ export class MyAgent extends Think<Env> {
 
 Use `getScheduledTasks()` when code should create recurring Think turns or
 deterministic scheduled handlers. Think reconciles the declarations on startup,
-stores a durable one-shot schedule for the next occurrence, and re-arms the next
-occurrence after each run.
+keeps one pending occurrence per task, and arms the next occurrence after each
+run.
 
 ```typescript
 import { Think } from "@cloudflare/think";
@@ -822,36 +854,18 @@ work such as creating a Workflow run or writing a run ledger. Delivery is
 at-least-once; use `idempotencyKey` or `occurrenceKey` for your own durable
 idempotency.
 
-Declared tasks are armed on the **root agent only**. Because
-`getScheduledTasks()` is normally a static declaration, it returns the same
-tasks on every instance of the class, so arming it on sub-agents as well would
-dispatch each occurrence once per live sub-agent on top of the root. Override
-`getScheduledTasksScope()` to return `"all"` when a class genuinely declares
-different tasks per sub-agent — each sub-agent then owns an independent
-schedule.
+Declared tasks are armed on the agent that declares them, a sub-agent
+included: each sub-agent arms its own, and its root wakes it when one is due.
+To run a schedule once for many sub-agents, declare the task on the root.
 
-```typescript
-export class PerUserAgent extends Think<Env> {
-  getScheduledTasksScope() {
-    return "all" as const;
-  }
-
-  async getScheduledTasks(): Promise<ThinkScheduledTasks> {
-    const reminder = await this.getReminderForThisUser();
-    return reminder ? { reminder } : {};
-  }
-}
-```
-
-Static declarations reconcile on startup. If `getScheduledTasks()` reads
-product-owned data that can change while the Durable Object is live, call
-`internal_reconcileScheduledTasks()` after updating that data. During
-reconciliation Think records the task row before creating the underlying Agent
-schedule, so a missing `schedule_id` is only a pending reconcile state and is
-repaired on the next reconcile. The task `retry` option retries the prompt or
-handler action before the failure is logged. The next occurrence is still
-scheduled after the action succeeds or exhausts its retries, so failed
-occurrences do not block future runs.
+Each task is one durable job holding its next occurrence. Static declarations reconcile on startup. A changed schedule, timezone or
+`retry` re-arms the task from now; a changed prompt, handler or `metadata`
+keeps the pending occurrence. If `getScheduledTasks()` reads product-owned data
+that can change while the Durable Object is live, call
+`internal_reconcileScheduledTasks()` after updating that data. The task `retry`
+option retries the prompt or handler action before the failure goes to
+`onError()`. The next occurrence is still scheduled after the action succeeds
+or exhausts its retries, so failed occurrences do not block future runs.
 
 ## Fetch tool
 
@@ -905,7 +919,7 @@ You do not need new machinery to gate egress per call: `beforeToolCall` can `blo
 
 ## Session and context
 
-Think splits conversation storage from prompt assembly. [`agents/sessions`](https://github.com/cloudflare/agents/blob/main/docs/agents/sessions.md) stores messages; [`agents/context`](https://github.com/cloudflare/agents/blob/main/docs/agents/context.md) builds the system prompt. Think wires both during `onStart`.
+Think splits conversation storage from prompt assembly. [`agents/sessions`](https://github.com/cloudflare/agents/blob/main/docs/agents/sessions.md) stores messages; [context](./context.md) builds the system prompt and records on the session what each turn was sent. Think wires both during `onStart`.
 
 `configureSession()` configures the default session handle: compaction and search.
 
@@ -946,9 +960,54 @@ export class MyAgent extends Think<Env> {
 }
 ```
 
-A block declared without a `provider` is auto-wired to durable per-agent SQLite, so `memory` above is writable through the `set_context` tool with no extra wiring. The frozen system prompt is always persisted, so there is nothing to opt into: a cold wake reuses the exact prompt string the model already cached.
+A block declared without a `provider` is auto-wired to durable per-agent SQLite, so `memory` above is writable through the `set_context` tool with no extra wiring. The transcript records the system prompt each turn was sent with, so there is nothing to opt into: a cold wake reuses the exact prompt the model already cached. A changed `whenChanged: "remind"` block is delivered once, after the user message of the turn that noticed it, and stays there in later requests. See [Context](./context.md).
 
 The assembled blocks are available as `this.context` once the Lifecycle has started.
+
+### Upgrading from 0.24
+
+- **A tool that finishes after its tab closed keeps its result.** When the browser tab that started a turn closes while a server tool is running, the tool runs to its end and its result is stored. Before, the call was stored as interrupted (an error), although the tool had run. Code that treated such an error as "the tool did not run" now sees the tool's output.
+
+- **A recovered turn keeps its request id and ends once.** When Think recovers a turn after a restart, the reply goes on streaming under the request id it started with, and the tab gets one `done` frame for it at the end. Before, the tab saw the request end as aborted and the recovered reply arrive under a new request id. If your app has its own WebSocket client, do not wait for a new request id after a recovery: keep listening on the original one until its `done` frame.
+
+- **A continued reply is one message.** When a reply goes on after a client tool result, an approval or a durable pause's outcome, the rest is added to the same assistant message; it used to start a second one, and a client tool's continuation moved into it when the turn ended. A UI that counts messages or keys on their ids sees one message per reply. Conversations stored before the upgrade keep their two messages and still render.
+
+- **A waiting submission reads `pending`.** A submission accepted while another turn runs reads `pending` until its own turn starts, as [Programmatic submissions](./programmatic-submissions.md) says. Before, it read `running` from the moment Think picked it up, also while it still waited. Code that treats `running` as "the model is being asked" is now right; `onSubmissionStatus` for one cancelled while it waited reports `pending`, then `aborted`.
+
+- **`cancelSubmission()` says what the submission wrote.** `messagesApplied` is `false` for a submission cancelled before it stored anything, also when a message with the same id was already in the conversation. Before, a message that was already there counted. If you retry on `messagesApplied: false`, that retry now happens in this case too.
+
+- **A submission ends when its recovery hook throws.** If `onChatRecovery` throws while Think recovers a submission's turn after a restart, the submission ends `error`. Before, it stayed `running` for good. A caller waiting on it gets an answer.
+
+- **A reply streaming during the upgrade continues.** If a reply was streaming when your agent was upgraded, Think keeps the text already streamed and continues the reply under the same request id (a submission's reply: under its submission id): at once for a chat turn, and, when the turn was a submission, after a wait of the same length as a redeploy of the previous release takes (seconds to under a minute for an ordinary reply, in our runs).
+
+- **A tab that returns after a reply ended in an error is sent the stored messages.** They hold the partial reply; the error follows. Before, the reply's chunks were replayed first. The screen is the same. A client of your own that rebuilt the reply from replayed chunks reads it from the message list instead.
+
+- **`continueLastTurn()` leaves a waiting call waiting.** While the latest reply waits on a client tool result or an approval, `continueLastTurn()` changes nothing and returns `{ status: "skipped", reason: "awaiting-client" }`; the client's answer starts the continuation. Before, it called the model again and the waiting call ended as an error. If you called it to move such a reply on, answer or reject the call instead.
+
+- **`this.context` is a `Context`.** It takes every call it took before (`getBlock`, `setBlock`, `appendToBlock`, `addBlock`, `removeBlock`, `reminder`, `freezeSystemPrompt`, `refreshSystemPrompt`, `tools`). If your code names its type, write `Context` where it says `ContextBlocks`; both come from `agents/context`. Nothing else changes.
+
+- **`recovery: "rerun"` is new.** A server tool whose call a restart cut off is not run again, as before: the call is stored as an error and the model is told it was interrupted. A tool that is safe to repeat can now opt into running again; see [A server tool that a restart cut off](#a-server-tool-a-restart-cut-off).
+
+- **Rate limits and provider outages are retried.** Think reads a provider's 429, 408, 5xx or 529 itself and retries the turn within the `chatRecovery` budget, honouring `Retry-After` up to 60 s. Before, such a turn ended with the error unless `classifyChatError` named it. To fail one at once, return `"fatal"` for it from `classifyChatError`.
+
+- **`saveMessages()` on a turn that stalls.** It resolves when recovery has finished the reply, with how it ended. Before, it resolved `aborted` at the stall while recovery went on to finish the reply.
+
+- **A request delivered twice while its reply streams is answered once.** Before, it was answered twice.
+
+- **An old durable pause is dropped.** A durable pause that has waited for its approval longer than `actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent starts; 0.24 kept it across a restart. Set it to `false` to keep them. See [Actions](./actions.md).
+- **A workflow is told after a reset.** An agent reset (not a deploy) in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the reset and the workflow is told. A workflow 0.24 already left waiting this way is not repaired by the upgrade.
+- **An approval sent while the reply still streams is kept.** An approval or a denial sent while the reply that asked for it is still streaming is kept when the agent restarts before that reply is stored. On 0.24 it was lost: the call went back to waiting for approval, or sometimes ended as an error, and the tool never ran.
+- **The current AI SDK 7.x releases.** Think's Workers and React tests, and its recorded messenger replays, pass on `ai` 7.0.188 and `@ai-sdk/react` 4.0.193 (the newest when this was measured). On them 0.24 left a paused `execute` execution `input-available` after an approval or a rejection, and `chat()` client tools failed over RPC. Both work on this release.
+
+#### What the upgrade costs
+
+An agent's first start after the upgrade carries the previous release's rows over once.
+
+Afterwards the agent's storage is what an agent created on this release has, except that three of the previous release's tables stay, empty: `cf_agents_runs`, `cf_agents_fibers` and `cf_agents_facet_runs`. In a sub-agent, more of the previous release's tables stay.
+
+#### Rolling back
+
+Rolling back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 0.12, `@cloudflare/think` 0.24) after this one has run is not supported.
 
 ### Upgrading from 0.17
 
@@ -967,7 +1026,7 @@ Think's `this.messages` getter reads directly from the Session tree. Compaction 
 
 ### Message storage
 
-Sessions stores MESSAGES; it is not a file store. A message rides in one SQLite row until its serialized JSON exceeds the 1.5 MiB row budget; a message larger than that is split across continuation rows and reassembled on read, byte for byte. Nothing is truncated and no message is too large to store, so there is no size error to handle and nothing to configure. Splitting never reclaims database space — the continuation rows live in the same Durable Object as the message — and Sessions imposes no upper bound on a single message, so a Durable Object's 10 GB ceiling is the real bound on how much one conversation can hold and bounding untrusted input is the application's job. Files belong in the Workspace; put a reference to one in the message. This is a storage detail: it is invisible to the model, and it is unrelated to media eviction.
+Sessions stores MESSAGES; it is not a file store. A message rides in one SQLite row until its serialized JSON exceeds the 7.9 MB row budget; a message larger than that is split across continuation rows and reassembled on read, byte for byte. Nothing is truncated and no message is too large to store, so there is no size error to handle and nothing to configure. Splitting never reclaims database space — the continuation rows live in the same Durable Object as the message — and Sessions imposes no upper bound on a single message, so a Durable Object's 10 GB ceiling is the real bound on how much one conversation can hold and bounding untrusted input is the application's job. Files belong in the Workspace; put a reference to one in the message. This is a storage detail: it is invisible to the model, and it is unrelated to media eviction.
 
 ### Media eviction
 
@@ -987,7 +1046,7 @@ Startup hydration reads a recent window bounded by `hydrationByteBudget` (32 MiB
 
 ### Prompt caching
 
-Providers cache on a byte-identical prompt prefix, so a request only reads the cache up to the first byte that differs from an earlier request. Think keeps that prefix stable: the frozen system prompt is persisted, and each turn's first model request extends the previous request unless one of the context-reduction mechanisms rewrote history. Each mechanism rewrites the prefix on a bounded schedule:
+Providers cache on a byte-identical prompt prefix, so a request only reads the cache up to the first byte that differs from an earlier request. Think keeps that prefix stable: the transcript records the system prompt and every context change where it was delivered, and each turn's first model request extends the previous request unless one of the context-reduction mechanisms rewrote history. Each mechanism rewrites the prefix on a bounded schedule:
 
 | Mechanism            | What it rewrites                                                                   | How often the prefix changes                |
 | -------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -1041,7 +1100,7 @@ Think's workspace is a `Workspace` from [`@cloudflare/computer`](https://github.
 - Image and PDF reads stored by the old `read` tool replay as an error asking the model to read the file again.
 - Agent Skills (`agents/skills`) accept only a Computer Workspace, for both `skills.workspace()` and `skills.runner({ workspaceInstance })`. Relative paths in skill scripts resolve against `/workspace`.
 
-Files a Shell Workspace stored are not moved. [Migrating to `@cloudflare/computer`](../shell/migrating-to-computer.md) documents both storage schemas and a copy script.
+Files a Shell Workspace stored are not moved. [Migrating to `@cloudflare/computer`](https://github.com/cloudflare/agents/blob/main/docs/shell/migrating-to-computer.md) documents both storage schemas and a copy script.
 
 ## Dependencies
 
@@ -1070,6 +1129,7 @@ The Agent Skills parser, sources, and script runner live in
 - [Getting Started](./getting-started.md) — Build a Think agent step by step
 - [Lifecycle Hooks](./lifecycle-hooks.md) — `beforeTurn`, `beforeStep`, `onStepFinish`, `onChunk`, `onChatResponse`, and more
 - [Tools](./tools.md) — Workspace tools, code execution, extensions
+- [Context](./context.md) — Context blocks, memory, and what the model is sent (experimental)
 - [Actions](./actions.md) — Server actions with idempotency, approvals, authorization, and reply attachments
 - [Channels](./channels.md) — Per-channel policy, channel selection, and out-of-band notices
 - [Messengers](./messengers.md) — Chat SDK messenger ingress and delivery

@@ -1,11 +1,11 @@
 import { test, expect } from "@playwright/test";
 
 /**
- * E2E tests that make real LLM calls via Workers AI (@cf/moonshotai/kimi-k2.7-code).
+ * E2E tests that make real LLM calls via Workers AI, on the one test model (`scripts/test-model.ts`).
  * These verify the full streaming pipeline: streamText → SSE → WebSocket → client.
  *
  * Uses the AI binding configured in wrangler.jsonc -- no API key needed.
- * The only OpenAI usage is BadKeyAgent, which tests error handling with an invalid key.
+ * No provider key is used anywhere: BadKeyAgent's model fails offline.
  */
 
 const MessageType = {

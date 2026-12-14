@@ -1,5 +1,282 @@
 # @cloudflare/agents
 
+## 0.36.1
+
+### Patch Changes
+
+- [#4073](https://github.com/cloudflare/agents/pull/4073) [`aa82711`](https://github.com/cloudflare/agents/commit/aa82711f44ff27dede56e0ab59e370297109d866) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix channels reporting an interrupted answer when a Durable Object reset cut a response after a completed tool call and before any text (or after only blank text). The reader now waits for the response that continues the turn, so the user gets only the recovered reply.
+
+- [#4071](https://github.com/cloudflare/agents/pull/4071) [`cf6730d`](https://github.com/cloudflare/agents/commit/cf6730d361a54cd444bf82e08b38e312d49578f9) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `AgentClient.call()` re-sending a queued RPC on a later connection after it had already rejected (timeout or `close()`) while offline, which could run it twice.
+
+- [#4064](https://github.com/cloudflare/agents/pull/4064) [`f428f2c`](https://github.com/cloudflare/agents/commit/f428f2c19ff0622bcee4ab33ad93fa27c11cf58f) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `truncateOlderMessages()` and `truncateOlderToolResults()` splitting UTF-16 surrogate pairs, which left lone surrogates in truncated text.
+
+- [#4057](https://github.com/cloudflare/agents/pull/4057) [`572f4cc`](https://github.com/cloudflare/agents/commit/572f4ccea593f2f1fd31b42f28387bc056277d4c) Thanks [@github-actions](https://github.com/apps/github-actions)! - Join runs of `tool-input-delta` chunks before building a reply message, so a large streamed tool input no longer costs quadratic CPU and memory.
+
+- [#4069](https://github.com/cloudflare/agents/pull/4069) [`85b53f1`](https://github.com/cloudflare/agents/commit/85b53f1340d2e8a0daf3dfc412cc72f5e8cf4c45) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Support [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) beside Pi 1.9: the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.9.0 || ~1.10.0`, and the `agents` CLI bundles `@earendil-works/pi-tui` 1.10.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+- [#4068](https://github.com/cloudflare/agents/pull/4068) [`5c42ec0`](https://github.com/cloudflare/agents/commit/5c42ec0bc62955c805917ec9a055005a8d2b6b74) Thanks [@github-actions](https://github.com/apps/github-actions)! - Show the model why a tool call was rejected before it ran (invalid input or an unknown tool name) in the Think harness, instead of "An error occurred.". Other stream errors stay masked.
+
+## 0.36.0
+
+### Minor Changes
+
+- [#4042](https://github.com/cloudflare/agents/pull/4042) [`2479e92`](https://github.com/cloudflare/agents/commit/2479e9292d5bb3dced76e4d3404f254f1a7328ce) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move to [Pi 1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0): the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.9.0`, and the `agents` CLI bundles `@earendil-works/pi-tui` 1.9.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+### Patch Changes
+
+- [#4028](https://github.com/cloudflare/agents/pull/4028) [`fc135a7`](https://github.com/cloudflare/agents/commit/fc135a7c2e5b88c61ab154fce0f26c858b48b434) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Gemini 3 and later can continue a turn after another model's tool calls: agents sends Google's documented placeholder thought signature for function calls that have none. See [Thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures?generate-content=true).
+
+- [#4047](https://github.com/cloudflare/agents/pull/4047) [`437bc24`](https://github.com/cloudflare/agents/commit/437bc24e356ab45c5960a4bd3149ec042c79f733) Thanks [@github-actions](https://github.com/apps/github-actions)! - A running task's wake now comes every 10 s instead of 5 s, so a chat turn longer than 50 s no longer re-arms its Durable Object alarm more than 10 times a minute (`RecurringDurableObjectAlarmWarning`).
+
+- [#4043](https://github.com/cloudflare/agents/pull/4043) [`c4cadee`](https://github.com/cloudflare/agents/commit/c4cadee469e0833fc86b19b8060147138c825560) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Send MCP servers' `auth_url` only to writable connections; readonly connections get the server list with `auth_url: null`.
+
+- [#4025](https://github.com/cloudflare/agents/pull/4025) [`9a8b010`](https://github.com/cloudflare/agents/commit/9a8b010bea502e8dd3c4db2a89e113a57e130108) Thanks [@github-actions](https://github.com/apps/github-actions)! - `agents/harness/opencode` supports opencode 2.5.0 (`@opencode/sdk` and `@opencode/plugin`); the peer range stays `^2.2.3`, so no upgrade is required.
+
+- [#4024](https://github.com/cloudflare/agents/pull/4024) [`52a0879`](https://github.com/cloudflare/agents/commit/52a08792e9cf29ce1771f9197b2a96142dcf4471) Thanks [@github-actions](https://github.com/apps/github-actions)! - `Think.addMessages({ broadcast: false })` honors the option again: no transcript is sent to connected tabs for those messages.
+
+- [#4048](https://github.com/cloudflare/agents/pull/4048) [`4d13821`](https://github.com/cloudflare/agents/commit/4d138217c47e5bd70a8f81b9f0f5acdfa8e36f6c) Thanks [@github-actions](https://github.com/apps/github-actions)! - Deleting a sub-agent (`dynamicAgents.delete()`, `clearAgentToolRuns()` or a child's `destroy()`) no longer aborts the child while its calls are still closing, so Workers Observability and tail traces stop recording `WorkerRuntimeError: Worker invocation ended with exception`.
+
+- [#4051](https://github.com/cloudflare/agents/pull/4051) [`24dffca`](https://github.com/cloudflare/agents/commit/24dffcaa4f1b44bbdbdac07e3589050d1cbb2eb3) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A tool result, tool approval or (in `AIChatAgent`) pushed transcript from a readonly connection is ignored. See [Readonly connections](https://developers.cloudflare.com/agents/agent-class/readonly-connections/).
+
+- [#4049](https://github.com/cloudflare/agents/pull/4049) [`c92b47b`](https://github.com/cloudflare/agents/commit/c92b47b8027ec08cac432f07d7bc4d6aa402c3eb) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A chat turn's `getCurrentAgent().connection` is the socket that sent the request while that socket is open, not another socket with the same id, and a turn a readonly connection asked for stays readonly for `setState()` after the connection closes.
+
+## 0.35.1
+
+This release runs Gemini through `agents/models/pi-ai`, adds experimental decisions with Clef, and fixes Think's `beforeTurn` tools and several chat recovery and resume bugs. `routeAgentRequest()` no longer routes a path with an empty segment, which affects clients that set `basePath` or `prefix` with a stray slash.
+
+### Highlights
+
+- **Gemini in `agents/models/pi-ai`:** `ai("google/gemini-4-neon")` and the other `google/` ids AI Gateway's catalog serves now run, in Google's own Generate Content format. That format carries each function call's thought signature back with its result, which Gemini 3 and later require. A Google model object from pi-ai's registry goes to AI Gateway's `google-ai-studio` path. See [Models for pi-ai](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md).
+- **Decisions with Clef:** `createAI` adds experimental `ai.decision()` for `@cf/cloudflare/clef` and `@cf/cloudflare/clef-flash`, used with the AI SDK's `experimental_decide`. See [Decisions with Clef](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#decisions-with-clef).
+- **Stricter routing:** `routeAgentRequest()` returns `null` for a path with an empty segment before the instance name, such as `//agents/my-agent/alice`. `AgentClient`, `agentFetch()` and `useAgent()` now drop stray slashes from `basePath` and `prefix`, `addMcpServer()` drops them from `agentsPrefix`, and `basePath: "/"` connects to the site root. See [Routing with Authentication](https://github.com/cloudflare/agents/blob/main/docs/agents/routing.md#routing-with-authentication).
+- **Think tools:** tools returned from `beforeTurn` reach the model again, run, and keep their approvals across an eviction. The `messages` a tool's `execute`, its `needsApproval` and the `beforeToolCall`/`afterToolCall` hooks get include the turn's earlier steps again. A turn stopped while `beforeTurn` is still running no longer makes a model call.
+- **Chat fixes:** `useAgentChat` runs a client tool that needs approval once the user approves it, in the tab that approved, when the tool is declared in `tools`, and the reply continues once with its result. It reconnects and resumes the reply, instead of showing "WebSocket closed mid-stream", when the socket closes while a resumed reply is replaying. A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
+
+### Upgrading
+
+Upgrade `@cloudflare/think` and `@cloudflare/ai-chat` together with `agents` if you use them: Think 0.25.1 requires `agents` >=0.35.1. Beyond that, you only need to make changes if a client sets `basePath` or `prefix` with a slash at the start or end, if you added an MCP server with such an `agentsPrefix`, or if you install `@ai-sdk/provider` yourself.
+
+1. **Update the client with the server, or remove the slash,** if a client sets a `basePath` that starts with `/` and points at an Agent, such as `/agents/my-agent/alice`, or a `prefix` that starts or ends with `/`. Clients from 0.35.0 and earlier, and PartySocket used directly, send these as a path with an empty segment, which a 0.35.1 server does not route. Removing the slash also works for older clients.
+2. **Add affected MCP servers again.** An MCP server added before this release with an `agentsPrefix` that starts or ends with `/`, and no `callbackPath`, keeps its old callback URL, which no longer routes. Once it next needs authorizing, remove it with `removeMcpServer()` and add it again.
+3. **Raise `@ai-sdk/provider` to `^4.0.22`** if you install it yourself. The optional peer range moved from `^4.0.0`, because the `agents/models/ai-sdk` types name `Experimental_DecisionModelV4`.
+
+### Patch Changes
+
+- [#3967](https://github.com/cloudflare/agents/pull/3967) [`f4247d0`](https://github.com/cloudflare/agents/commit/f4247d0a38aae4801b6fa84b194b59c725d87b52) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `useAgentChat` runs a client tool that needs approval once the user approves it, in the tab that approved, when the tool is declared in `tools`; the reply continues once with its result. See [Combining with `needsApproval`](https://github.com/cloudflare/agents/blob/main/docs/agents/client-tools-continuation.md#combining-with-needsapproval).
+
+- [#4008](https://github.com/cloudflare/agents/pull/4008) [`7510a65`](https://github.com/cloudflare/agents/commit/7510a65464da6fe785f4bd4554716a950be29387) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `createAI` adds experimental `ai.decision()` for Clef (`@cf/cloudflare/clef`, `@cf/cloudflare/clef-flash`) with the AI SDK's `experimental_decide`. See [Decisions with Clef](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#decisions-with-clef). The optional `@ai-sdk/provider` peer range is now `^4.0.22`, because the `agents/models/ai-sdk` types name `Experimental_DecisionModelV4`.
+
+- [#4010](https://github.com/cloudflare/agents/pull/4010) [`b1c689c`](https://github.com/cloudflare/agents/commit/b1c689c26bf5cf6b8f3b079ee9865d4ff26a97da) Thanks [@aron-cf](https://github.com/aron-cf)! - `agents/models/pi-ai` runs Gemini in Google's own Generate Content format, so a function call's thought signature goes back with its result: `ai("google/gemini-4-neon")` and the other `google/` ids AI Gateway's catalog serves run on `/run`, and a Google model object from pi-ai's registry goes to AI Gateway's `google-ai-studio` path. See [Models for pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+- [#4021](https://github.com/cloudflare/agents/pull/4021) [`9d88b36`](https://github.com/cloudflare/agents/commit/9d88b36759154c675deb140526f5c4e703e29a34) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `useAgentChat` no longer shows a lasting "WebSocket closed mid-stream" error when the socket closes while a resumed reply is replaying, as happened on slow browsers: it reconnects and resumes the reply. See [Resumable Streaming](https://github.com/cloudflare/agents/blob/main/docs/agents/resumable-streaming.md).
+
+- [#4020](https://github.com/cloudflare/agents/pull/4020) [`e18be96`](https://github.com/cloudflare/agents/commit/e18be96ea966bffaf26fdd93aeca38c780cac979) Thanks [@aron-cf](https://github.com/aron-cf)! - `routeAgentRequest()` no longer routes paths with an empty segment before the instance name, such as `//agents/...`, and returns `null` for them. `AgentClient`, `agentFetch()` and `useAgent()` now drop leading slashes from `basePath`, and leading and trailing slashes from `prefix`, as `addMcpServer()` does from `agentsPrefix`. Older releases of these clients, and PartySocket used directly, do not, so on an upgraded server a `basePath` that starts with `/` and points at an Agent, such as `/agents/my-agent/alice`, or a `prefix` that starts or ends with `/`, no longer reaches it: update the client or remove the slash. An MCP server added before this release with an `agentsPrefix` that starts or ends with `/` and no `callbackPath` keeps its old callback URL, which no longer routes: once it next needs authorizing, remove it with `removeMcpServer()` and add it again. See [Routing with Authentication](https://github.com/cloudflare/agents/blob/main/docs/agents/routing.md#routing-with-authentication).
+
+- [#3993](https://github.com/cloudflare/agents/pull/3993) [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
+
+- [#3994](https://github.com/cloudflare/agents/pull/3994) [`3e7cc13`](https://github.com/cloudflare/agents/commit/3e7cc134d98dd759576e448b42df4dcc6f2e9c04) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Think: a turn stopped while its `beforeTurn` hook is still running no longer makes a model call when the hook returns.
+
+- [#4001](https://github.com/cloudflare/agents/pull/4001) [`bf678fa`](https://github.com/cloudflare/agents/commit/bf678fa929d7420256c63c97a00b4febdfe6719d) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think's `beforeTurn` tools reach the model again, run, and keep their approvals across an eviction. See [Per-turn tool overrides](https://developers.cloudflare.com/agents/harnesses/think/tools/).
+
+- [#4005](https://github.com/cloudflare/agents/pull/4005) [`8536663`](https://github.com/cloudflare/agents/commit/8536663454abf421a5425289276533f68ba03cc6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: the `messages` a tool's `execute`, its `needsApproval` and the `beforeToolCall`/`afterToolCall` hooks get include the turn's earlier steps again, as in 0.24.
+
+## 0.35.0
+
+### Minor Changes
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - New and changed APIs. See [the docs](https://github.com/cloudflare/agents/tree/main/docs/agents).
+
+  - Experimental `ThinkHarness` (`agents/harness/think`) replaces `AiSdkHarness`, which is removed; it takes `extensions` (Code Mode) and a `tracing` option.
+  - Experimental `agents/tasks`: `state` is now `status`, `failed` is `error`, `cancelled` is `aborted`, `waiting` is `pending`; stored runs migrate.
+  - Tasks, Sessions and `agents/streams` take an optional `name`, for more than one in an object.
+  - Experimental `agents/context`: `freezeSystemPrompt`, `refreshSystemPrompt` and `reminder` move from `ContextBlocks` to the new `Context`.
+  - Sessions: `addCompaction()` throws on an anchor that can never apply, and a read from the root throws past 200,000 visible messages.
+  - Browser: `CdpConnection` has `on()` and `waitFor()`, `send()` is typed, and `Browser` takes a `hostObserver`.
+  - One SQLite row holds up to 8 MB (was 2 MB); `ROW_MAX_BYTES` and `enforceRowSizeLimit` are removed from `agents/chat` (use `ROW_VALUE_BYTES`).
+  - `getAgentToolChunks` answers a page at a time: pass the last `afterSequence` until a call returns no chunks.
+  - Agent tools: `eventDelivery: "terminal"` works for detached runs, and `Think.startAgentToolRun` takes a `signal`.
+  - On connect a tab is sent at most 10,000 stored chunks of finished agent-tool runs, after the handshake; a longer run shows its status and summary.
+  - Experimental `agents/observability/pi`: `piTracing()` records a Pi harness's runs as OpenTelemetry GenAI spans.
+  - Pi harness: the peer ranges are `~1.8.0`; the Pi session store migrates when it opens, so roll forward.
+  - OpenCode harness: opencode 2.4.3; upgrade `@opencode/sdk` and `@opencode/plugin` to 2.2.3 or later with it.
+  - `useAgent` and `AgentClient` wait up to 15 s for the handshake (was 4 s).
+  - A Worker that extends Think bundles without `just-bash`; install it only for Bash skill scripts.
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. See [Upgrading from ai-chat 0.12](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md#upgrading-from-cloudflareai-chat-012) and [Upgrading Think from 0.24](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#upgrading-from-024).
+
+  - `@cloudflare/ai-chat` and `@cloudflare/think` need `agents` 0.35.0 or later; `agents/chat` is internal and exports less.
+  - An agent from the previous release migrates its storage in place at its first start; rolling back afterwards is not supported.
+
+### Patch Changes
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Fixes.
+
+  - Work cut off by a reset resumes within seconds, a failing job stops retrying and reaches `onJobError`, and jobs work in sub-agents.
+  - `AgentWorkflow` runs and stubs, the MCP RPC transport and `getAgentByName` survive an Agent reset.
+  - Sub-agents: many started at once no longer stall, they work under a jurisdiction, and `deleteSubAgent()` empties their storage.
+  - Agent-tool runs cut off by a reset re-attach to their child and end once; a run whose child cannot stay up ends `error`.
+  - A tab joining a running reply gets live chunks and each request's end once, also after a stop or a reconnect.
+  - The MCP client refuses more private addresses, `.internal` names and URLs with credentials.
+  - Voice: a provider's stream error sent as a plain object reaches a voice client as the generic stream error on newer AI SDK 7 releases.
+  - x402: payment caps, offer selection and UTF-8 tokens are fixed; with `@x402/core` 2.23+ upgrade `@x402/core` and `@x402/evm` together.
+
+## 0.34.1
+
+### Patch Changes
+
+- [#3171](https://github.com/cloudflare/agents/pull/3171) [`9448cd8`](https://github.com/cloudflare/agents/commit/9448cd82e974a16015a66dac8f820a42474c4672) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Support Pi 1.6.1 (`~1.6.1`). Pi tools now park with `{ kind: "sleep", signals, until }` instead of `{ sleep: { ... } }`, and a signal's state is `{ kind: "value", value }` or `{ kind: "expired" }`; a tool that still returns the old shape compiles but ends with an empty result, so update parking tools when you upgrade. `agents/models/pi-ai` now matches pi-ai 1.6.1: a chat-completions stream that ends with `finish_reason: "error"` fails with an error the Pi harness retries under its retry settings, `rawStopReason` records the provider's reason (with OpenRouter's `native_finish_reason`), an OpenRouter `stop` with no output and a failing native reason is a retryable error, and `onResponse` sees every response, failures included. The `agents/models` SSE decoder reads large streamed events in linear time. See [pi-durable 1.6.1's changelog](https://github.com/earendil-works/pi/blob/v1.6.1/packages/durable/CHANGELOG.md#161---2026-11-25) and [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/#tools-that-wait).
+
+## 0.34.0
+
+This release adds support for [Pi 1.6](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/CHANGELOG.md#160---2026-11-20), which lets a Pi tool wait for a person, a deadline or another session without keeping the agent awake, and lets a Pi session start from an existing history. MCP clients now say when a user needs to authorize again, and failed requests no longer send error details to the client.
+
+### Highlights
+
+- **Pi 1.6 support:** `agents/harness/pi`, `agents/models/pi-ai` and the Pi tools now run on Pi 1.6, which brings:
+  - **Tools that wait:** a tool can park until a signal arrives or a deadline passes, and the agent can sleep meanwhile. Deliver signals with `harness.signal()`. See [Tools that wait](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#tools-that-wait).
+  - **Wait for a subagent:** `submit()` and `continue()` take `notify`, so a parked tool wakes when another session's input settles. See [Wait for a subagent](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#wait-for-a-subagent).
+  - **Keep queued input across an abort:** with `submit(input, { onAbort: "keep" })`, stopping an answer doesn't drop the message the user sent next.
+  - **Steadier runs:** more dropped provider connections are retried, and `PiHarness.dispose()` frees pi-ai's per-session state.
+- **Start a Pi session from an existing history:** `harness.root()`, `sessions.create()` and `sessions.fork()` take Pi's `init`. See [Seed a session with an existing history](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#seed-a-session-with-an-existing-history).
+- **Anthropic message threads recover when they expire:** pi-ai sends the whole conversation again as a new thread instead of failing the turn.
+- **MCP re-authorization:** a request that needs the user to sign in again throws `MCPAuthorizationRequiredError` with a link, and a failed server stays failed until `reconnectMcpServer(id)`. See [Failures and reconnecting](https://github.com/cloudflare/agents/blob/main/docs/agents/mcp-client.md#failures-and-reconnecting).
+- **Failed requests no longer leak errors:** clients get a generic 500, or a 1011 close for WebSockets. Use `onFetchError()` to choose the response. See [Failed requests](https://github.com/cloudflare/agents/blob/main/docs/agents/lifecycle.md#failed-requests).
+- **Chat races fixed:** stop, clear, regenerate and resume now work across tabs and during recovery.
+- **Other changes:** FLUX.2 image models in `ai.image()` and pi-ai's `ai.images()`. `claudeCode()` defaults to `claude-sonnet-5-5`. Examples move off the retired Workers AI models. Cancelled schedules, queue items and Tasks no longer rerun.
+
+### Upgrading
+
+You only need to make changes if you use the Pi harness, `agents/models/pi-ai` or the Pi tools, an MCP client, or error details in failed responses.
+
+1. **Update Pi to `~1.6.0`** (`@earendil-works/pi-durable`, `pi-ai`, `pi-schema`, `chord`). Once a conversation runs on Pi 1.6, Pi 1.5 cannot run its tool calls or model requests, so a deployment cannot roll back past this release. Roll forward to fix a bad deploy instead.
+2. **Check [pi-durable's 1.6.0 changelog](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/CHANGELOG.md#160---2026-11-20)** if you use pi-durable directly: `RunEndTask` is now `HookTask`, a tool's `execute()` may return a park, `until` is optional on sleeping tasks, and code mode namespaces come from `Extension.namespace`. Code that only uses `PiHarness` and `PiSession` needs no changes for these.
+3. **Deliver signals with `harness.signal()`** rather than `(await harness.pi()).signal()`, which does not schedule the harness's wake first.
+4. **Call `harness.root()` before reaching the root through `harness.pi()`.** Until the root is first used, `sessions.list()` leaves it out and `pi.conversation(ROOT_CONVERSATION_ID)` returns `undefined`, and Pi's own `pi.root()` would create it without the harness's `defaults`. Existing roots are unaffected.
+5. **Handle MCP re-authorization:** catch `MCPAuthorizationRequiredError` from `callTool()`, `readResource()` and `getPrompt()` and send the user to `error.authUrl`. It extends `UnauthorizedError`, so existing `instanceof UnauthorizedError` checks still match. A failed server is no longer retried on each wake, and `addMcpServer()` on one throws its recorded error, so give users a way to try again, such as a Reconnect button that calls `this.reconnectMcpServer(id)`.
+6. **Implement `onFetchError`** if you relied on error details in failed responses, for example to show them only in local development.
+
+### Minor Changes
+
+- [#2832](https://github.com/cloudflare/agents/pull/2832) [`c31b57e`](https://github.com/cloudflare/agents/commit/c31b57e11e19ad532915fcf15dec5f1be916d5b7) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Add `onFetchError(request, error)` to Lifecycle hosts and `Agent`, which chooses the response when a request or WebSocket upgrade fails. See [Failed requests](https://github.com/cloudflare/agents/blob/main/docs/agents/lifecycle.md#failed-requests).
+
+- [#2782](https://github.com/cloudflare/agents/pull/2782) [`d6b4441`](https://github.com/cloudflare/agents/commit/d6b4441fbc2cf6909d61480a9c182181a924a7ff) Thanks [@mattzcarey](https://github.com/mattzcarey)! - MCP client: requests that need the user to authorize again throw `MCPAuthorizationRequiredError` with a link, and failed servers stay `failed` until the new `reconnectMcpServer(id)`. See [MCP client](https://github.com/cloudflare/agents/blob/main/docs/agents/mcp-client.md#failures-and-reconnecting).
+
+- [#2925](https://github.com/cloudflare/agents/pull/2925) [`cf2ad50`](https://github.com/cloudflare/agents/commit/cf2ad501e5faeb98a433fcc196ba58b2d5e2ea97) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Support Pi 1.6 (`~1.6.0`; Pi 1.5 is no longer supported). `harness.signal()` delivers a signal to a parked Pi tool. `PiSession.submit()` and `continue()` take `notify`, so a parked tool can wake when another session's input settles, and `submit()` takes `onAbort: "keep"`, so a queued input stays queued when the session is aborted. `agents/models/pi-ai` counts reasoning and cached tokens that a chat-completions vendor reports at the top level of `usage`, as pi-ai does, and resends a conversation in full when Anthropic can no longer continue its message thread, instead of failing the turn. See [pi-durable 1.6.0's changelog](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/CHANGELOG.md#160---2026-11-20) and [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+- [#2926](https://github.com/cloudflare/agents/pull/2926) [`6fef21d`](https://github.com/cloudflare/agents/commit/6fef21d889d85b7778f7c9b0f8fe87b0706534b5) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `PiHarness` creates the root session on its first use instead of when Pi opens, and `harness.root({ agent, init })`, `sessions.create({ agent, init })` and `sessions.fork(from, { agent, init })` take Pi's `init`, so a session can start from an existing history. See [Seed a session with an existing history](https://developers.cloudflare.com/agents/harnesses/pi/#seed-a-session-with-an-existing-history).
+
+### Patch Changes
+
+- [#2832](https://github.com/cloudflare/agents/pull/2832) [`c31b57e`](https://github.com/cloudflare/agents/commit/c31b57e11e19ad532915fcf15dec5f1be916d5b7) Thanks [@ben-reitz](https://github.com/ben-reitz)! - When `onError` returns instead of throwing, `Agent` and `AIChatAgent` now pass the original error on, instead of `undefined` (or an unawaited promise when `onError` is async).
+
+- [#2861](https://github.com/cloudflare/agents/pull/2861) [`f0f4ed9`](https://github.com/cloudflare/agents/commit/f0f4ed98f6733b1f09b615efe8de0b626b722691) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Fix chat recovery and resume races: stop now ends a running recovery, recovery yields to a newer question, and a stale resume ACK keeps the tab waiting for the active stream's replay.
+
+- [#2860](https://github.com/cloudflare/agents/pull/2860) [`7e2e11e`](https://github.com/cloudflare/agents/commit/7e2e11e55825e7298ce3e0690b47414c2fcd71a9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Fix chat turn races across tabs: clear stops pending replies, regenerate replaces a reply still streaming, a throwing `onChatMessage` sends an error frame, and repeated tool results no longer re-run the model.
+
+- [#2835](https://github.com/cloudflare/agents/pull/2835) [`5c33d89`](https://github.com/cloudflare/agents/commit/5c33d89791d6a00c6ea64cf7790fa753e3e5cbfd) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Send a burst of messages on a sub-agent connection in one call to the parent, so resuming a sub-agent chat stream shows the partial reply at once instead of replaying it frame by frame ([#2820](https://github.com/cloudflare/agents/issues/2820)).
+
+- [#2914](https://github.com/cloudflare/agents/pull/2914) [`06a2715`](https://github.com/cloudflare/agents/commit/06a271526fd7d4a6dd1ee0ea238fe30402494880) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `claudeCode()` now defaults to `claude-sonnet-5-5`, since `claude-sonnet-4-5` retires on November 30, 2026.
+
+- [#2895](https://github.com/cloudflare/agents/pull/2895) [`47ccc29`](https://github.com/cloudflare/agents/commit/47ccc29e16e04f27881a3bed7f812974a1520b46) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `DurableObjectOAuthClientProvider` is now an `OAuthClientProvider`, and a `Browser` is now a `BrowserSource`, in apps that compile with `exactOptionalPropertyTypes`.
+
+- [#2913](https://github.com/cloudflare/agents/pull/2913) [`3d33563`](https://github.com/cloudflare/agents/commit/3d335639c54d2e91149c5d1960e87e439cd9d8bf) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Export `normalizeCdpSpec` and `RawCdpProtocol` from `agents/browser`, so a custom `BrowserSource` can build its `spec()` from protocol JSON it already has. See [Lower-level helpers](https://github.com/cloudflare/agents/blob/main/docs/agents/browse-the-web.md#lower-level-helpers).
+
+- [#2899](https://github.com/cloudflare/agents/pull/2899) [`1a450e7`](https://github.com/cloudflare/agents/commit/1a450e71325c25ca1ec8b0013d756fe0c733b6f3) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `ai.image()` and pi-ai's `ai.images()` now run the FLUX.2 image models (`@cf/black-forest-labs/flux-2-klein-9b`, `flux-2-klein-4b`, `flux-2-dev`), sending their multipart input and up to four reference images.
+
+- [#2858](https://github.com/cloudflare/agents/pull/2858) [`5071d3c`](https://github.com/cloudflare/agents/commit/5071d3cda939972fb532c93e9b46942b36d8f5d7) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A schedule or queue item that is cancelled or replaced while its callback waits to retry no longer runs again with the old job. This also holds for sub-agent schedules and queue items, and when a second alarm invocation picks up the replacement.
+
+- [#2829](https://github.com/cloudflare/agents/pull/2829) [`88eb62c`](https://github.com/cloudflare/agents/commit/88eb62c9d5a5dd3472d71e0f137c4eaa1bed0920) Thanks [@github-actions](https://github.com/apps/github-actions)! - `Lifecycle.fetch` no longer sends an error's stack to the client when startup or a request handler throws. HTTP requests get a generic `Internal Server Error` body and WebSocket upgrades close with 1011 without an error frame. The full error is still logged. See [#2828](https://github.com/cloudflare/agents/issues/2828).
+
+- [#2827](https://github.com/cloudflare/agents/pull/2827) [`e0f95e5`](https://github.com/cloudflare/agents/commit/e0f95e587078db5b1f53575b8494e3979a519ff3) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Type `LifecycleCapability.onStart()` as returning `MaybePromise<void>` to match the runner, which awaits it. See [Agents](https://developers.cloudflare.com/agents/).
+
+- [#2863](https://github.com/cloudflare/agents/pull/2863) [`46daba4`](https://github.com/cloudflare/agents/commit/46daba47a5f675aae42aa0514ce96437c804f3cd) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Fix MCP client races found by TLA+ model checking: a pending step-up link survives a token refresh, a refresh no longer overwrites a step-up grant, a removed server's tokens stay deleted, a sign-in survives `closeConnection()`, an old link no longer fails a server added again, overlapping closes and removals leave a server added again alone, `addMcpServer(..., { id })` returns a link that works and renames the server in one transaction, configuring elicitation handlers while a server connects no longer fails it and is advertised, step-up rounds count for the scope set of the link that was completed, and a declined sign-in after a refused refresh is recorded as failed (see [re-authorization during a session](https://github.com/cloudflare/agents/blob/main/docs/agents/mcp-client.md#re-authorization-during-a-session)).
+
+- [#2856](https://github.com/cloudflare/agents/pull/2856) [`cff5dd1`](https://github.com/cloudflare/agents/commit/cff5dd1cfdd1f404bff09200f5132087750c1883) Thanks [@mattzcarey](https://github.com/mattzcarey)! - An MCP server removed and added again under the same id while it was still connecting now starts clean. The removed server's connect no longer marks the new one failed ("was removed while connecting"), and its retries no longer connect the new one a second time. With a custom `createAuthProvider`, `removeMcpServer()` no longer deletes the stored row of a server added again while it cleared credentials.
+
+- [#2899](https://github.com/cloudflare/agents/pull/2899) [`1a450e7`](https://github.com/cloudflare/agents/commit/1a450e71325c25ca1ec8b0013d756fe0c733b6f3) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Suggest `@cf/deepseek-ai/deepseek-v4.1-flash-1017` instead of `@cf/zai-org/glm-4.7-flash` in the unknown-model error and doc comments.
+
+- [#2781](https://github.com/cloudflare/agents/pull/2781) [`366d5b5`](https://github.com/cloudflare/agents/commit/366d5b5baf846b4669a2ecd0e61e104aa634432b) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix Think recovering an interrupted continuation as a duplicate assistant message; recovery now rebuilds the message it continues. Think now requires `agents` >=0.34.0. See [Chat Recovery](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#chat-recovery).
+
+- [#2807](https://github.com/cloudflare/agents/pull/2807) [`1f3bd92`](https://github.com/cloudflare/agents/commit/1f3bd9215239ccd973da87506d4771ac13a20bd2) Thanks [@ben-reitz](https://github.com/ben-reitz)! - The pi `web_search` and `web_fetch` tools give code mode scripts their results as objects.
+
+- [#2899](https://github.com/cloudflare/agents/pull/2899) [`1a450e7`](https://github.com/cloudflare/agents/commit/1a450e71325c25ca1ec8b0013d756fe0c733b6f3) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move off the Workers AI models retired on November 20, 2026: drop MeloTTS and `whisper-tiny-en` handling, send `@cf/google/embeddinggemma-2` its `{ input }` shape, and suggest `@cf/deepseek-ai/deepseek-v4.1-flash-1017` in examples and messages. See [Planned model deprecations](https://developers.cloudflare.com/changelog/post/2026-11-05-planned-model-deprecations/).
+
+- [#2859](https://github.com/cloudflare/agents/pull/2859) [`f41f395`](https://github.com/cloudflare/agents/commit/f41f3956bfc6cf7c95dde6e28f7992531895e73f) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A Task run cancelled while its attempt is still being claimed no longer starts its handler.
+
+- [#2867](https://github.com/cloudflare/agents/pull/2867) [`0f2727a`](https://github.com/cloudflare/agents/commit/0f2727a2da0c6a6ffb0e54a8207e29120f7ca093) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Stop running client messages on a WebSocket the host has closed. A connection rejected from `onConnect` with `connection.close()` could still run one `@callable` method, state update, or `onMessage` call. The close happens before the client has the upgrade response, so anything the client sent as soon as it connected arrived after the close, and the platform still delivered it. `Connection.close()` now records the close in the socket attachment, so the record survives hibernation, and the `WebSockets` capability drops every later message on both the hibernating and Cap'n Web wires. Messages the client sent before closing the connection itself still run.
+
+## 0.33.0
+
+This release adds support for [Pi 1.5](https://github.com/earendil-works/pi/blob/v1.5.0/packages/durable/CHANGELOG.md#150---2026-11-02), which makes `PiHarness` much faster and lighter on memory, and lets you continue a run that ended without an answer.
+
+### Highlights
+
+- **Pi 1.5 support:** `agents/harness/pi`, `agents/models/pi-ai` and the Pi tools now run on Pi 1.5.
+- **Far fewer storage writes while streaming:** Pi stores streamed answers and tool output in batches, at the latest every second, instead of on every update. Over SQLite this cuts storage transactions about 27x for long answers and 5.7x for turns with parallel tools, and CPU by about a quarter. A crash can now lose up to about a second of streamed output.
+- **Faster with many sessions:** Pi's scheduler no longer rechecks every conversation on each commit, so on SQLite one Pi harness with 2,048 sessions went from 88 to 459 agent runs per second. Commits that arrive together now share one storage call, and a normal run makes no storage reads.
+- **Large answers no longer blow up memory:** streaming a 500 KB tool call used to take about 20 s of CPU and a 100 MB heap, and a 140 KB answer followed by a 140 KB tool call held over 100 MB. Pi now appends new text instead of copying it on every update.
+- **Conversation view:** `session.watch()` replaces `session.events()`. It returns the newest transcript entries and the session's live state, such as the answer being streamed, running tools, and why the last run ended without an answer. `session.entries()` pages older entries. See [Work with sessions](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#work-with-sessions).
+- **Continue a run:** `session.continue()` starts a run on the transcript as it is, without a new message, for example after the model errored or the run hit its turn limit.
+- **Turn limit:** `defaults.maxTurns` caps the tool rounds a run can take in new sessions. A run that reaches it ends without an answer, with reason `turn_limit`.
+- **Crash-looping tasks end instead of parking:** a tool call cut off by Pi's restart limit ends with an error result the model sees, and a model request ends its run without an answer, with reason `restart_limit`. See [How recovery works](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#how-recovery-works).
+- **Other changes:** `submit()` takes `whenIdle: "reject"`, so an idle session refuses input instead of starting a run. Streamed tool-call arguments on the chat-completions wire that aren't valid JSON now fail the tool call with an error the model can fix. In Pi's code mode, `browserTool` gives scripts its run as an object, with screenshots as image blocks for `image()`. `browserTool` stops when the harness aborts its call, and `BrowserSession` lets code outside `browserTool` run the same `browser` object. `useAgentChat().stop()` now cancels server-started turns streamed without a resume handshake.
+
+### Upgrading
+
+You only need to make changes if you use the Pi harness, `agents/models/pi-ai` or the Pi tools.
+
+1. **Update Pi to `~1.5.0`** (`@earendil-works/pi-durable`, `pi-ai`, `chord`) and install `@earendil-works/pi-schema` alongside them. Once a conversation runs on Pi 1.5, Pi 1.4 cannot read it, so a deployment cannot roll back past this release. Roll forward to fix a bad deploy instead.
+2. **Check [pi-durable's 1.5.0 changelog](https://github.com/earendil-works/pi/blob/v1.5.0/packages/durable/CHANGELOG.md#150---2026-11-02)** for its breaking changes, such as the removal of `watchEvents()`, tagged watch calls and ends, and `ConversationView.entries` becoming a window over the transcript.
+3. **Replace `session.events()` with `session.watch()`** and render the view each time it changes. To show a transcript longer than the window, merge each value into Pi's `ConversationTranscript`, which pages older entries with `session.entries()`. The view's entries now include those before a reset or compaction: Pi adds the reset or summary in place instead of cutting the transcript there. An idle `pi.live` now keeps `runFailure` after a failed run, so check `run === undefined` instead of comparing it with `{}`.
+
+   ```diff
+   - const stream = await session.events();
+   - initialize(stream.snapshot);
+   - stream.start(async (events) => events.forEach(apply));
+   + const watch = await session.watch();
+   + render(watch.value);
+   + watch.start(async (call) => {
+   +   if (call.kind === "value") render(call.value);
+   + });
+   ```
+
+4. **Build your Pi tool schemas with `@earendil-works/pi-schema`**, as pi-ai no longer exports TypeBox's `Type`. Unlike `Type.Object`, `obj()` rejects properties it doesn't list; pass `{ open: true }` to allow them. To keep TypeBox instead, import `Type` from `typebox`.
+
+   ```diff
+   - import { Type } from "@earendil-works/pi-ai";
+   - const WordCount = Type.Object({ text: Type.String() });
+   + import { obj, str } from "@earendil-works/pi-schema";
+   + const WordCount = obj({ text: str() });
+   ```
+
+5. **Remove calls to `retry()` and handling of the `parked` status.** To run work again after a run ended without an answer, call `session.continue()` or submit it again.
+6. **Update your `onReport` callback** if you pass one to `Harness.open`. It now takes one report tagged by `kind`, with the error on it. `session_failed` is now `storage_failed`, and a task the restart limit ends is reported as `task_interrupted` instead of `task_parked`.
+
+### Minor Changes
+
+- [#2796](https://github.com/cloudflare/agents/pull/2796) [`edf1b52`](https://github.com/cloudflare/agents/commit/edf1b5274b845571853a73fc1e8edd0ca4b62423) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Support Pi 1.5 (`~1.5.0`; Pi 1.4 is no longer supported): `session.watch()` replaces `session.events()` and returns Pi's conversation view, `session.entries()` pages the transcript, `retry()` and the `parked` pending status are removed as Pi now ends crash-looping tasks, `submit()` takes `whenIdle: "reject"`, and the Pi tools build their schemas with `@earendil-works/pi-schema`, a new optional peer, as pi-ai no longer exports TypeBox's `Type`. See [pi-durable 1.5.0's changelog](https://github.com/earendil-works/pi/blob/v1.5.0/packages/durable/CHANGELOG.md#150---2026-11-02).
+
+- [#2797](https://github.com/cloudflare/agents/pull/2797) [`77138fa`](https://github.com/cloudflare/agents/commit/77138fa1a36f2c16f74c584ab3388058d5909182) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Two new controls for the Pi harness, from Pi 1.5:
+
+  - `continue()` starts a run without sending a new message. Use it to try again after a run ended without an answer, for example because the model errored or the run hit its turn limit.
+  - `defaults.maxTurns` limits how many tool rounds a run can take. A run that reaches it ends without an answer, with reason `turn_limit`.
+
+  See [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+### Patch Changes
+
+- [#2795](https://github.com/cloudflare/agents/pull/2795) [`3e21ee4`](https://github.com/cloudflare/agents/commit/3e21ee48df129513310b844b05928bf3b5123d00) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Add `Browser.functionDocs()`, `BrowserSession.functions`, report `notices`, opt-in scope locks (`browser.session({ lock: true })`, `session.lock()`) and `conversationScope()` to `agents/browser`, so code outside `browserTool` can run the same `browser` object. See [Browse the Web](https://developers.cloudflare.com/agents/tools/browser/).
+
+- [#2795](https://github.com/cloudflare/agents/pull/2795) [`3e21ee4`](https://github.com/cloudflare/agents/commit/3e21ee48df129513310b844b05928bf3b5123d00) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `browserTool` stops when the harness aborts its call, for pi, the AI SDK and TanStack AI. See [Browse the Web](https://developers.cloudflare.com/agents/tools/browser/).
+
+- [#2798](https://github.com/cloudflare/agents/pull/2798) [`62ccd87`](https://github.com/cloudflare/agents/commit/62ccd8735b655dbe2d8d4f05716b6e6679958c8b) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Pi models on the chat-completions wire (Workers AI, and OpenAI-compatible models through AI Gateway) now parse streamed tool-call arguments with pi-ai's own parser. When a model sends arguments that aren't valid JSON, the tool call now fails with an error the model can see and fix, instead of running with whatever arguments could be salvaged.
+
+  See [Models for pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+- [#2801](https://github.com/cloudflare/agents/pull/2801) [`748e693`](https://github.com/cloudflare/agents/commit/748e69393c034ceedfd718f9c14ab8346222335d) Thanks [@ben-reitz](https://github.com/ben-reitz)! - The pi `browserTool` gives code mode scripts the run as an object, with screenshots as image blocks for `image()`. See [Browse the Web](https://developers.cloudflare.com/agents/tools/browser/#in-pis-code-mode).
+
+- [#2805](https://github.com/cloudflare/agents/pull/2805) [`baf26bc`](https://github.com/cloudflare/agents/commit/baf26bc0eb7e06507976592d15fcb1cd8a4ab78e) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `useAgentChat().stop()` now cancels server-started turns streamed without a resume handshake. See [Request cancellation](https://developers.cloudflare.com/agents/agent-class/communication-channels/chat/chat-agents/#request-cancellation).
+
 ## 0.32.0
 
 ### Minor Changes

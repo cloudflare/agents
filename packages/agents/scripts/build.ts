@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { copyPackageDocs } from "../../../scripts/copy-package-docs";
 import { formatDeclarationFiles } from "../../../scripts/format-declarations";
 import { buildDaemon } from "./build-daemon";
+import { buildExtensionRuntime } from "./build-extension-runtime";
 
 const entries = [
   "src/*.ts",
@@ -12,10 +13,10 @@ const entries = [
   "src/skills/tools/ai-sdk.ts",
   "src/skills/runner.ts",
   "src/lifecycle/index.ts",
-  "src/harness/ai-sdk/index.ts",
   "src/harness/opencode/index.ts",
   "src/harness/pi/index.ts",
   "src/harness/think/index.ts",
+  "src/harness/think/extensions/index.ts",
   "src/harness/container/index.ts",
   "src/harness/container/daemon/index.ts",
   "src/harness/container/runtime/index.ts",
@@ -35,7 +36,9 @@ const entries = [
   "src/models/opencode/index.ts",
   "src/models/pi-ai/index.ts",
   "src/observability/ai/index.ts",
+  "src/observability/pi/index.ts",
   "src/queue/index.ts",
+  "src/internal/index.ts",
   "src/schedules/index.ts",
   "src/schedules/parser.ts",
   "src/tasks/index.ts",
@@ -94,6 +97,7 @@ for (const entry of entries) {
 async function main() {
   // Embedded in agents/harness/container, so it must exist first.
   await buildDaemon();
+  await buildExtensionRuntime();
 
   await build({
     clean: true,

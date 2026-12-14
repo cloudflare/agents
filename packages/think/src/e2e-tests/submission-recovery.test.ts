@@ -34,12 +34,6 @@ const PERSIST_DIR = path.join(
 );
 
 type SubmissionView = { status: string; error: string | null } | null;
-type RecoveryOutcome = {
-  userMessages: number;
-  assistantMessages: number;
-  responseCount: number;
-};
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -213,7 +207,7 @@ describe("Think submission recovery e2e", () => {
     }
   });
 
-  it("re-enqueues a submission whose messages were never applied as pending", async () => {
+  it("runs a submission whose messages were never applied again", async () => {
     const agent = "submission-not-applied";
     const submissionId = "sub-not-applied";
     const requestId = "req-not-applied";
@@ -232,14 +226,14 @@ describe("Think submission recovery e2e", () => {
     // Restart: `_recoverSubmissionsOnStart` re-runs on the next DO start.
     wrangler = await restartWrangler(wrangler);
 
-    // The recovery transition re-enqueues it as `pending`. A later drain may
-    // advance it again, so assert via the recorded status log.
+    // The inbox runs it again as its next attempt, so the new isolate
+    // reports it running.
     const log = await pollUntil(
-      "submission status log (pending)",
+      "submission status log (running)",
       () => callAgent(agent, "getStatusLog") as Promise<string[]>,
-      (entries) => entries.includes(`${submissionId}:pending`)
+      (entries) => entries.includes(`${submissionId}:running`)
     );
-    expect(log).toContain(`${submissionId}:pending`);
+    expect(log).toContain(`${submissionId}:running`);
   });
 
   it("marks an applied-but-unrecoverable submission as error", async () => {
@@ -277,112 +271,6 @@ describe("Think submission recovery e2e", () => {
     expect(log).toContain(`${submissionId}:error`);
   });
 
-  it("preserves a production-scheduled empty-stream retry across a second restart", async () => {
-    const agent = "submission-pending-retry";
-    const submissionId = "sub-pending-retry";
-
-    wrangler = startWrangler();
-    await waitForReady();
-    await callAgent(agent, "seedRecoverableEmptySubmission", [submissionId]);
-
-    // Restart #1 runs real interrupted-chat classification. The empty opened
-    // stream becomes a retry carrying production-owned incident/submission data.
-    wrangler = await restartWrangler(wrangler);
-    await pollUntil(
-      "production-scheduled retry backoff",
-      () =>
-        callAgent(agent, "hasWaitingRecoveryRetry", [
-          submissionId
-        ]) as Promise<boolean>,
-      (waiting) => waiting,
-      { attempts: 30, delayMs: 100 }
-    );
-    await expect(
-      callAgent(agent, "getSubmission", [submissionId])
-    ).resolves.toMatchObject({ status: "running" });
-
-    // Restart #2 lands after the first recovery Task has settled and while its
-    // real delayed successor owns the still-running submission.
-    wrangler = await restartWrangler(wrangler);
-    const view = await pollUntil(
-      "empty-stream retry completion",
-      () =>
-        callAgent(agent, "getSubmission", [
-          submissionId
-        ]) as Promise<SubmissionView>,
-      (submission) =>
-        submission?.status === "completed" || submission?.status === "error",
-      { attempts: 60, delayMs: 500 }
-    );
-    expect(view?.status).toBe("completed");
-
-    const outcome = (await callAgent(
-      agent,
-      "getRecoveryOutcome"
-    )) as RecoveryOutcome;
-    expect(outcome).toEqual({
-      userMessages: 1,
-      assistantMessages: 1,
-      responseCount: 1
-    });
-
-    const log = (await callAgent(agent, "getStatusLog")) as string[];
-    expect(
-      log.filter((entry) => entry === `${submissionId}:completed`)
-    ).toHaveLength(1);
-  });
-
-  it("preserves completed successor evidence through foreign reclaim and a crash before ledger settlement", async () => {
-    const agent = "submission-terminal-reclaim";
-    const submissionId = "sub-terminal-reclaim";
-    wrangler = startWrangler();
-    await waitForReady();
-    await callAgent(agent, "startRecoveryAtLedgerGap", [submissionId]);
-    await pollUntil(
-      "successor completed before ledger settlement",
-      () => callAgent(agent, "isRecoveryAtLedgerGap") as Promise<boolean>,
-      (paused) => paused,
-      { attempts: 60, delayMs: 500 }
-    );
-    await expect(
-      callAgent(agent, "getSubmission", [submissionId])
-    ).resolves.toMatchObject({ status: "running" });
-    // The cutover discarded the stream rows and stamped the durable outcome;
-    // a foreign producer's reclaim cannot erase that fact.
-    await expect(
-      callAgent(agent, "reclaimDuringSubmissionGap", [submissionId])
-    ).resolves.toEqual({
-      streamStatus: null,
-      resultStatus: "completed"
-    });
-
-    wrangler = await restartWrangler(wrangler);
-    const settled = await pollUntil(
-      "startup terminal-stream settlement",
-      () =>
-        callAgent(agent, "getSubmission", [
-          submissionId
-        ]) as Promise<SubmissionView>,
-      (submission) => submission?.status !== "running"
-    );
-    expect(settled).toEqual({ status: "completed", error: null });
-    await expect(callAgent(agent, "getRecoveryOutcome")).resolves.toEqual({
-      userMessages: 1,
-      assistantMessages: 1,
-      responseCount: 1
-    });
-    await expect(callAgent(agent, "getStatusLog")).resolves.toEqual([
-      `${submissionId}:completed`
-    ]);
-    // Startup settled the ledger and cleared the stamp. Nothing leaks forever.
-    await expect(
-      callAgent(agent, "reclaimDuringSubmissionGap", [submissionId])
-    ).resolves.toEqual({
-      streamStatus: null,
-      resultStatus: null
-    });
-  });
-
   it.each([
     { mode: "abort", facet: false },
     { mode: "output", facet: false },
@@ -417,7 +305,9 @@ describe("Think submission recovery e2e", () => {
         (view) => view.paused,
         { delayMs: 100 }
       );
-      expect(before.status).toBe("running");
+      // The hook runs once the outcome is recorded; the workflow has not been
+      // told it yet.
+      expect(before.status).toBe(mode === "abort" ? "aborted" : "completed");
       expect(before.events).toEqual([]);
       expect(before.assistantMessages).toBe(mode === "abort" ? 1 : 0);
 

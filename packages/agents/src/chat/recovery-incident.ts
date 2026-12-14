@@ -24,6 +24,7 @@
  * RFC's "Cutover invariants" table) and MUST NOT change without a migration.
  */
 
+import { KV_DELETE_MAX_KEYS } from "../internal/platform-limits";
 import type {
   ChatRecoveryConfig,
   ChatRecoveryProgressContext,
@@ -99,6 +100,20 @@ export type ChatRecoveryIncident = {
   lastProgressAt?: number;
   reason?: string;
   /**
+   * The reply this incident was to continue held nothing and was removed, so
+   * the attempt answers the question again. Written before the reply is
+   * removed: the same continue payload is delivered again after a platform
+   * transient, an eviction or a stable-timeout reschedule, and without this
+   * that run would find no reply, take the conversation for changed and skip.
+   */
+  replyRemoved?: boolean;
+  /**
+   * The question the removed reply answered, recorded with
+   * {@link replyRemoved}. A later run of the attempt answers it again only
+   * while it is still the latest message.
+   */
+  replyRemovedFor?: string;
+  /**
    * High-water mark of the durable, monotonic recovery-progress counter
    * observed for this incident. Distinguishes a turn making forward progress
    * but repeatedly interrupted by isolate resets (deploys) — which must NOT
@@ -135,6 +150,37 @@ export type ChatRecoveryIncident = {
    */
   attemptsInFlight?: ChatRecoveryAttempt[];
   /**
+   * What the recovery attempt scheduled for this incident will do: the
+   * callback, and for a continue the reply it targets. A turn that continues
+   * a reply reads it to tell whether this recovery was going to continue the
+   * same one. Optional for backward-compat.
+   */
+  scheduled?: {
+    callback: "_chatRecoveryContinue" | "_chatRecoveryRetry";
+    targetMessageId?: string;
+  };
+  /**
+   * How many times a recovery attempt was scheduled for this incident. A
+   * running attempt compares it before and after its turn to tell that the
+   * turn was cut off again and scheduled the next attempt. Optional for
+   * backward-compat.
+   */
+  scheduleCount?: number;
+  /**
+   * The schedule ({@link scheduleCount}) whose turn has started. A recovery
+   * callback is delivered at least once: after an isolate reset the same
+   * payload runs again. If its turn had started, that turn was cut off, and
+   * the interrupted turn's own recovery stores its partial and schedules the
+   * next attempt. The callback delivered again reads this and leaves the
+   * turn to it, so one interruption is continued once.
+   */
+  startedDelivery?: number;
+  /**
+   * The platform transient the last attempt hit, while the incident waits
+   * for that attempt to run again. Cleared by the next schedule.
+   */
+  deferredError?: string;
+  /**
    * Recoveries scheduled for this incident after a transient or rate-limited
    * stream error. Drives the retry backoff and is capped by `maxAttempts`.
    * Unlike `attempt`, it is not debounced and does not reset on progress: a
@@ -150,12 +196,11 @@ export const CHAT_RECOVERY_INCIDENT_KEY_PREFIX = "cf:chat-recovery:incident:";
 /**
  * The pre-derivation forward-progress counter: a KV integer bumped per
  * credited chunk. The marker is now derived from the stream log
- * (`ResumableStream.progressMarker`), and this key is only read — once per
+ * (`ReplyStreams.progressMarker`), and this key is only read — once per
  * isolate, to seed the derived marker so it never reads lower than the
- * high-water mark an incident recorded before the upgrade. Current code
- * writes it only as a mirror of the derived marker's durable part — one put
- * per stream retired, none per chunk — so a build rolled back to the
- * counter never reads a marker lower than an incident recorded here.
+ * high-water mark an incident recorded before the upgrade. The chat hosts
+ * no longer write it (earlier versions mirrored the derived marker's
+ * durable part into it).
  */
 export const CHAT_RECOVERY_PROGRESS_KEY = "cf:chat-recovery:progress";
 /**
@@ -206,7 +251,7 @@ export const DEFAULT_CHAT_RECOVERY_MAX_ATTEMPTS = 10;
  * The unit is one durable stream segment — about ten packed streaming chunks,
  * or one settled tool result, which is flushed on its own — plus one per
  * explicit credit for forwarded sub-agent output. The marker is derived from
- * the stream log (`ResumableStream.progressMarker`), so that is what it can
+ * the stream log (`ReplyStreams.progressMarker`), so that is what it can
  * count. The earlier KV counter credited per milestone chunk and per five
  * seconds of deltas, a coarser measure of streamed text; 10 000 segments
  * (on the order of 100 000 chunks of re-run output) keeps the budget as
@@ -223,11 +268,6 @@ export const DEFAULT_CHAT_RECOVERY_MAX_WORK = 10_000;
  */
 export const DEFAULT_CHAT_RECOVERY_MAX_INTERRUPTED_ATTEMPTS = 5;
 export const DEFAULT_CHAT_RECOVERY_STABLE_TIMEOUT_MS = 10_000;
-/**
- * Delay before retrying a recovery that timed out waiting for stable state.
- * Gives an actively-churning isolate (e.g. a deploy in flight) time to settle.
- */
-export const CHAT_RECOVERY_STABLE_RETRY_DELAY_SECONDS = 3;
 export const DEFAULT_CHAT_RECOVERY_TERMINAL_MESSAGE =
   "The assistant was interrupted and could not recover. Please try again.";
 /**
@@ -235,8 +275,6 @@ export const DEFAULT_CHAT_RECOVERY_TERMINAL_MESSAGE =
  * abandoned and swept so durable storage does not grow without bound.
  */
 export const CHAT_RECOVERY_INCIDENT_TTL_MS = 60 * 60 * 1000;
-/** Max keys per Durable Object KV `delete([...])` call. */
-export const KV_DELETE_MAX_KEYS = 128;
 /**
  * PRIMARY recovery bound (#1637): seal an incident that has made no forward
  * progress for this long. Keyed to `lastProgressAt`, which resets on every
@@ -341,11 +379,6 @@ export function chatRecoveryIncidentId(input: {
   ].join(":");
 }
 
-/** Durable storage key for an incident record. */
-export function chatRecoveryIncidentKey(incidentId: string): string {
-  return `${CHAT_RECOVERY_INCIDENT_KEY_PREFIX}${encodeURIComponent(incidentId)}`;
-}
-
 /**
  * Select incident keys that have been inactive past the TTL. Pure over a map of
  * stored incidents; the caller performs the batched delete.
@@ -386,89 +419,6 @@ export async function sweepStaleChatRecoveryIncidents(
 }
 
 /**
- * List the persisted recovery incidents that are still live (status
- * `detected` / `scheduled` / `attempting`) — i.e. NOT yet terminalized
- * (`exhausted` / `failed`). Used by the alarm-boundary OOM circuit breaker
- * (#1825) to find the incident(s) it must seal when the in-DO budgets could not.
- * Lists by the incident key prefix so the storage layout stays encapsulated.
- */
-export async function listActiveChatRecoveryIncidents(
-  storage: Pick<DurableObjectStorage, "list">
-): Promise<{ key: string; incident: ChatRecoveryIncident }[]> {
-  const entries = await storage.list<ChatRecoveryIncident>({
-    prefix: CHAT_RECOVERY_INCIDENT_KEY_PREFIX
-  });
-  const active: { key: string; incident: ChatRecoveryIncident }[] = [];
-  for (const [key, incident] of entries) {
-    if (
-      incident &&
-      (incident.status === "detected" ||
-        incident.status === "scheduled" ||
-        incident.status === "attempting")
-    ) {
-      active.push({ key, incident });
-    }
-  }
-  return active;
-}
-
-/**
- * Summarize a child agent's persisted recovery incidents for the parent's
- * agent-tool reattach decision: `"in-progress"` if any incident is still live
- * (detected/scheduled/attempting), else `"failed"` if any terminalized
- * (exhausted/failed), else `"none"`. In-progress takes precedence so a parent
- * never gives up on a child that is still recovering. Shared by `AIChatAgent`
- * and `Think`. See `design/rfc-chat-recovery-foundation.md`.
- */
-export async function classifyAgentToolChildRecovery(
-  storage: Pick<DurableObjectStorage, "list">
-): Promise<"in-progress" | "failed" | "none"> {
-  const entries = await storage.list<ChatRecoveryIncident>({
-    prefix: CHAT_RECOVERY_INCIDENT_KEY_PREFIX
-  });
-  let failed = false;
-  for (const incident of entries.values()) {
-    if (
-      incident.status === "detected" ||
-      incident.status === "scheduled" ||
-      incident.status === "attempting"
-    ) {
-      return "in-progress";
-    }
-    if (incident.status === "exhausted" || incident.status === "failed") {
-      failed = true;
-    }
-  }
-  return failed ? "failed" : "none";
-}
-
-/**
- * Read the durable monotonic recovery-progress counter (0 when unset). The value
- * feeds the no-progress budget decision; shared by `AIChatAgent` and `Think`.
- */
-export async function readChatRecoveryProgress(
-  storage: Pick<DurableObjectStorage, "get">
-): Promise<number> {
-  return (await storage.get<number>(CHAT_RECOVERY_PROGRESS_KEY)) ?? 0;
-}
-
-/**
- * Advance the KV progress counter by one.
- *
- * @deprecated Hosts no longer bump a counter per credited chunk: the marker
- * is derived from the stream log (`ResumableStream.progressMarker`) and
- * explicit credits go through `ResumableStream.creditProgress`. Kept for
- * code that still maintains the KV counter; a value written here is folded
- * into the derived marker on the next seed.
- */
-export async function bumpChatRecoveryProgress(
-  storage: Pick<DurableObjectStorage, "get" | "put">
-): Promise<void> {
-  const current = (await storage.get<number>(CHAT_RECOVERY_PROGRESS_KEY)) ?? 0;
-  await storage.put(CHAT_RECOVERY_PROGRESS_KEY, current + 1);
-}
-
-/**
  * Throttle window for crediting a parent turn's recovery progress from forwarded
  * sub-agent (agent-tool) stream chunks (N9). Forwarding a child's chunks IS
  * forward progress for the parent, but the credit must not write storage per
@@ -494,33 +444,6 @@ export class AgentToolStreamProgressThrottle {
   }
 }
 
-/**
- * Throttle window for crediting recovery progress from mid-segment streaming
- * content (text/reasoning/tool-input deltas). A milestone chunk credits
- * unconditionally; deltas credit at most once per window so a long single
- * segment registers forward progress across crashes without writing storage per
- * token. 5s is far finer than the 300s no-progress budget, so any crash gap
- * longer than this window over an actively-streaming segment still credits.
- */
-export const CHAT_STREAM_PROGRESS_CREDIT_THROTTLE_MS = 5_000;
-
-/**
- * Per-isolate throttle gate for crediting recovery progress from mid-segment
- * streaming-content chunks — the delta arm of {@link shouldCreditStreamProgress}.
- * The `_lastBumpAt` clock is in-memory, so it resets per isolate and the first
- * delta after a restart always credits. Shared by `AIChatAgent` and `Think`.
- */
-export class StreamProgressCreditThrottle {
-  private _lastBumpAt = 0;
-  shouldCredit(now: number): boolean {
-    if (now - this._lastBumpAt < CHAT_STREAM_PROGRESS_CREDIT_THROTTLE_MS) {
-      return false;
-    }
-    this._lastBumpAt = now;
-    return true;
-  }
-}
-
 // ── Terminal + recovering status storage glue ──────────────────────────────
 //
 // Durable records for the terminal-error / "recovering…" reconnect UX. The
@@ -538,36 +461,25 @@ export type ChatTerminalRecord = {
 };
 
 /**
- * Persist a durable record of the last terminal turn so a client that
- * (re)connects after the turn ended still learns its outcome (#1645). Kept
- * until a later turn supersedes it ({@link clearChatTerminal}); a single record
- * is sufficient because only the most recent terminal is relevant.
+ * Clear the durable terminal record once a later turn supersedes it (#1645).
+ *
+ * @param endedRequestId - The turn that just ended without an error, when
+ *   that is why the record is cleared. A record made for that same turn is
+ *   kept: recovery gave up on it while it was still running (a live stall
+ *   with the budget spent), and the turn then ended as aborted. The record
+ *   is the only trace of the give-up for a client that was away.
  */
-export async function recordChatTerminal(
-  storage: Pick<DurableObjectStorage, "put">,
-  requestId: string,
-  body: string,
-  messageIds?: string[]
-): Promise<void> {
-  const record: ChatTerminalRecord = { requestId, body };
-  if (messageIds?.length) record.messageIds = messageIds;
-  await storage.put(CHAT_LAST_TERMINAL_KEY, record);
-}
-
-/** Clear the durable terminal record once a later turn supersedes it (#1645). */
 export async function clearChatTerminal(
-  storage: Pick<DurableObjectStorage, "delete">
+  storage: Pick<DurableObjectStorage, "get" | "delete">,
+  endedRequestId?: string
 ): Promise<void> {
+  if (endedRequestId !== undefined) {
+    const record = await storage.get<ChatTerminalRecord>(
+      CHAT_LAST_TERMINAL_KEY
+    );
+    if (record?.requestId === endedRequestId) return;
+  }
   await storage.delete(CHAT_LAST_TERMINAL_KEY);
-}
-
-/** Read the pending terminal record, or `null` if none is stored (#1645). */
-export async function pendingChatTerminal(
-  storage: Pick<DurableObjectStorage, "get">
-): Promise<ChatTerminalRecord | null> {
-  return (
-    (await storage.get<ChatTerminalRecord>(CHAT_LAST_TERMINAL_KEY)) ?? null
-  );
 }
 
 /** Durable record shape for the live "recovering…" flag (#1620). */
@@ -598,6 +510,32 @@ export async function buildChatRecoveringFrame(
     recovering: true,
     ...(recovering.requestId ? { id: recovering.requestId } : {})
   };
+}
+
+/**
+ * The number of the recovery attempt that follows: 1 after progress (a
+ * recovery that moved the reply on starts its count again), the same
+ * number for a second report inside the debounce window, else one more.
+ *
+ * @param existing - The turn's incident so far, if it has one.
+ * @param currentProgress - The turn's progress now.
+ * @param now - The time, in ms.
+ * @internal
+ */
+export function chatRecoveryAttemptNumber(
+  existing: Pick<
+    ChatRecoveryIncident,
+    "attempt" | "progress" | "lastAttemptAt"
+  > | null,
+  currentProgress: number,
+  now: number
+): number {
+  if (existing == null) return 1;
+  if (currentProgress > (existing.progress ?? 0)) return 1;
+  if (now - existing.lastAttemptAt < CHAT_RECOVERY_ALARM_DEBOUNCE_MS) {
+    return existing.attempt ?? 1;
+  }
+  return (existing.attempt ?? 0) + 1;
 }
 
 /**
@@ -687,6 +625,13 @@ export type EvaluateChatRecoveryIncidentInput = {
   /** Current value of the durable monotonic progress counter. */
   currentProgress: number;
   /**
+   * What the turn has produced so far, when that is not the progress
+   * counter: a caller whose progress leaves something out (chunks that only
+   * frame a reply) still charges the recovery only for what came after it
+   * began. Monotonic. Default: the progress counter.
+   */
+  currentWork?: number;
+  /**
    * Whether the turn is parked on a pending CLIENT interaction (an
    * `input-available` client-tool part or an `approval-requested` part). Such a
    * turn is waiting on the human, not stuck, so it is budget-free.
@@ -746,6 +691,7 @@ export async function evaluateChatRecoveryIncident(
     config,
     existing,
     currentProgress,
+    currentWork,
     awaitingClientInteraction,
     now
   } = input;
@@ -775,9 +721,10 @@ export async function evaluateChatRecoveryIncident(
 
   // Reuse the durable progress counter as a work meter. Baseline is captured
   // when the incident opens; `work` is what the turn produced since.
-  const workBaseline = existing?.workBaseline ?? currentProgress;
   const progress = Math.max(prevProgress, currentProgress);
-  const work = progress - workBaseline;
+  const produced = Math.max(progress, currentWork ?? progress);
+  const workBaseline = existing?.workBaseline ?? currentWork ?? currentProgress;
+  const work = Math.max(0, produced - workBaseline);
   const workBudgetExceeded =
     existing != null &&
     Number.isFinite(config.maxRecoveryWork) &&
@@ -808,16 +755,7 @@ export async function evaluateChatRecoveryIncident(
     !awaitingClientInteraction &&
     transientRetries >= config.maxAttempts;
 
-  const debounced =
-    existing != null &&
-    !madeProgress &&
-    now - existing.lastAttemptAt < CHAT_RECOVERY_ALARM_DEBOUNCE_MS;
-
-  const attempt = madeProgress
-    ? 1
-    : debounced
-      ? (existing?.attempt ?? 1)
-      : (existing?.attempt ?? 0) + 1;
+  const attempt = chatRecoveryAttemptNumber(existing, currentProgress, now);
 
   // Consult the caller predicate only when no hard bound has already sealed the
   // incident — a buggy/expensive hook must not run after we've decided, and a
@@ -877,6 +815,17 @@ export async function evaluateChatRecoveryIncident(
     ...(interruptedAttempts > 0 ? { interruptedAttempts } : {}),
     ...attemptsInFlightAfter(trigger, existing, exhausted),
     ...(transientRetries > 0 ? { transientRetries } : {}),
+    // Carried across evaluations: a running attempt compares it before and
+    // after its turn.
+    ...(existing?.scheduleCount
+      ? { scheduleCount: existing.scheduleCount }
+      : {}),
+    // Carried until the next schedule replaces the count it names: a
+    // callback delivered again while this evaluation's recovery is still
+    // deciding must not run the turn in the meantime.
+    ...(existing?.startedDelivery !== undefined
+      ? { startedDelivery: existing.startedDelivery }
+      : {}),
     ...(exhausted
       ? {
           reason: interruptedBudgetExceeded
@@ -962,72 +911,4 @@ function attemptsInFlightAfter(
     return withAttemptsInFlight(exhausted ? live : [...live, trigger.attempt]);
   }
   return withAttemptsInFlight([...(existing?.attemptsInFlight ?? [])]);
-}
-
-/** Input for {@link admitChatRecoveryAttempt}. */
-export type AdmitChatRecoveryAttemptInput = {
-  /** The persisted incident the attempt belongs to. */
-  existing: ChatRecoveryIncident;
-  /** The attempt about to start. */
-  attempt: ChatRecoveryAttempt;
-  /** Fully-resolved recovery config. */
-  config: ResolvedChatRecoveryConfig;
-  /** Whether the turn is parked on a pending client interaction. */
-  awaitingClientInteraction: boolean;
-};
-
-/**
- * Admit one recovery attempt (a `_chatRecoveryContinue` / `_chatRecoveryRetry`
- * callback and the turn it starts) before it does any heavy work (#2613).
- *
- * Entries in `attemptsInFlight` left by other isolates are attempts that
- * died, for example to a memory-limit reset before or during their turn.
- * Each such isolate counts as one interrupted attempt and its entries are
- * dropped. The returned incident adds `attempt` to the running attempts,
- * unless the budget is spent, in which case the caller seals the incident
- * instead of running anything. A parked turn is budget-free: it is counted
- * but never sealed.
- *
- * @param input - The incident, the attempt about to start, and the budget.
- * @returns The incident to persist, and whether the budget is spent.
- */
-export function admitChatRecoveryAttempt(
-  input: AdmitChatRecoveryAttemptInput
-): { incident: ChatRecoveryIncident; exhausted: boolean } {
-  const { existing, attempt, config, awaitingClientInteraction } = input;
-  const interruptedAttempts =
-    (existing.interruptedAttempts ?? 0) +
-    deadIsolateCount(existing.attemptsInFlight, attempt);
-  const exhausted =
-    !awaitingClientInteraction &&
-    interruptedAttempts >= config.maxInterruptedAttempts;
-  const live = liveAttempts(existing.attemptsInFlight, attempt);
-  const { attemptsInFlight: _previous, ...rest } = existing;
-  return {
-    incident: {
-      ...rest,
-      ...(interruptedAttempts > 0 ? { interruptedAttempts } : {}),
-      ...withAttemptsInFlight(exhausted ? live : [...live, attempt])
-    },
-    exhausted
-  };
-}
-
-/**
- * Remove `attempt` from the running attempts once it finished in this
- * isolate. Other running attempts stay recorded.
- *
- * @param existing - The persisted incident.
- * @param attempt - The attempt that finished.
- * @returns The incident to persist, or `null` when `attempt` is not recorded.
- */
-export function finishChatRecoveryAttempt(
-  existing: ChatRecoveryIncident,
-  attempt: ChatRecoveryAttempt
-): ChatRecoveryIncident | null {
-  const recorded = existing.attemptsInFlight ?? [];
-  const remaining = recorded.filter((entry) => entry.token !== attempt.token);
-  if (remaining.length === recorded.length) return null;
-  const { attemptsInFlight: _finished, ...rest } = existing;
-  return { ...rest, ...withAttemptsInFlight(remaining) };
 }

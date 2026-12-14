@@ -1,0 +1,451 @@
+{
+  "build": "rel",
+  "source": "Rows the release build of the audit probe wrote (agents 0.34.0, think 0.24.0): the agent-tool rows and the action ledger row of one Think root, the parked approval of another. Only these three tables, their indexes and the keys that go with them; the sampled values are given their column types back (a NULL, a number).",
+  "rowsAreComplete": true,
+  "master": [
+    {
+      "type": "table",
+      "name": "cf_agent_tool_runs",
+      "tbl": "cf_agent_tool_runs",
+      "sql": "CREATE TABLE cf_agent_tool_runs (\n          run_id TEXT PRIMARY KEY,\n          parent_tool_call_id TEXT,\n          agent_type TEXT NOT NULL,\n          input_preview TEXT,\n          input_redacted INTEGER NOT NULL DEFAULT 1,\n          status TEXT NOT NULL,\n          summary TEXT,\n          output_json TEXT,\n          error_message TEXT,\n          interrupted_reason TEXT,\n          child_still_running INTEGER,\n          display_metadata TEXT,\n          display_order INTEGER NOT NULL DEFAULT 0,\n          started_at INTEGER NOT NULL,\n          completed_at INTEGER\n        , detached INTEGER NOT NULL DEFAULT 0, detached_on_finish TEXT, detached_notify_source TEXT, detached_max_budget_at INTEGER, finish_claimed_at INTEGER, finish_delivered_at INTEGER, give_up_claimed_at INTEGER, give_up_delivered_at INTEGER, detached_no_progress_budget_ms INTEGER, last_progress_at INTEGER, detached_on_milestones TEXT, event_delivery TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "cf_think_action_ledger",
+      "tbl": "cf_think_action_ledger",
+      "sql": "CREATE TABLE cf_think_action_ledger (\n        key TEXT PRIMARY KEY,\n        action_name TEXT NOT NULL,\n        request_id TEXT,\n        tool_call_id TEXT,\n        input_hash TEXT NOT NULL,\n        status TEXT NOT NULL,\n        result_json TEXT,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "index",
+      "name": "cf_think_action_ledger_sweep",
+      "tbl": "cf_think_action_ledger",
+      "sql": "CREATE INDEX cf_think_action_ledger_sweep\n      ON cf_think_action_ledger (status, updated_at)\n    "
+    },
+    {
+      "type": "table",
+      "name": "cf_think_action_pending_approvals",
+      "tbl": "cf_think_action_pending_approvals",
+      "sql": "CREATE TABLE cf_think_action_pending_approvals (\n        execution_id TEXT PRIMARY KEY,\n        action_name TEXT NOT NULL,\n        tool_call_id TEXT NOT NULL,\n        request_id TEXT,\n        input_json TEXT NOT NULL,\n        descriptor_json TEXT,\n        created_at INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "index",
+      "name": "cf_think_action_pending_created",
+      "tbl": "cf_think_action_pending_approvals",
+      "sql": "CREATE INDEX cf_think_action_pending_created\n      ON cf_think_action_pending_approvals (created_at)\n    "
+    },
+    {
+      "type": "index",
+      "name": "idx_agent_tool_runs_parent_tool_call_id",
+      "tbl": "cf_agent_tool_runs",
+      "sql": "CREATE INDEX idx_agent_tool_runs_parent_tool_call_id\n        ON cf_agent_tool_runs(parent_tool_call_id, display_order)\n      "
+    }
+  ],
+  "tables": {
+    "cf_agent_tool_runs": {
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "parent_tool_call_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "agent_type",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_preview",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_redacted",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "1",
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "output_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "interrupted_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "child_still_running",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "display_metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "display_order",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "detached_on_finish",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_notify_source",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_max_budget_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "finish_claimed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "finish_delivered_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "give_up_claimed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "give_up_delivered_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_no_progress_budget_ms",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "last_progress_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_on_milestones",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "event_delivery",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 2,
+      "rows": [
+        {
+          "run_id": "agent-tool:call_11429398",
+          "parent_tool_call_id": "call_11429398",
+          "agent_type": "ProbeThink",
+          "input_preview": "\"{\\\"prompt\\\":\\\"say hi\\\"}\"",
+          "input_redacted": 1,
+          "status": "completed",
+          "summary": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+          "output_json": null,
+          "error_message": null,
+          "interrupted_reason": null,
+          "child_still_running": null,
+          "display_metadata": null,
+          "display_order": 0,
+          "started_at": 1796263361237,
+          "completed_at": 1796263361710,
+          "detached": 0,
+          "detached_on_finish": null,
+          "detached_notify_source": null,
+          "detached_max_budget_at": null,
+          "finish_claimed_at": null,
+          "finish_delivered_at": null,
+          "give_up_claimed_at": null,
+          "give_up_delivered_at": null,
+          "detached_no_progress_budget_ms": null,
+          "last_progress_at": null,
+          "detached_on_milestones": null,
+          "event_delivery": null
+        },
+        {
+          "run_id": "agent-tool:call_dc7f42f0",
+          "parent_tool_call_id": "call_dc7f42f0",
+          "agent_type": "ProbeThink",
+          "input_preview": "\"{\\\"prompt\\\":\\\"say hi\\\"}\"",
+          "input_redacted": 1,
+          "status": "completed",
+          "summary": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+          "output_json": null,
+          "error_message": null,
+          "interrupted_reason": null,
+          "child_still_running": null,
+          "display_metadata": null,
+          "display_order": 0,
+          "started_at": 1796263192591,
+          "completed_at": 1796263193045,
+          "detached": 0,
+          "detached_on_finish": null,
+          "detached_notify_source": null,
+          "detached_max_budget_at": null,
+          "finish_claimed_at": null,
+          "finish_delivered_at": null,
+          "give_up_claimed_at": null,
+          "give_up_delivered_at": null,
+          "detached_no_progress_budget_ms": null,
+          "last_progress_at": null,
+          "detached_on_milestones": null,
+          "event_delivery": null
+        }
+      ]
+    },
+    "cf_think_action_ledger": {
+      "cols": [
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "action_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "tool_call_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "key": "action:whoact:audit-fixed-key",
+          "action_name": "whoact",
+          "request_id": "req-rv3mb0kh",
+          "tool_call_id": "call_17f576ef",
+          "input_hash": "3534d5ab17d4c3bdfa08b286800cc956",
+          "status": "settled",
+          "result_json": "{\"valuePresent\":true,\"value\":\"acted\"}",
+          "created_at": 1796263023873,
+          "updated_at": 1796263023873
+        }
+      ]
+    },
+    "cf_think_action_pending_approvals": {
+      "cols": [
+        {
+          "name": "execution_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "action_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "tool_call_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_json",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "descriptor_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "execution_id": "actpause_258932f0-b440-4a33-9ff6-38ada032b4c4",
+          "action_name": "pauseAction",
+          "tool_call_id": "call_aec30257",
+          "request_id": "req-o7mjbsbj",
+          "input_json": "{\"message\":\"hi\"}",
+          "descriptor_json": "{\"requestId\":\"req-o7mjbsbj\",\"toolCallId\":\"call_aec30257\",\"action\":\"pauseAction\",\"summary\":\"Approve pause action\",\"input\":{\"message\":\"hi\"},\"permissions\":[],\"kind\":\"durable-pause\"}",
+          "created_at": 1796312853506
+        }
+      ]
+    }
+  },
+  "kv": {
+    "cf_agents:schema_version": 14,
+    "cf_think_action_ledger:last_swept_at": 1796312848792,
+    "cf_think_action_pending_approvals:last_swept_at": 1796312848792
+  },
+  "alarm": null
+}

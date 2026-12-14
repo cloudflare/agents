@@ -18,6 +18,11 @@ import {
 import { Agent, callable, routeAgentRequest } from "agents";
 import type { UIMessage as ChatMessage } from "ai";
 
+/** The agent's parent side of agent tools (an internal module). */
+function agentToolsOf(agent: unknown): unknown {
+  return (agent as { _agentTools: unknown })._agentTools;
+}
+
 type Env = {
   ChatRecoveryTestAgent: DurableObjectNamespace<ChatRecoveryTestAgent>;
   ChatNoProgressExhaustAgent: DurableObjectNamespace<ChatNoProgressExhaustAgent>;
@@ -92,11 +97,10 @@ abstract class ExhaustionBaseAgent extends AIChatAgent<Env> {
   @callable()
   hasFiberRows(): boolean {
     // Chat turns run on the Tasks capability (cf_agents_task_runs); facet
-    // turns remain on the legacy fiber engine (cf_agents_runs). An in-flight
+    // turns an older release ran as fibers are fiber runs. An in-flight
     // durable turn exists if either engine holds a row.
     const rows = this.sql<{ count: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as count
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as count
     `;
     return rows[0].count > 0;
   }
@@ -117,11 +121,14 @@ abstract class ExhaustionBaseAgent extends AIChatAgent<Env> {
     requestId: string;
     body: string;
   } | null> {
-    return (
-      (await this.ctx.storage.get<{ requestId: string; body: string }>(
-        "cf:chat:last-terminal"
-      )) ?? null
-    );
+    // The chat keeps the ends of its latest requests, newest last; the one
+    // a recovery that gave up records is an error with the app's message.
+    const recent =
+      this.ctx.storage.kv.get<
+        Array<{ requestId: string; body: string; error?: boolean }>
+      >("cf:chat-recent-terminals") ?? [];
+    const failed = recent.filter((terminal) => terminal.error === true).at(-1);
+    return failed ? { requestId: failed.requestId, body: failed.body } : null;
   }
 }
 
@@ -254,7 +261,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
 
     // Stream many small deltas at 500ms each so the turn takes long enough to be
     // interrupted by SIGKILL. The chunk count matters for recovery semantics:
-    // ResumableStream flushes to SQLite in batches of CHUNK_BUFFER_SIZE (10), so
+    // ReplyStreams flushes to SQLite in batches of CHUNK_BUFFER_SIZE (10), so
     // an interruption BEFORE that threshold leaves an empty (unflushed) partial
     // — the RETRY path (test kills at ~3s, ~6 chunks) — while an interruption
     // AFTER it leaves a non-empty partial — the CONTINUE path (test kills at
@@ -325,11 +332,10 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   @callable()
   hasFiberRows(): boolean {
     // Chat turns run on the Tasks capability (cf_agents_task_runs); facet
-    // turns remain on the legacy fiber engine (cf_agents_runs). An in-flight
+    // turns an older release ran as fibers are fiber runs. An in-flight
     // durable turn exists if either engine holds a row.
     const rows = this.sql<{ count: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as count
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as count
     `;
     return rows[0].count > 0;
   }
@@ -447,7 +453,12 @@ export class ChatBufferCleanupAgent extends AIChatAgent<Env> {
    */
   @callable()
   forceSweep(nowMs: number): number {
-    return this._resumableStream.reclaim(nowMs);
+    // SAFETY: a test reaches the agent's private reader of a release's streams.
+    return (
+      this as unknown as {
+        _released: { streams: { reclaim(now: number): number } };
+      }
+    )._released.streams.reclaim(nowMs);
   }
 }
 
@@ -577,11 +588,21 @@ export class ChatRecoveryHelperParent extends Agent<Env> {
 
   @callable()
   getAgentToolRuns(): AgentToolRunStatus[] {
-    return this.sql<AgentToolRunStatus>`
-      SELECT run_id as runId, status, error_message as error
-      FROM cf_agent_tool_runs
-      ORDER BY started_at ASC
-    `;
+    return (
+      agentToolsOf(this) as {
+        _listAgentToolRuns(): Array<{
+          run_id: string;
+          status: string;
+          error_message: string | null;
+        }>;
+      }
+    )
+      ._listAgentToolRuns()
+      .map((row) => ({
+        runId: row.run_id,
+        status: row.status,
+        error: row.error_message
+      }));
   }
 }
 

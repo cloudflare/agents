@@ -1,5 +1,5 @@
 /**
- * Helpers shared by the three pi-ai wires: the empty assistant message every
+ * Helpers shared by the pi-ai wires: the empty assistant message every
  * stream starts from, usage and cost accounting, response diagnostics, the
  * stream idle deadline, SSE iteration, and error termination.
  */
@@ -121,18 +121,23 @@ export function startMessage(model: Model<Api>): AssistantMessage {
  * The cache fields are the ones pi-ai's own `parseChunkUsage` reads, spelling
  * for spelling: `prompt_tokens_details.cached_tokens` is OpenAI's, DeepSeek
  * sends `prompt_cache_hit_tokens` instead, and OpenRouter-compatible providers
- * add `prompt_tokens_details.cache_write_tokens`.
+ * add `prompt_tokens_details.cache_write_tokens`. Reasoning tokens are
+ * `completion_tokens_details.reasoning_tokens`, or a top-level
+ * `reasoning_tokens` (GitHub Copilot's spelling) when that is missing or 0.
  */
 export interface OpenAIUsage {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
   prompt_cache_hit_tokens?: number;
+  /** Kimi's spelling, on the final usage chunk. */
+  cached_tokens?: number;
   prompt_tokens_details?: {
     cached_tokens?: number;
     cache_write_tokens?: number;
   };
   completion_tokens_details?: { reasoning_tokens?: number };
+  reasoning_tokens?: number;
 }
 
 /**
@@ -152,9 +157,13 @@ export function usageFromOpenAI(
   const cacheRead =
     raw.prompt_tokens_details?.cached_tokens ??
     raw.prompt_cache_hit_tokens ??
+    raw.cached_tokens ??
     0;
   const cacheWrite = raw.prompt_tokens_details?.cache_write_tokens ?? 0;
-  const reasoning = raw.completion_tokens_details?.reasoning_tokens;
+  const nestedReasoning = raw.completion_tokens_details?.reasoning_tokens;
+  const reasoning = nestedReasoning
+    ? nestedReasoning
+    : (raw.reasoning_tokens ?? nestedReasoning);
   const totalTokens = raw.total_tokens ?? prompt + completion;
   // Google counts reasoning outside `completion_tokens` (live: prompt 6 +
   // completion 3 + reasoning 57 = total 66); OpenAI and Workers AI satisfy
@@ -386,11 +395,20 @@ export function openAIVendorHeaders(): Record<string, string> {
 }
 
 /**
+ * The vendor headers a Generate Content request needs. No credential: the
+ * gateway holds the key, so the Google SDK's placeholder `x-goog-api-key` never
+ * leaves the wire.
+ */
+export function googleVendorHeaders(): Record<string, string> {
+  return { "content-type": "application/json" };
+}
+
+/**
  * The AI Gateway catalog id a model runs under on `/run`, when it has one: the
  * `<author>/<model>` specifier it was resolved from, spelled as the gateway's
  * catalog spells it (`anthropic/claude-opus-4.8`, not pi's `claude-opus-4-8`).
  */
-function catalogIdOf(model: Model<Api>): string | undefined {
+export function catalogIdOf(model: Model<Api>): string | undefined {
   const specifier = specifierOf(model);
   return specifier !== undefined && isCatalogModelId(specifier)
     ? specifier
@@ -411,6 +429,9 @@ function catalogIdOf(model: Model<Api>): string | undefined {
  * unknown catalog model) become a `CloudflareAIError`, so fallback and retry
  * behave as they do on the Workers AI run path; a vendor's own error response
  * on the provider-native path is left for the wire's parser to read.
+ *
+ * `onResponse` sees every response, failures included, before any of them
+ * throws: pi-ai's `onResponse` reports error responses too.
  */
 export async function sendGateway(
   request: WireRequest,
@@ -418,7 +439,7 @@ export async function sendGateway(
   body: Record<string, unknown>,
   vendorHeaders: Record<string, string>,
   format: RunRequestFormat,
-  onResponse?: (response: Response) => void
+  onResponse?: (response: Response) => void | Promise<void>
 ): Promise<Response> {
   const { model, options, resolved } = request;
   const catalogId = catalogIdOf(model);
@@ -434,7 +455,7 @@ export async function sendGateway(
       model: catalogId,
       signal: options.signal
     });
-    onResponse?.(response);
+    await reportResponse(response, onResponse);
     if (!response.ok) {
       throw await errorFromResponse(response, {
         model: catalogId,
@@ -456,12 +477,30 @@ export async function sendGateway(
   });
   // The correlation ids are on the raw response, and a gateway envelope is
   // about to throw, so the caller sees them either way.
-  onResponse?.(response);
+  await reportResponse(response, onResponse);
   return await liftGatewayError(response, {
     model: wireModelId(model),
     requestBodyValues: body,
     url: transport.url
   });
+}
+
+/**
+ * Hands `response` to `onResponse`. If the callback throws, the wire never
+ * gets the response, so its body is cancelled here before the error goes on.
+ */
+async function reportResponse(
+  response: Response,
+  onResponse: ((response: Response) => void | Promise<void>) | undefined
+): Promise<void> {
+  try {
+    await onResponse?.(response);
+  } catch (error) {
+    if (response.body !== null && !response.body.locked) {
+      await response.body.cancel().catch(() => {});
+    }
+    throw error;
+  }
 }
 
 /**

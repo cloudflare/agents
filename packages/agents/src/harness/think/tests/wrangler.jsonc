@@ -2,16 +2,38 @@
   "main": "worker.ts",
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
+  "worker_loaders": [{ "binding": "LOADER" }],
   "durable_objects": {
     "bindings": [
       { "name": "THINK_HARNESS_TEST", "class_name": "ThinkHarnessTestObject" },
-      { "name": "THINK_WITH_STREAMS", "class_name": "ThinkWithStreamsObject" }
+      { "name": "THINK_WITH_STREAMS", "class_name": "ThinkWithStreamsObject" },
+      {
+        "name": "THINK_HARNESS_FACET_ROOT",
+        "class_name": "ThinkHarnessFacetRoot"
+      },
+      {
+        "name": "THINK_HARNESS_FACET_CHILD",
+        "class_name": "ThinkHarnessFacetChild"
+      },
+      { "name": "THINK_CODEMODE", "class_name": "ThinkCodemodeObject" },
+      { "name": "CODEMODE_SANDBOX", "class_name": "CodemodeSandbox" },
+      {
+        "name": "THINK_HARNESS_OPTIONS",
+        "class_name": "ThinkHarnessOptionsObject"
+      }
     ]
   },
   "migrations": [
     {
       "tag": "v1",
       "new_sqlite_classes": ["ThinkHarnessTestObject", "ThinkWithStreamsObject"]
-    }
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["ThinkHarnessFacetRoot", "ThinkHarnessFacetChild"]
+    },
+    { "tag": "v3", "new_sqlite_classes": ["ThinkCodemodeObject"] },
+    { "tag": "v4", "new_sqlite_classes": ["CodemodeSandbox"] },
+    { "tag": "v5", "new_sqlite_classes": ["ThinkHarnessOptionsObject"] }
   ]
 }

@@ -3,10 +3,9 @@
  * Gateway — `/run` for a catalog model, the provider-native path otherwise.
  *
  * Everything about the wire — request shaping, thinking, tool use, stream
- * parsing, thinking-signature replay — is pi-ai's. It accepts a `client` whose
- * `messages.create(...).asResponse()` returns the raw HTTP response; the one
- * built here routes that call through the gateway instead of the Anthropic
- * SDK, and sets the vendor headers the SDK would otherwise have added.
+ * parsing, thinking-signature replay, error fallbacks — is pi-ai's, on its own
+ * Anthropic SDK client. The `fetch` given to that client sends the SDK's
+ * request through the gateway instead of to Anthropic.
  *
  * The model object is never rewritten: `api`, `provider` and `id` reach pi's
  * implementation exactly as they will be recorded on the assistant message, so
@@ -25,9 +24,9 @@ import {
 } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { adjustMaxTokensForThinking } from "@earendil-works/pi-ai/api/simple-options";
-import type { Transport } from "../../core/transport";
 import { wireModelId } from "../catalog";
-import { assertOk, failStream } from "../errors";
+import { failStream } from "../errors";
+import { errorFromResponse, type Transport } from "../../core/transport";
 import {
   anthropicVendorHeaders,
   attachCorrelation,
@@ -36,9 +35,13 @@ import {
   startMessage,
   withIdleDeadline,
   ignoredWorkersAIKnobs,
-  recordWarnings
+  recordWarnings,
+  responseInfo
 } from "./shared";
 import type { WireRequest } from "../settings";
+
+/** The key pi-ai's SDK client is built with. The gateway holds the real one. */
+const GATEWAY_HELD_KEY = "held-by-ai-gateway";
 
 /**
  * Maps a pi thinking level onto an Anthropic effort the way pi-ai's own
@@ -105,56 +108,98 @@ export function streamAnthropic(
   const outer = createAssistantMessageEventStream();
   const placeholder = startMessage(model);
   let correlation: ReturnType<typeof correlationDetails> | undefined;
-  // pi-ai's own implementation catches whatever `asResponse()` throws and ends
-  // the stream with its own error event, which would lose the typed
-  // Cloudflare error. Holding it here lets the wire report it instead.
+  // pi-ai's own implementation ends the stream with its own error event for a
+  // failed request, which would lose the typed Cloudflare error. Holding it
+  // here lets the wire report it instead.
   let transportError: unknown;
-
-  // pi-ai calls the SDK's beta endpoint with the beta features it chose in
-  // `params.betas`. The SDK would send those as the `anthropic-beta` header,
-  // not in the body, so this client does the same.
-  const create = (params: Record<string, unknown>) => ({
-    async asResponse(): Promise<Response> {
-      const { betas, ...vendorParams } = params;
-      // The body carries the vendor's own spelling of the id, whatever this
-      // provider lists the model under; `/run` takes the catalog id instead.
-      const body = { ...vendorParams, model: wireModelId(model) };
-      try {
-        const response = await sendGateway(
-          request,
-          transport,
-          body,
-          anthropicVendorHeaders(Array.isArray(betas) ? betas : []),
-          "messages",
-          (raw) => {
-            correlation = correlationDetails(request, raw, transport);
+  // What the caller's `onResponse` threw, if it did. It outranks the
+  // transport's error: a hook that throws an `AbortError` on a failed
+  // response means stop, so a fallback chain must not try its next leg.
+  let hookError: { error: unknown } | undefined;
+  const onResponse: typeof options.onResponse =
+    options.onResponse === undefined
+      ? undefined
+      : async (response, responseModel) => {
+          try {
+            await options.onResponse?.(response, responseModel);
+          } catch (error) {
+            hookError = { error };
+            throw error;
           }
-        );
-        await assertOk(response, {
-          model: model.id,
-          requestBodyValues: body,
-          url: transport.url
-        });
-        if (response.body === null) return response;
-        return new Response(
-          withIdleDeadline(response.body, request.streamIdleTimeoutMs),
-          response
-        );
-      } catch (error) {
-        transportError = error;
-        throw error;
+        };
+
+  // pi-ai builds its own Anthropic SDK client and sends through this fetch,
+  // which routes the SDK's request through the gateway. The SDK turns a
+  // vendor's error response into its own `APIError`, which is what pi-ai's
+  // fallbacks look for: a thread it can no longer continue is resent in
+  // full, and strict tools over Anthropic's limits are sent without strict.
+  const fetch = async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ): Promise<Response> => {
+    // Only the newest request's failure is the stream's: a fallback that
+    // resends after one is answered on its own.
+    transportError = undefined;
+    hookError = undefined;
+    const sdkRequest = new Request(input, init);
+    const { model: _sdkModel, ...vendorParams } =
+      (await sdkRequest.json()) as Record<string, unknown>;
+    // The body carries the vendor's own spelling of the id, whatever this
+    // provider lists the model under; `/run` takes the catalog id instead.
+    const body = { ...vendorParams, model: wireModelId(model) };
+    // The SDK sends the beta features pi-ai chose as the `anthropic-beta`
+    // header. Its other headers, such as its placeholder key, stay behind:
+    // the gateway holds the key.
+    const betas = sdkRequest.headers.get("anthropic-beta");
+    const context = {
+      model: model.id,
+      requestBodyValues: body,
+      url: transport.url
+    };
+    // pi-ai reports each response the SDK sees, error responses included. A
+    // gateway failure throws here instead, so the SDK never sees it: that one
+    // is reported below.
+    let raw: Response | undefined;
+    try {
+      const response = await sendGateway(
+        request,
+        transport,
+        body,
+        anthropicVendorHeaders(betas ? betas.split(",") : []),
+        "messages",
+        (received) => {
+          raw = received;
+          correlation = correlationDetails(request, received, transport);
+        }
+      );
+      if (!response.ok) {
+        // The SDK reads the vendor's error from the response; the typed
+        // Cloudflare error is kept in case the stream ends with it.
+        transportError = await errorFromResponse(response.clone(), context);
+        return response;
       }
+      if (response.body === null) return response;
+      return new Response(
+        withIdleDeadline(response.body, request.streamIdleTimeoutMs),
+        response
+      );
+    } catch (error) {
+      transportError = error;
+      if (raw !== undefined) {
+        await onResponse?.(responseInfo(raw), model);
+      }
+      throw error;
     }
-  });
-  const client = {
-    beta: { messages: { create } },
-    messages: { create }
-  } as unknown as NonNullable<AnthropicOptions["client"]>;
+  };
 
   const anthropicOptions: AnthropicOptions = {
     ...options,
     ...(request.simple ? thinkingOptions(model, options) : {}),
-    client,
+    onResponse,
+    // pi-ai requires a credential; the gateway holds the real one, and this
+    // placeholder never leaves the fetch above.
+    apiKey: GATEWAY_HELD_KEY,
+    fetch,
     ...(request.toolChoice !== undefined
       ? {
           toolChoice:
@@ -178,7 +223,10 @@ export function streamAnthropic(
         // A transport failure is ours to report: pi-ai's own error event knows
         // nothing of the gateway's status, code or log id, so the message it
         // built is re-failed here with that diagnostic attached.
-        if (event.type === "error" && transportError !== undefined) {
+        if (
+          event.type === "error" &&
+          (hookError !== undefined || transportError !== undefined)
+        ) {
           failFrom(event.error);
           return;
         }
@@ -191,20 +239,30 @@ export function streamAnthropic(
         }
         outer.push(event);
       }
-      if (transportError !== undefined) {
+      if (hookError !== undefined || transportError !== undefined) {
         failFrom(placeholder);
         return;
       }
       outer.end(await inner.result());
     } catch (error) {
-      failStream(outer, placeholder, transportError ?? error, options.signal);
+      failStream(
+        outer,
+        placeholder,
+        hookError !== undefined ? hookError.error : (transportError ?? error),
+        options.signal
+      );
     }
   })();
 
   /** Ends the stream with the transport's own error, keeping any content. */
   function failFrom(message: typeof placeholder): void {
     if (correlation !== undefined) attachCorrelation(message, correlation);
-    failStream(outer, message, transportError, options.signal);
+    failStream(
+      outer,
+      message,
+      hookError !== undefined ? hookError.error : transportError,
+      options.signal
+    );
   }
 
   return outer;

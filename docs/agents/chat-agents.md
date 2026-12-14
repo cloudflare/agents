@@ -40,7 +40,7 @@ export class ChatAgent extends AIChatAgent {
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
       messages: await convertToModelMessages(this.messages)
     });
 
@@ -166,7 +166,7 @@ async onChatMessage() {
   const workersai = createWorkersAI({ binding: this.env.AI });
 
   const result = streamText({
-    model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+    model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
     system: "You are a helpful assistant.",
     messages: await convertToModelMessages(this.messages)
   });
@@ -221,7 +221,7 @@ async onChatMessage() {
   const workersai = createWorkersAI({ binding: this.env.AI });
 
   const result = streamText({
-    model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+    model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
     messages: pruneMessages({
       messages: await convertToModelMessages(this.messages),
       reasoning: "before-last-message",
@@ -279,11 +279,19 @@ export class ChatAgent extends AIChatAgent {
 - `"drop"` — the overlapping message briefly appears (optimistic), then disappears when the server sends back the rollback.
 - `"debounce"` — same as `"latest"`, but the response waits for a quiet period before starting.
 
+A message that arrives while a turn runs waits until its own turn starts before it is stored. Each turn answers its own message, and the transcript reads `U1, A1, U2, A2`, never `U1, U2, A1`:
+
+- `this.messages`, and the messages `onChatMessage` builds its request from, gain the waiting message only when its turn starts. The turn running now never sees it.
+- Every tab sees the message at once. The message list the agent sends ends with it, and names it in `queuedMessageIds`. `useAgentChat` draws it after the reply that is streaming, and draws it once when it is stored. `setMessages` can hide a queued message in one tab, but it does not withdraw it: stop its request for that.
+- Under `"latest"`, `"merge"` and `"debounce"`, a superseded message is stored when its turn would have started, just before the message that superseded it. Under `"merge"` the messages are then collapsed into one.
+- A message whose request is stopped while it waits is stored at the same point, with no reply. A clear while it waits drops it: it is never stored.
+- A tool result for the reply that streams while a message waits does not continue that reply: the waiting message was sent first, so its turn runs first and reads the result (`chat:continuation:dropped` with `moved_on`).
+
 Notes:
 
 - This setting only applies to overlapping `sendMessage()` submits (`trigger: "submit-message"`)
 - `regenerate()`, tool continuations, approvals, clears, and programmatic `saveMessages()` calls keep the existing serialized behavior
-- `"latest"` and `"debounce"` still persist the skipped user messages in `this.messages`; they only suppress extra model turns
+- `"latest"` and `"debounce"` still persist the skipped user messages in `this.messages`; they only suppress extra model turns. They are stored when their turn would have started.
 - `"drop"` rejects the overlapping submit before it is persisted
 
 ### `waitForMcpConnections`
@@ -334,10 +342,17 @@ messages against the latest persisted transcript when the turn actually starts.
 This avoids stale baselines when multiple `saveMessages()` calls queue up
 behind active work.
 
+`persistMessages()` is the method your own code calls. A turn stores its
+messages directly, so an override of `persistMessages()` does not see a turn's
+writes. To change what a turn stores, override
+[`sanitizeMessageForPersistence()`](#sanitizemessageforpersistence); to act
+after a reply is stored, use [`onChatResponse`](#onchatresponse).
+
 `saveMessages()` returns `{ requestId, status, error? }`. The `status` is
 `"completed"` when the turn ran, `"error"` when the stream reported an error,
-`"skipped"` when it was invalidated (chat cleared mid-flight), or `"aborted"`
-when an external `AbortSignal` cancelled it before completion. When `status` is
+`"skipped"` when a clear reached it, waiting or running, or when
+`onChatMessage` returned no response, or `"aborted"` when an external
+`AbortSignal` cancelled it before completion. A skipped turn keeps nothing. When `status` is
 `"error"`, `error` contains the stream error message when available.
 
 Pass `options.signal` to cancel the turn from outside. Useful for forwarding
@@ -354,6 +369,8 @@ if (result.status === "aborted") {
   // loop terminated when the signal aborted.
 }
 ```
+
+A stopped turn ends `aborted` whatever reason the abort carries. `abort()`, `abort("moved on")` and `abort(new Error("moved on"))` are the same stop, and so are `abortRequest(id, reason)` and a client's cancel. Code that waits on the turn's `abortSignal` fails with that reason when the turn is stopped, in `onChatMessage` or in the model call. That failure is the stop: `onError` is not called for it, clients get no error frame, and `onChatResponse` reports `status: "aborted"` when a reply had started.
 
 The same `options.signal` is accepted by `continueLastTurn()`. See
 [`cloudflare/agents#1406`](https://github.com/cloudflare/agents/issues/1406)
@@ -565,12 +582,12 @@ The `destroy()` method cancels any pending chat requests and cleans up stream st
 
 ### Request Cancellation
 
-When a user clicks "stop" in the chat UI, the client sends a `CF_AGENT_CHAT_REQUEST_CANCEL` message. The server propagates this to the `abortSignal` in `options`:
+When a user clicks "stop" in the chat UI, the client sends a `CF_AGENT_CHAT_REQUEST_CANCEL` message. The server propagates this to the `abortSignal` in `options`. While a tab waits for a tool continuation to start it has no request id for it yet, so it sends the message with `continuation: true` in place of `id`, and the server stops the continuation that connection waits on:
 
 ```typescript
 async onChatMessage(_onFinish, options) {
   const result = streamText({
-    model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+    model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
     messages: await convertToModelMessages(this.messages),
     abortSignal: options?.abortSignal // Pass through for cancellation
   });
@@ -587,15 +604,61 @@ When a Durable Object is evicted mid-stream (code update, inactivity timeout, re
 
 If the agent is evicted mid-stream, the fiber row survives in SQLite. On the next activation, the framework detects the interrupted fiber, reconstructs the partial response from buffered stream chunks, and calls `onChatRecovery`.
 
-The same bounded recovery handles an `AIChatAgent` stream that fails while the agent stays up. If the response reader throws a platform transient error, such as `Network connection lost.`, the agent keeps the partial response and schedules a continuation instead of ending the turn with an error. If the error arrives before any response part, the agent re-runs the turn instead. The agent calls `onChatRecovery` first, so returning `{ continue: false }` ends the turn with the error. Each repeated transient error waits longer before the next attempt and counts against `maxAttempts`. Other reader errors still end the turn.
+The same bounded recovery handles an `AIChatAgent` stream that fails while the agent stays up. If the response reader throws a platform transient error, such as `Network connection lost.`, the agent keeps the partial response and schedules a continuation instead of ending the turn with an error. If the error arrives before any response part, the agent re-runs the turn instead. The agent calls `onChatRecovery` first, so returning `{ continue: false }` ends the turn with the error. Each repeated transient error waits longer before the next attempt and counts against `maxAttempts`. A provider error that reaches the agent with its HTTP status (429, 408, 5xx or 529), or an in-stream error that says the provider is overloaded, is recovered the same way. Other reader errors still end the turn.
+
+A provider error (a rate limit, a transient failure) thrown from `onChatMessage` itself ends the turn and is not tried again: the agent cannot know what your code had already done before it threw. Recovery applies to an error that fails the response's stream. A platform transient error thrown from `onChatMessage`, such as a lost network connection, is still tried again.
+
+By default, `toUIMessageStreamResponse()` replaces a provider error with the text `An error occurred.`, so the agent cannot tell a rate limit from any other failure, and the turn ends. To have rate limits and provider outages recovered, let a provider's error fail the stream:
+
+```ts
+import { APICallError, RetryError } from "ai";
+
+return result.toUIMessageStreamResponse({
+  onError: (error) => {
+    // A provider's HTTP error fails the stream; a tool error is still sent
+    // as text, so the reply goes on.
+    if (APICallError.isInstance(error) || RetryError.isInstance(error)) {
+      throw error;
+    }
+    // An in-stream error (such as an overload) is a plain object: send it
+    // as JSON, so the agent can still read it.
+    if (error instanceof Error) return error.message;
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return String(error);
+    }
+  }
+});
+```
 
 Durable recovery is always enabled. Use `chatRecovery` only to tune its budgets and terminal behavior.
+
+#### Requests waiting behind an interrupted turn
+
+A client request waits in the turn queue while an earlier turn finishes, and its new user message waits with it, off the transcript. The queue lives in memory, so the agent writes a small record for each accepted request: its request id, the user messages it holds, its client tools and body, and its `messageConcurrency` decision. The messages are stored when the request's turn starts. The record is deleted once the turn has started (from then on the turn's fiber is what recovery uses) or when the request ends without a turn.
+
+If the isolate resets while requests wait, the next isolate recovers the interrupted turn first. The recovered turn never sees the waiting messages. Once no interrupted turn is waiting for recovery, the waiting requests run again in the order they arrived, each as its own turn under its own request id, and each stores its message when its turn starts. So a conversation where `U2` was sent while `A1` streamed ends `U1, A1, U2, A2`, as it would with no reset. A tab that connects or loads the transcript while they wait is shown the waiting messages, and a tab that reconnects gets the stream of that request, or its terminal frame, under the request id it sent.
+
+The usual rules still apply after the reset:
+
+- A stop by the request id, sent before or after the reset, ends the request `aborted` without calling the model.
+- A clear deletes every record, so nothing that was waiting runs afterwards.
+- A request a later one superseded under `"latest"`, `"merge"` or `"debounce"` stays superseded.
+- A new request that arrives before the waiting ones have run queues behind them, and they all wait for the recovered reply.
+- A waiting request is replayed however long it waited. One whose conversation gained a user message no waiting request holds (a release without these records ran in between and answered something newer) does not run: its message is stored after what is there, and it ends `skipped`. Only a clear discards a waiting message.
+
+The same order holds with no reset. When a stall, a transient provider error or a dropped stream cuts a turn off, its recovery waits out a backoff and then continues the reply. A message sent during that wait is answered after the recovered reply, even when the recovered reply is cut off again and recovers once more. A stop during the wait ends the recovery, and what is queued behind it runs at once.
+
+A `saveMessages()` or `continueLastTurn()` call that is waiting in the queue stores nothing until its turn starts, so a reset loses nothing of it. Its caller's promise rejects with the reset, and the caller decides whether to call again.
 
 > **Assign `chatRecovery` as a class field or in the constructor — never in `onStart()`.** On every wake the SDK evaluates recovery budgets (and may seal an interrupted turn, firing `onExhausted`) _before_ your `onStart()` body runs. A config produced inside `onStart()` is therefore read as the built-in defaults at the moment recovery decides, so your `maxRecoveryWork` / `shouldKeepRecovering` / `onExhausted` silently never apply to the recovery that matters. The SDK logs a one-time warning if it detects `chatRecovery` being assigned during `onStart()`.
 
 #### `onChatRecovery`
 
-Override to implement provider-specific recovery. The default behavior persists the partial response and schedules a continuation via `continueLastTurn()`.
+Override to implement provider-specific recovery. The default behavior persists the partial response and continues the reply.
+
+A recovery is another attempt of the same turn. It keeps the turn's request id, and the request ends once: a tab gets one final `done` frame for it, when the recovered reply is complete or recovery has given up. Recovery does not call `continueLastTurn()` or `waitUntilStable()`, so overriding those does not change or observe a recovery. `onChatRecovery` is the place to do that: return `{ continue: false }` to stop, or `{ persist: false }` to drop the partial response and answer again.
 
 ```typescript
 export class ChatAgent extends AIChatAgent {
@@ -631,10 +694,10 @@ export class ChatAgent extends AIChatAgent {
 
 **`ChatRecoveryOptions`:**
 
-| Field      | Default | Description                                       |
-| ---------- | ------- | ------------------------------------------------- |
-| `persist`  | `true`  | Save the partial response as an assistant message |
-| `continue` | `true`  | Schedule a continuation via `continueLastTurn()`  |
+| Field      | Default | Description                                        |
+| ---------- | ------- | -------------------------------------------------- |
+| `persist`  | `true`  | Save the partial response as an assistant message  |
+| `continue` | `true`  | Continue the reply, as another attempt of the turn |
 
 Common return values:
 
@@ -660,12 +723,11 @@ Durable bookkeeping stays enabled even when automatic continuation is not approp
 ```typescript
 override chatRecovery = {
   maxAttempts: 10,
-  stableTimeoutMs: 10_000,
   terminalMessage: "The assistant was interrupted and could not recover.",
   // Primary stuck-turn bound. Resets on every progress-bearing attempt, so a
   // turn that keeps producing content survives unbounded interruption.
   noProgressTimeoutMs: 5 * 60 * 1000,
-  // Runaway-loop guard, counted in durable stream segments. Defaults to a
+  // Runaway-loop guard, one unit per ten stored stream chunks. Defaults to a
   // finite backstop (10000). Set a different value to tune when a turn that
   // keeps emitting content but never converges is sealed.
   maxRecoveryWork: 2000,
@@ -692,26 +754,26 @@ override chatRecovery = {
 | Field                    | Default           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `maxAttempts`            | `10`              | Attempt cap before terminal exhaustion. Resets on forward progress, so it catches a tight no-progress alarm loop, not a healthy long turn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `stableTimeoutMs`        | `10_000`          | How long a recovery attempt waits for the isolate to reach stable state before rescheduling.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `stableTimeoutMs`        | —                 | Deprecated, with no effect. A recovered turn is the next attempt of its own run, which does not wait for a stable chat.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `terminalMessage`        | generic message   | The message shown to the user when recovery is given up on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `noProgressTimeoutMs`    | `300_000` (5 min) | Primary stuck-turn bound: how long an incident may go without forward progress before it is sealed (`no_progress_timeout`). **Resets on every progress-bearing attempt**, so a turn that keeps producing content survives unbounded interruption.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `maxRecoveryWork`        | `10000`           | Runaway-loop guard. Maximum recovery work since the incident began before a still-progressing turn is sealed (`work_budget_exceeded`), counted in durable stream segments (see [Recovery work units](#recovery-work-units)). A generous finite backstop so an agent that keeps emitting a little content but never converges (for example an isolate that runs out of memory mid-stream on every recovery) cannot loop forever. Work only accrues from the first interruption until the turn completes. Set a higher value, or `Infinity`, for a very long agentic turn that legitimately needs more.                                                                                                                                                                                                                                                              |
+| `maxRecoveryWork`        | `10000`           | Runaway-loop guard. Maximum recovery work since the incident began before a still-progressing turn is sealed (`work_budget_exceeded`), counted in units of ten stored stream chunks (see [Recovery work units](#recovery-work-units)). A generous finite backstop so an agent that keeps emitting a little content but never converges (for example an isolate that runs out of memory mid-stream on every recovery) cannot loop forever. Work only accrues from the first interruption until the turn completes. Set a higher value, or `Infinity`, for a very long agentic turn that legitimately needs more.                                                                                                                                                                                                                                                    |
 | `maxInterruptedAttempts` | `5`               | How many of one turn's attempts may be interrupted before recovery gives up (`interrupted_attempts_exceeded`). An attempt is interrupted when its isolate dies before it finishes: a Durable Object memory-limit reset, a deploy, or any other reset. The original turn counts, so the default runs the model at most five times for a turn that dies every time. The count is taken when the next isolate picks the turn up, before it re-runs anything, because an isolate killed by a memory-limit reset cannot record anything. Progress never resets it. A memory-limit reset and a deploy look the same from the next isolate, so a turn interrupted by five deploys in a row is also sealed. Values below `1` are read as `1`; `Infinity` disables the bound. Replaces `maxOomRetries`, which is still read as `maxInterruptedAttempts: maxOomRetries + 1`. |
-| `shouldKeepRecovering`   | —                 | Caller policy consulted from the second recovery attempt onward (never on the first detection, never once a hard bound has sealed the incident). Return `false` to stop recovery. The hook point for a token/cost budget — `ctx.work` is a coarse segment count, not tokens, so track real spend yourself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `shouldKeepRecovering`   | —                 | Caller policy consulted from the second recovery attempt onward (never on the first detection, never once a hard bound has sealed the incident). Return `false` to stop recovery. The hook point for a token/cost budget — `ctx.work` is a coarse count of stored chunks, not tokens, so track real spend yourself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `onExhausted`            | —                 | Called once when recovery is given up on, before the terminal message is delivered. Inspect `ctx.reason` for why.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 **`ChatRecoveryProgressContext`** (the `ctx` passed to `shouldKeepRecovering`):
 
-| Field                   | Type                    | Description                                                                                  |
-| ----------------------- | ----------------------- | -------------------------------------------------------------------------------------------- |
-| `incidentId`            | `string`                | Stable ID for this recovery incident.                                                        |
-| `requestId`             | `string`                | Request ID for the current continuation (changes per chained continuation).                  |
-| `recoveryRootRequestId` | `string`                | Stable ID for the whole continuation chain — the right key for per-incident budget tracking. |
-| `attempt`               | `number`                | Attempt number for this incident (2 or greater when this hook runs).                         |
-| `maxAttempts`           | `number`                | Configured attempt cap.                                                                      |
-| `recoveryKind`          | `"retry" \| "continue"` | Whether recovery retries an unanswered user turn or continues a partial assistant turn.      |
-| `work`                  | `number`                | Monotonic count of durable stream segments produced since the incident opened (not tokens).  |
-| `ageMs`                 | `number`                | Wall-clock ms since the incident's first interruption.                                       |
+| Field                   | Type                    | Description                                                                                                    |
+| ----------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `incidentId`            | `string`                | Stable ID for this recovery incident.                                                                          |
+| `requestId`             | `string`                | Request ID for the current continuation (changes per chained continuation).                                    |
+| `recoveryRootRequestId` | `string`                | Stable ID for the whole continuation chain — the right key for per-incident budget tracking.                   |
+| `attempt`               | `number`                | Attempt number for this incident (2 or greater when this hook runs).                                           |
+| `maxAttempts`           | `number`                | Configured attempt cap.                                                                                        |
+| `recoveryKind`          | `"retry" \| "continue"` | Whether recovery retries an unanswered user turn or continues a partial assistant turn.                        |
+| `work`                  | `number`                | Monotonic count of work units (ten stored stream chunks each) produced since the incident opened (not tokens). |
+| `ageMs`                 | `number`                | Wall-clock ms since the incident's first interruption.                                                         |
 
 A progressing turn survives repeated interruption (for example a dense deploy window) as long as it keeps making forward progress, stays under the `maxRecoveryWork` backstop, and fewer than `maxInterruptedAttempts` of its attempts die. Recovery is sealed only by one of these `ctx.reason` values:
 
@@ -727,11 +789,12 @@ A progressing turn survives repeated interruption (for example a dense deploy wi
 
 #### Recovery work units
 
-`maxRecoveryWork` and `ctx.work` count **durable stream segments**, not tokens, messages, or chunks. One unit is one of:
+`maxRecoveryWork` and `ctx.work` count **stored stream chunks**, not tokens or messages. One unit is one of:
 
-- a flushed segment of the turn's stream log, which holds roughly ten packed streaming chunks;
-- a settled tool result, which is flushed as its own segment;
+- ten chunks stored in a turn's stream log (rounded up per stream), whatever their type;
 - an explicit progress credit for output forwarded from a sub-agent.
+
+A stream written by a release before this one counts one unit per stored segment of up to ten chunks, as it did then. Earlier releases also counted each tool call and tool result as a unit of its own; a turn with many short tool calls now counts fewer units.
 
 The unit is only meaningful relative to another `ctx.work` reading, so to choose a cap, log `ctx.work` from `shouldKeepRecovering` for a healthy interrupted turn and set `maxRecoveryWork` well above it.
 
@@ -763,7 +826,7 @@ While a turn is being recovered, the agent broadcasts a `cf_agent_chat_recoverin
 
 > `@cloudflare/ai-chat` broadcasts the live signal but does not yet replay it on connect (a client connecting mid-recovery will not be re-told until it reconnects to an active stream).
 
-Transcript repairs — healing orphaned tool calls (preserving them as errored results rather than deleting them, so the record survives and the model does not silently re-run the tool) and normalizing malformed/stringified or missing tool inputs before a provider call — are emitted on the `transcript` channel.
+Transcript repairs — healing orphaned tool calls (preserving them as errored results rather than deleting them, so the record survives and the model does not silently re-run the tool) and normalizing malformed/stringified or missing tool inputs before a provider call — are emitted on the `transcript` channel as `chat:transcript:repaired`. The event is emitted for the repair before a turn and when recovery settles the reply it is about to continue. `removedReasoningParts` counts reasoning removed from the end of a reply.
 
 #### Guarding against stale recoveries
 
@@ -818,6 +881,8 @@ override async onChatResponse(result: ChatResponseResult): Promise<void> {
 
 Appends to the last assistant message by re-calling `onChatMessage` with the saved request body. The response is streamed as a continuation — appended to the existing assistant message, not a new one. No synthetic user message is created.
 
+When the message was cut off in the middle of a text or reasoning part, that part is closed as it is. The continuation's reasoning and text are added as new parts after it, in the order the model writes them, and a connected client receives `text-start` for the new text part. `Think` does the same.
+
 ```typescript
 protected continueLastTurn(
   body?: Record<string, unknown>,
@@ -828,6 +893,8 @@ protected continueLastTurn(
 The optional `options.signal` accepts an external `AbortSignal` for cancellation, matching the `saveMessages` contract.
 
 Called automatically by the default recovery path. Can also be called manually from scheduled callbacks or other entry points. The optional `body` parameter merges with the saved `_lastBody`.
+
+When the call is skipped, `status` is `"skipped"` and `reason` says why: `"nothing-to-continue"` (no assistant message), `"cleared"` (the chat was cleared), or `"awaiting-client"` (the reply still waits on a client for a tool result or an approval). A skipped call changes nothing. See [When the user moves on without answering](./client-tools-continuation.md#when-the-user-moves-on-without-answering).
 
 #### Stashing recovery data
 
@@ -863,7 +930,9 @@ The right strategy depends on whether the provider supports assistant prefill an
 | OpenAI (Responses API) | Retrieve completed response by ID — zero wasted tokens       | Zero       |
 | Anthropic              | Persist partial, send a synthetic user message to continue   | Medium     |
 
-For a complete multi-provider implementation, see the [`forever-chat` example](https://github.com/cloudflare/agents/tree/main/experimental/forever-chat) and the [`forever.md` design doc](https://github.com/cloudflare/agents/tree/main/experimental/forever.md). For how chat recovery fits into the broader long-running agents story, see [Long-Running Agents: Recovering interrupted LLM streams](./long-running-agents.md#recovering-interrupted-llm-streams).
+How well a cut-off reply continues depends on the model: when measured, `claude-sonnet-5-5`, `gpt-6.2-astra`, and on Workers AI `@cf/zai-org/glm-5.3`, `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/thinkingmachines/inkling-2-small` continued cleanly, while `@cf/qwen/qwen3.8-27b` often stopped early, returned an empty continuation, or started the reply again.
+
+For how chat recovery fits into the broader long-running agents story, see [Long-Running Agents: Recovering interrupted LLM streams](./long-running-agents.md#recovering-interrupted-llm-streams).
 
 ## Client API
 
@@ -988,7 +1057,7 @@ async onChatMessage() {
   const workersai = createWorkersAI({ binding: this.env.AI });
 
   const result = streamText({
-    model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+    model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
     messages: await convertToModelMessages(this.messages),
     tools: {
       getWeather: tool({
@@ -1059,7 +1128,7 @@ import { createToolsFromClientSchemas } from "@cloudflare/ai-chat";
 
 async onChatMessage(_onFinish, options) {
   const result = streamText({
-    model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+    model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
     messages: await convertToModelMessages(this.messages),
     tools: createToolsFromClientSchemas(options?.clientTools)
   });
@@ -1230,7 +1299,7 @@ export class ChatAgent extends AIChatAgent {
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
         const result = streamText({
-          model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+          model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
           messages: await convertToModelMessages(this.messages)
         });
 
@@ -1323,7 +1392,10 @@ On the server, write transient parts with `transient: true`:
 writer.write({
   transient: true,
   type: "data-thinking",
-  data: { model: "glm-4.7-flash", startedAt: new Date().toISOString() }
+  data: {
+    model: "deepseek-v4.1-flash-1017",
+    startedAt: new Date().toISOString()
+  }
 });
 ```
 
@@ -1367,18 +1439,16 @@ the right turn when a provider reuses a `toolCallId`.
 
 Custom chat hosts that reconcile transcripts can use `reconcileMessages()` from
 `agents/chat`. It matches messages against server rows one-to-one and checks the
-tool name and input as well as the call ID. The older
-`resolveToolMergeId()` helper is deprecated because its conversation-wide
-lookup can match the wrong turn when call IDs repeat.
+tool name and input as well as the call ID. It replaces the older
+`resolveToolMergeId()` helper, which is removed: its conversation-wide lookup
+could match the wrong turn when call IDs repeat. `agents/chat` is internal
+support for `@cloudflare/ai-chat` and `@cloudflare/think`, and its exports are
+not kept between releases: a host that imports `reconcileMessages()` pins
+`agents` to the version it was written against.
 
-### Row Size Protection
+### Large messages
 
-SQLite rows have a maximum size of 2 MB. When a message approaches this limit (for example, a tool returning a very large output), `AIChatAgent` automatically compacts the message:
-
-1. **Tool output compaction** — Large tool outputs are replaced with an LLM-friendly summary that instructs the model to suggest re-running the tool
-2. **Text truncation** — If the message is still too large after tool compaction, text parts are truncated with a note
-
-Compacted messages include `metadata.compactedToolOutputs` so clients can detect and display this gracefully.
+`AIChatAgent` stores messages through [Sessions](./sessions.md#row-budget). A message larger than one SQLite row (7.9 MB of serialized JSON) is split across rows and read back byte for byte, so a large tool output is kept whole. A single streamed chunk over 1.8 MB still reaches connected clients live but is left out of stream replay, so a client that reconnects mid-stream gets the finished message instead of that chunk.
 
 ### `sanitizeMessageForPersistence`
 
@@ -1434,7 +1504,7 @@ export class ChatAgent extends AIChatAgent {
 
   async onChatMessage() {
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
       messages: pruneMessages({
         // LLM context limit
         messages: await convertToModelMessages(this.messages),
@@ -1459,7 +1529,7 @@ import { createWorkersAI } from "workers-ai-provider";
 
 const workersai = createWorkersAI({ binding: this.env.AI });
 const result = streamText({
-  model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+  model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
   messages: await convertToModelMessages(this.messages)
 });
 ```
@@ -1756,9 +1826,10 @@ terminals replayed on reconnect.
 The final `done` frame of a request can also carry `outcome`: `"completed"`,
 `"error"`, `"aborted"`, `"skipped"`, or `"recovering"`. When it is absent, the
 request errored if that frame or an earlier frame for the request carried
-`error: true`, and completed otherwise. `"recovering"` means the request
-stopped but recovery continues the same turn under a new request, which reports
-the same `messageIds` when it ends.
+`error: true`, and completed otherwise. A request that is recovered keeps its id, in
+`AIChatAgent` and in `Think`: its reply goes on streaming under it, and it ends
+once. `"recovering"` came from Think 0.24, where the request stopped and
+recovery continued the same turn under a new request.
 
 React applications should use [`onTurnEnd`](#settle-sends-when-a-turn-ends),
 which applies these rules for you. Without React, read the frames directly:
@@ -1789,6 +1860,43 @@ when the server no longer has a record of the request.
 - [Resumable Stream Chat](https://github.com/cloudflare/agents/tree/main/examples/resumable-stream-chat) — Automatic stream resumption demo
 - [Human in the Loop Guide](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop) — Tool approval with `needsApproval` and `onToolCall`
 - [Playground](https://github.com/cloudflare/agents/tree/main/examples/playground) — Kitchen-sink demo of all SDK features
+
+## Upgrading from `@cloudflare/ai-chat` 0.12
+
+Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What changes for an app:
+
+- **Recovery is another attempt of the same turn.** A recovered `AIChatAgent` request keeps its request id and ends once; a tab no longer sees an end with `outcome: "recovering"` followed by a new request. `saveMessages()` and `continueLastTurn()` resolve once recovery has finished the turn, with how it ended.
+- **Recovery no longer calls `continueLastTurn()` or `waitUntilStable()`.** An override of either does not see or change a recovery; move that code to [`onChatRecovery`](#onchatrecovery). `AIChatAgent` logs a warning once when it finds a `continueLastTurn()` override; calls you make to `continueLastTurn()` yourself still go through it. Recovery no longer calls `hasPendingClientInteraction()` either. `chatRecovery.stableTimeoutMs` has no effect and can be removed.
+- **A turn stores its own messages.** An override of `persistMessages()` does not see a turn's writes; use [`sanitizeMessageForPersistence()`](#sanitizemessageforpersistence) to change what is stored, and [`onChatResponse`](#onchatresponse) to act after a reply is stored.
+- **A reply that finished with reasoning alone is kept** in the transcript. If your `onChatMessage` sends `this.messages` to Anthropic, leave a reply's trailing reasoning out of the request yourself, as before; see [Reasoning at the end of a reply](./client-tools-continuation.md#reasoning-at-the-end-of-a-reply).
+- **After a tool answer or an approval**, the continuation's chunks reach each tab once, live; the tab that answered is no longer also sent a replay of them.
+- **A turn recovery gives up on reports its end.** `onChatResponse` is called once with `status: "error"` and the terminal message, after `onExhausted`; on 0.12 only `onExhausted` heard of it. `onError` hears of an `onChatMessage` failure once per turn.
+- **Rate limits and provider outages can be recovered.** On 0.12 a turn whose model call failed with a rate limit or a server error ended with the error. Now recovery retries it within the `chatRecovery` budget, waiting as long as the provider's `Retry-After` asks (up to 60 s), when the provider's error fails the stream. By default it does not: `toUIMessageStreamResponse()` replaces the error with text and the turn still ends, and a provider's error thrown out of `onChatMessage` ends the turn too, as on 0.12. See the `onError` under [Stream recovery](#stream-recovery).
+- **A new message moves a waiting call on.** Before each turn, tool calls and approvals an earlier reply left pending are failed (`chat:transcript:repaired`), so the new message is answered. On 0.12 a client tool left waiting made the new message's turn end in an error with no reply, and a waiting approval was left out of the model's request.
+- **`saveMessages()` on a turn that stalls.** It resolves when recovery has finished the reply, with how it ended. On 0.12 it resolved `aborted` at the stall while recovery went on to finish the reply.
+- **`maxPersistedMessages` holds.** A tab that still shows messages the limit removed does not bring them back with its next message. On 0.12 they were stored again and pushed newer ones out.
+- **Ends a tab sees.** A request whose `onChatMessage` returns no response ends with `outcome: "skipped"`. A clear ends requests as before: a reply that is streaming ends `aborted` and nothing of it is kept, and a request waiting behind it ends `skipped`.
+- **A continued reply ends its request in a user message.** While `onChatMessage` runs to continue a reply that was cut off mid-stream, `this.messages` ends in one user message (id `cf_continue_checkpoint`) asking the model to carry on, so OpenAI and Workers AI models no longer start the reply again. It is never stored or sent to a tab. If your `onChatMessage` builds its request from something other than `this.messages`, end a continuation's request in a user message yourself.
+- **A turn cut off before the upgrade** is carried over under its request id, with the recovery budget of a new turn.
+- **A message queued at the moment of the upgrade is not answered.** A message that is queued behind a streaming reply when you deploy the upgrade from 0.12 is stored but not answered, so it stays in the chat with no reply: send it again if it has none. That is what a redeploy on 0.12 does too, because its queue is in memory. From this release on, a queued message survives a redeploy.
+- **`agents/chat` exports less.** It is the entry `@cloudflare/ai-chat` and `@cloudflare/think` build on, and it no longer exports the internals their released versions used. Code that imported one of these names from `agents/chat` fails at bundle time with a missing export. Remove the import, or use the hook or option on `AIChatAgent` or `Think` that does the same job. The 117 names: `AGENT_TOOL_STREAM_PROGRESS_BUMP_THROTTLE_MS`, `AbortRegistry`, `AgentToolBroadcastHooks`, `AgentToolEvent`, `AgentToolEventMessage`, `AgentToolEventState`, `AgentToolProgressEmitHooks`, `AgentToolProgressEmitResult`, `AutoContinuationController`, `AutoContinuationHost`, `BeginChatRecoveryIncidentInput`, `BeginChatRecoveryIncidentResult`, `BroadcastStreamEvent`, `BroadcastStreamState`, `BroadcastTransitionResult`, `CHAT_RECOVERING_FLAG_TTL_MS`, `CHAT_RECOVERING_KEY`, `CHAT_RECOVERY_ALARM_DEBOUNCE_MS`, `CHAT_RECOVERY_CANCELLED_REASON`, `CHAT_RECOVERY_INCIDENT_TTL_MS`, `CHAT_RECOVERY_STABLE_RETRY_DELAY_SECONDS`, `CHAT_STREAM_PROGRESS_CREDIT_THROTTLE_MS`, `ChatConnection`, `ChatProtocolEvent`, `ChatRecoveryAttempt`, `ChatRecoveryCodec`, `ChatRecoveryHandoff`, `ChatRecoveryIncidentEvent`, `ChatRecoveryKind`, `ChatRecoveryScheduleReason`, `ChatRecoveryTaskReason`, `ChatRecoveryTrigger`, `ChatStreamStatus`, `ChatTurnClosureEntry`, `ChatTurnOutcome`, `ChatTurnTaskHooks`, `ChunkAction`, `ChunkResult`, `ClassifyRecoveredTurnInput`, `ContinuationConnection`, `ContinuationDeferred`, `ContinuationPending`, `ContinuationSpec`, `ContinuationState`, `DEFAULT_CHAT_RECOVERY_MAX_INTERRUPTED_ATTEMPTS`, `DEFAULT_CHAT_RECOVERY_MAX_WORK`, `DEFAULT_CHAT_RECOVERY_NO_PROGRESS_TIMEOUT_MS`, `DEFAULT_CHAT_RECOVERY_STABLE_TIMEOUT_MS`, `DEFAULT_CHAT_RECOVERY_TERMINAL_MESSAGE`, `DispatchRecoveredTurnInput`, `EnforceRowSizeLimitOptions`, `EnqueueOptions`, `EvaluateChatRecoveryIncidentInput`, `EvaluateChatRecoveryIncidentResult`, `InvokeOnChatRecoveryInput`, `KV_DELETE_MAX_KEYS`, `MAX_BOUND_PARAMS`, `NormalizedMessageConcurrency`, `PendingChatTerminal`, `PersistOrphanedPartialInput`, `PersistReconstructedOrphanOptions`, `PreStreamTurns`, `ProgressCreditThrottle`, `ROW_MAX_BYTES`, `RecoveryPartial`, `RepairInterruptedToolPartsOptions`, `RepairInterruptedToolPartsResult`, `ResumableStream`, `ResumeHandshakeHost`, `STREAM_RESUME_NONE_REASONS`, `SnapshotMessage`, `StreamAccumulatorOptions`, `StreamProgressCreditThrottle`, `StreamResumeNoneReason`, `SubmitConcurrencyController`, `SubmitConcurrencyDecision`, `TIMED_OUT`, `TextSegmentChunk`, `TextSegmentEvent`, `TruncateOptions`, `TruncateToolResultsOptions`, `TurnQueue`, `TurnResult`, `applyAgentToolEvent`, `applyLateToolInput`, `awaitWithDeadline`, `broadcastTransition`, `buildInClauseStrings`, `bumpChatRecoveryProgress`, `byteLength`, `chatRecoveryBackoffSeconds`, `chatRecoveryTaskRunOptions`, `classifyAgentToolChildRecovery`, `createAgentToolEventState`, `crossMessageToolResultUpdate`, `dispatchChatRecoveryToHandoff`, `drainInteractionApplies`, `enforceRowSizeLimit`, `hasIncompleteToolBatch`, `interceptAgentToolBroadcast`, `isLateToolInputChunk`, `isPlatformFailure`, `isPositionlessAgentToolChunk`, `iterateWithStallWatchdog`, `lateToolInputForwardChunks`, `listActiveChatRecoveryIncidents`, `partAwaitsClientInteraction`, `pausedExecutionUpdate`, `pendingChatTerminal`, `persistReconstructedOrphan`, `readChatRecoveryProgress`, `recordChatTerminal`, `repairInterruptedToolParts`, `resolveToolMergeId`, `shouldCreditStreamProgress`, `toolPartHasSettledResult`, `withOriginMessageIds`.
+
+- **A recovered reply that waits on a client tool or approval** ends its recovery at once (`chat:recovery:skipped`, reason `awaiting_client_interaction`); the client's answer then starts an ordinary continuation. Tabs are sent `cf_agent_chat_recovering` off before `cf_agent_message_updated` in that case, and on then off when `onChatRecovery` declines to recover a stalled stream.
+
+- **An approval sent while the reply still streams is kept.** An approval or a denial sent while the reply that asked for it is still streaming is kept when the agent restarts before that reply is stored. On 0.12 it was lost: the call went back to waiting for approval, and the tool never ran.
+- **The current AI SDK 7.x releases.** `AIChatAgent` and the React hooks pass their test suites on `ai` 7.0.188 and `@ai-sdk/react` 4.0.193 (the newest when this was measured).
+
+### What the upgrade costs
+
+An agent's first start after the upgrade carries the previous release's rows over once.
+
+An agent that holds many finished agent-tool runs takes longer at that first start, once. In our runs an `AIChatAgent` with 200 finished runs answered its first request after the upgrade in under 2 seconds; with 50,000 small runs, in 3 to 9 seconds; with 50,000 runs that each kept about 4 KiB of output (237 MB stored in all), in 10 to 20 seconds. Every run was carried. That start also takes longer when runs were still running at the upgrade: an agent upgraded while 150 runs were running answered its first request in 11 to 12 seconds.
+
+Afterwards the agent's storage is what an agent created on this release has, except that three of the previous release's tables stay, empty: `cf_agents_runs`, `cf_agents_fibers` and `cf_agents_facet_runs`. In a sub-agent, more of the previous release's tables stay.
+
+### Rolling back
+
+Rolling back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 0.12, `@cloudflare/think` 0.24) after this one has run is not supported.
 
 ## Related Docs
 

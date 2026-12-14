@@ -297,6 +297,71 @@ describe("WebSocketChatTransport reconnectToStream + handleStreamResuming", () =
     ]);
   });
 
+  it("a resumed stream that has ended counts no chunk: the next resume of the request gets its replay whole", async () => {
+    // A connection whose listeners outlive the stream that added them (it
+    // does not honour the abort signal).
+    const lasting = createMockAgent();
+    const add = lasting.addEventListener.bind(lasting);
+    lasting.addEventListener = (type, listener) => add(type, listener);
+    const transport = new WebSocketChatTransport<ChatMessage>({
+      agent: lasting,
+      activeRequestIds: new Set()
+    });
+    const frame = (chunk: Record<string, unknown>, seq: number) => ({
+      type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
+      id: "req-c",
+      body: JSON.stringify(chunk),
+      done: false,
+      replay: true,
+      continuation: true,
+      seq
+    });
+    const replay = [
+      { type: "start", messageId: "reply-1" },
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: "one" }
+    ];
+
+    // The first resume reads the replay; then the socket closes.
+    const first = transport.reconnectToStream({ chatId: "chat-1" });
+    transport.handleStreamResuming({ id: "req-c" });
+    const firstReader = (await first)!.getReader();
+    for (const [seq, chunk] of replay.entries()) {
+      lasting.dispatch(frame(chunk, seq));
+    }
+    lasting.close();
+    for (;;) {
+      const { done } = await firstReader.read();
+      if (done) break;
+    }
+
+    // The tab no longer holds what it applied (the stored message took its
+    // place), so the record of applied chunks is dropped, and the request
+    // is resumed again.
+    transport.appliedChunks.forget("req-c");
+    const second = transport.reconnectToStream({ chatId: "chat-1" });
+    transport.handleStreamResuming({ id: "req-c" });
+    const reader = (await second)!.getReader();
+    for (const [seq, chunk] of replay.entries()) {
+      lasting.dispatch(frame(chunk, seq));
+    }
+    lasting.dispatch({
+      type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
+      id: "req-c",
+      body: "",
+      done: true,
+      continuation: true
+    });
+
+    const received: unknown[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received.push(value);
+    }
+    expect(received).toEqual(replay);
+  });
+
   it("sends ACK when handleStreamResuming is called", async () => {
     const promise = transport.reconnectToStream({ chatId: "chat-1" });
 
@@ -512,6 +577,29 @@ describe("WebSocketChatTransport reconnectToStream + handleStreamResuming", () =
       id: "req-tool-stop"
     });
 
+    await expect(reader.read()).rejects.toMatchObject({
+      name: "AbortError"
+    });
+  });
+
+  it("abortActiveToolContinuation tells the server to stop a continuation that has not announced itself", async () => {
+    transport.expectToolContinuation();
+
+    const stream = (await transport.reconnectToStream({
+      chatId: "chat-1"
+    })) as ReadableStream<UIMessageChunk>;
+    const reader = stream.getReader();
+    const sentBefore = agent.sent.length;
+
+    // No STREAM_RESUMING yet, so the tab has no request id. It names the
+    // continuation by its connection.
+    expect(transport.abortActiveToolContinuation()).toBe(true);
+
+    expect(agent.sent).toHaveLength(sentBefore + 1);
+    expect(JSON.parse(agent.sent[sentBefore])).toEqual({
+      type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+      continuation: true
+    });
     await expect(reader.read()).rejects.toMatchObject({
       name: "AbortError"
     });

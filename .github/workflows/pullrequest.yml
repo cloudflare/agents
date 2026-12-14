@@ -1,11 +1,13 @@
 name: Pull Request
 
+# Every pull request starts this workflow, so the required `ci` check
+# always reports. What it runs depends on what changed: see `changes`.
 on:
   pull_request:
-    paths-ignore:
-      - "design/**"
-      - "*.md"
-      - ".changeset/**"
+
+permissions:
+  contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -16,9 +18,47 @@ env:
   NX_PARALLEL: "2"
 
 jobs:
+  # Whether the pull request changes anything but prose: documentation
+  # (`docs/**`, `design/**`, any `*.md`, which covers changesets). A prose-only change
+  # runs `prose` alone; anything else runs `check`, `publish` and `test`.
+  changes:
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - name: List the changed files
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+          echo "$files"
+          if echo "$files" | grep -qvE '^(docs|design)/|\.md$'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # A prose-only change: its formatting is all that `check` would look at.
+  prose:
+    needs: changes
+    if: needs.changes.outputs.code == 'false'
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/install
+
+      - run: pnpm exec oxfmt --check .
+
   # Build every project, then run the repo-wide checks (sherif, exports,
   # oxfmt, oxlint, typecheck).
   check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     timeout-minutes: 20
     runs-on: ubuntu-24.04
     steps:
@@ -32,6 +72,8 @@ jobs:
   # Preview packages on pkg.pr.new. Builds only the published packages so it
   # doesn't wait on the full build in `check`.
   publish:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
@@ -62,6 +104,8 @@ jobs:
   #   - think and ai-chat on their own runners
   #   - every other affected project
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: test (${{ matrix.name }})
     timeout-minutes: 30
     runs-on: ubuntu-24.04
@@ -128,17 +172,31 @@ jobs:
           ARGS: ${{ matrix.args }}
         run: eval "pnpm exec nx affected -t test --exclude='$EXCLUDE' -- $ARGS"
 
-  # One status for the whole workflow: `ci` passes only if every job above
-  # passed, as it did when it was a single job.
+  # One status for the whole workflow, and the required check. A change to
+  # code passes only if `check`, `publish` and every `test` job passed (a
+  # skipped one fails it, as before); a prose-only change passes if `prose`
+  # did.
   ci:
     if: always()
-    needs: [check, publish, test]
+    needs: [changes, prose, check, publish, test]
     runs-on: ubuntu-slim
     steps:
-      - name: Fail unless every job passed
+      - name: Fail unless every job that had to run passed
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
-          RESULTS: ${{ join(needs.*.result, ', ') }}
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES: ${{ needs.changes.result }}
+          PROSE: ${{ needs.prose.result }}
+          CHECK: ${{ needs.check.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          TEST: ${{ needs.test.result }}
         run: |
-          echo "$RESULTS"
-          test "$FAILED" = false
+          echo "changes=$CHANGES code=$CODE prose=$PROSE check=$CHECK publish=$PUBLISH test=$TEST"
+          test "$CHANGES" = success
+          if [ "$CODE" = true ]; then
+            test "$CHECK" = success
+            test "$PUBLISH" = success
+            test "$TEST" = success
+          else
+            test "$CODE" = false
+            test "$PROSE" = success
+          fi

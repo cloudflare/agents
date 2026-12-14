@@ -4,12 +4,18 @@ import {
   type ChatResponseResult,
   createToolsFromClientSchemas
 } from "../src/index";
-import type { UIMessage } from "ai";
-import { streamText, tool, convertToModelMessages, isStepCount } from "ai";
+import type { LanguageModel, UIMessage } from "ai";
+import {
+  APICallError,
+  streamText,
+  tool,
+  convertToModelMessages,
+  isStepCount
+} from "ai";
 import { createWorkersAI } from "workers-ai-provider";
-import { createOpenAI } from "@ai-sdk/openai";
 import { z } from "zod";
 import { routeAgentRequest } from "agents";
+import { TEST_MODEL } from "../../../scripts/test-model";
 
 export type Env = {
   ChatAgent: DurableObjectNamespace<ChatAgent>;
@@ -72,7 +78,7 @@ export class LlmChatAgent extends AIChatAgent<Env> {
     };
 
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code", {
+      model: workersai(TEST_MODEL, {
         sessionAffinity: this.sessionAffinity
       }),
       instructions:
@@ -98,7 +104,7 @@ export class ClientToolAgent extends AIChatAgent<Env> {
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code", {
+      model: workersai(TEST_MODEL, {
         sessionAffinity: this.sessionAffinity
       }),
       instructions:
@@ -130,7 +136,7 @@ export class ClientToolApprovalAgent extends AIChatAgent<Env> {
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code", {
+      model: workersai(TEST_MODEL, {
         sessionAffinity: this.sessionAffinity
       }),
       instructions:
@@ -186,20 +192,42 @@ export class SlowAgent extends AIChatAgent<Env> {
 }
 
 /**
- * Agent configured with a bad API key to test error handling.
+ * Agent whose model provider rejects the request, as a bad API key does: it
+ * tests error handling. The model fails offline, so the suite needs no key and
+ * no network.
  */
 export class BadKeyAgent extends AIChatAgent<Env> {
   async onChatMessage() {
-    const openai = createOpenAI({ apiKey: "sk-invalid-key-for-testing" });
-
     const result = streamText({
-      model: openai.chat("gpt-4o-mini"),
+      model: rejectingModel(),
       instructions: "You are a test assistant.",
       messages: await convertToModelMessages(this.messages)
     });
 
     return result.toUIMessageStreamResponse();
   }
+}
+
+/** A model whose provider answers every call with a 401, as for a bad key. */
+function rejectingModel(): LanguageModel {
+  const reject = () =>
+    Promise.reject(
+      new APICallError({
+        message: "Incorrect API key provided: sk-inval*****",
+        url: "https://provider.example/v1/chat/completions",
+        requestBodyValues: {},
+        statusCode: 401,
+        isRetryable: false
+      })
+    );
+  return {
+    specificationVersion: "v3",
+    provider: "bad-key",
+    modelId: "bad-key",
+    supportedUrls: {},
+    doGenerate: reject,
+    doStream: reject
+  } as unknown as LanguageModel;
 }
 
 /**
@@ -287,7 +315,7 @@ export class ResponseLlmAgent extends AIChatAgent<Env> {
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code", {
+      model: workersai(TEST_MODEL, {
         sessionAffinity: this.sessionAffinity
       }),
       instructions:
@@ -342,7 +370,7 @@ export class ResponseChainAgent extends AIChatAgent<Env> {
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code", {
+      model: workersai(TEST_MODEL, {
         sessionAffinity: this.sessionAffinity
       }),
       instructions:

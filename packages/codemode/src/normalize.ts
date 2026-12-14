@@ -26,7 +26,10 @@ export function normalizeCode(code: string): string {
     // Already an arrow function — pass through
     if (ast.body.length === 1 && ast.body[0].type === "ExpressionStatement") {
       const expr = (ast.body[0] as acorn.ExpressionStatement).expression;
-      if (expr.type === "ArrowFunctionExpression") return source;
+      if (expr.type === "ArrowFunctionExpression") {
+        // Slice the node so trailing semicolons/comments don't leak into `(${code})()`
+        return source.slice(expr.start, expr.end);
+      }
     }
 
     // export default <expression> → unwrap to just the expression

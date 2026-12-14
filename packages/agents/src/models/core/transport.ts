@@ -32,11 +32,16 @@ interface FetchingBinding {
 /**
  * The shape of a run-path request body, and of its answer, for a model AI
  * Gateway's `/run` serves. A request in a model's native format is not
- * converted, streams included.
+ * converted, streams included. `generate-content` is Google's Generate
+ * Content format, which the catalog's Gemini models take as their own input.
  *
  * @experimental This surface is experimental and may change.
  */
-export type RunRequestFormat = "chat-completions" | "messages" | "responses";
+export type RunRequestFormat =
+  | "chat-completions"
+  | "messages"
+  | "responses"
+  | "generate-content";
 
 /** One request on the Cloudflare run path. */
 export interface TransportRequest {
@@ -66,12 +71,49 @@ export interface TransportRequest {
    * directly: AI Gateway does not accept the body.
    */
   audio?: RawAudio;
+  /**
+   * Form fields for a Workers AI model that takes its whole input as
+   * multipart form data (`multipart: { body, contentType }`, as the FLUX.2
+   * image models do). `input` is not sent. Like `audio`, the request goes to
+   * Workers AI directly: AI Gateway does not accept the body.
+   */
+  multipart?: MultipartFields;
 }
 
 /** Audio bytes and their media type, sent as a request body of their own. */
 export interface RawAudio {
   bytes: Uint8Array;
   contentType: string;
+}
+
+/** A file in a multipart form: its bytes and their media type. */
+export interface MultipartFile {
+  bytes: Uint8Array;
+  contentType: string;
+}
+
+/**
+ * The fields of a multipart form body, by name: text, or a file.
+ *
+ * @experimental This surface is experimental and may change.
+ */
+export type MultipartFields = Record<string, string | MultipartFile>;
+
+/** Builds the `FormData` a multipart request sends. */
+function multipartForm(fields: MultipartFields): FormData {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) {
+    if (typeof value === "string") {
+      form.append(name, value);
+    } else {
+      form.append(
+        name,
+        new Blob([new Uint8Array(value.bytes)], { type: value.contentType }),
+        name
+      );
+    }
+  }
+  return form;
 }
 
 /**
@@ -109,6 +151,12 @@ export interface NativeRequest {
 export interface Transport {
   /** A stable identifier for the endpoint, used in error reporting. */
   readonly url: string;
+  /**
+   * Whether `/run` streams a catalog model's answer when its input asks for
+   * one. The binding does. The REST API's `/ai/run` answers in its JSON
+   * envelope only, and streaming REST clients use the `/ai/v1/*` endpoints.
+   */
+  readonly runStreams: boolean;
   run(request: TransportRequest): Promise<Response>;
   /**
    * Sends a vendor's own request to AI Gateway's provider-native path. It
@@ -388,13 +436,23 @@ function withResume(
 
 /**
  * What `/run` calls each request format in the binding's `openaiEndpoint`
- * option, which `aig-entry` turns into `/run`'s `requestFormat`.
+ * option, which `aig-entry` turns into `/run`'s `requestFormat`. Google's
+ * Generate Content has none: the catalog documents it as a Gemini model's own
+ * input, sent with no `openaiEndpoint` and, over HTTP, to `/ai/run` as
+ * `{ model, input }`.
  */
-const OPENAI_ENDPOINTS: Record<RunRequestFormat, string> = {
+const OPENAI_ENDPOINTS: Partial<Record<RunRequestFormat, string>> = {
   "chat-completions": "/v1/chat/completions",
   messages: "/v1/messages",
   responses: "/v1/responses"
 };
+
+/** The `openaiEndpoint` for a request format, when it has one. */
+function openaiEndpointFor(
+  format: RunRequestFormat | undefined
+): string | undefined {
+  return OPENAI_ENDPOINTS[format ?? "chat-completions"];
+}
 
 /**
  * Whether a parsed body is the gateway's own error envelope rather than a
@@ -499,6 +557,29 @@ function bindingTransport(binding: Ai): Transport {
     },
     async run(request) {
       try {
+        if (request.multipart !== undefined) {
+          // `FormData` does not expose its serialized body or boundary; a
+          // `Response` serializes it and writes the content type, boundary
+          // included. TODO: send this through the gateway once AI Gateway
+          // takes a stream body, as for raw audio below.
+          const form = new Response(multipartForm(request.multipart));
+          return await raw.run(
+            request.model,
+            {
+              multipart: {
+                body: form.body,
+                contentType: form.headers.get("content-type")
+              }
+            },
+            {
+              ...(Object.keys(request.headers).length > 0
+                ? { extraHeaders: request.headers }
+                : {}),
+              returnRawResponse: true,
+              signal: request.signal
+            }
+          );
+        }
         if (request.audio !== undefined) {
           // TODO: send this through the gateway once AI Gateway takes a stream
           // body; today the binding refuses one when `gateway` is set.
@@ -532,12 +613,12 @@ function bindingTransport(binding: Ai): Transport {
           // by AI Gateway's `/run`, which reads the body and answers in the
           // format named here. Without it `/run` guesses the format from the
           // body and wraps an answer it cannot place in `{ state, result }`.
-          ...(isWorkersAIId(request.model)
+          // Generate Content has no name here: it is a Gemini model's own
+          // input, as the catalog documents `env.AI.run` for one.
+          ...(isWorkersAIId(request.model) ||
+          openaiEndpointFor(request.format) === undefined
             ? {}
-            : {
-                openaiEndpoint:
-                  OPENAI_ENDPOINTS[request.format ?? "chat-completions"]
-              }),
+            : { openaiEndpoint: openaiEndpointFor(request.format) }),
           returnRawResponse: true,
           signal: request.signal
         });
@@ -588,7 +669,8 @@ function bindingTransport(binding: Ai): Transport {
         });
       }
     },
-    url: "workers-ai-binding"
+    url: "workers-ai-binding",
+    runStreams: true
   };
 }
 
@@ -608,12 +690,12 @@ function withCredential(
 }
 
 /**
- * A Workers AI answer as the binding returns it. The REST API wraps a JSON
+ * An `/ai/run` answer as the binding returns it. The REST API wraps a JSON
  * answer in the `{ success, result }` envelope where the binding returns the
  * bare result, so a successful envelope is unwrapped; anything else is left
  * for the caller, as it is on the binding.
  */
-async function bareWorkersAIAnswer(response: Response): Promise<Response> {
+async function bareRunAnswer(response: Response): Promise<Response> {
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.ok || !contentType.includes("application/json")) {
     return response;
@@ -686,7 +768,36 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
         method: "POST",
         signal: request.signal
       });
-      return await bareWorkersAIAnswer(response);
+      return await bareRunAnswer(response);
+    } catch (error) {
+      throw normalizeThrownError(error, {
+        model: request.model,
+        requestBodyValues: request.input,
+        url
+      });
+    }
+  }
+
+  /**
+   * A multipart body goes to Workers AI's own run route too. `fetch` writes
+   * the content type with the form's boundary, so the caller's must not
+   * replace it.
+   */
+  async function runMultipart(
+    request: TransportRequest,
+    fields: MultipartFields
+  ): Promise<Response> {
+    const url = `${runBase}/run/${request.model}`;
+    const headers = withCredential(request.headers, "authorization", apiToken);
+    headers.delete("content-type");
+    try {
+      const response = await fetch(url, {
+        body: multipartForm(fields),
+        headers,
+        method: "POST",
+        signal: request.signal
+      });
+      return await bareRunAnswer(response);
     } catch (error) {
       throw normalizeThrownError(error, {
         model: request.model,
@@ -701,19 +812,28 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
       return undefined;
     },
     async run(request) {
+      if (request.multipart !== undefined)
+        return runMultipart(request, request.multipart);
       if (request.audio !== undefined)
         return runRawAudio(request, request.audio);
       const workersAI = isWorkersAIId(request.model);
       const run = runOptions(request);
+      // A format with an OpenAI-style endpoint names the model in its body; any
+      // other goes to `/ai/run` as `{ model, input }`, the model's own input.
+      const endpoint = openaiEndpointFor(request.format);
       const url = workersAI
         ? `${runBase}/run/${request.model}`
-        : `${runBase}${OPENAI_ENDPOINTS[request.format ?? "chat-completions"]}`;
+        : endpoint === undefined
+          ? `${runBase}/run`
+          : `${runBase}${endpoint}`;
       try {
         const response = await fetch(url, {
           body: JSON.stringify(
             workersAI
               ? request.input
-              : { ...request.input, model: request.model }
+              : endpoint === undefined
+                ? { input: request.input, model: request.model }
+                : { ...request.input, model: request.model }
           ),
           headers: withCredential(
             {
@@ -728,7 +848,9 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
           method: "POST",
           signal: request.signal
         });
-        return workersAI ? await bareWorkersAIAnswer(response) : response;
+        return workersAI || endpoint === undefined
+          ? await bareRunAnswer(response)
+          : response;
       } catch (error) {
         throw normalizeThrownError(error, {
           model: request.model,
@@ -765,7 +887,8 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
         });
       }
     },
-    url: runBase
+    url: runBase,
+    runStreams: false
   };
 }
 

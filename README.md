@@ -131,7 +131,6 @@ The agent is a Durable Object, so it needs a binding and a SQLite migration in `
 | [`@cloudflare/ai-chat`](packages/ai-chat)               | Higher-level AI chat — persistent messages, resumable streaming, tool execution               |
 | [`@cloudflare/think`](packages/think)                   | Opinionated chat agent base — agentic loop, stream resumption, client tools, workspace tools  |
 | [`@cloudflare/codemode`](packages/codemode)             | LLMs write executable code that calls your tools, instead of one tool call at a time          |
-| [`@cloudflare/shell`](packages/shell)                   | Deprecated: use [`@cloudflare/computer`](https://github.com/cloudflare/computer) workspaces   |
 | [`@cloudflare/voice`](packages/voice)                   | Deprecated compatibility wrapper for the `agents/voice` exports                               |
 | [`@cloudflare/worker-bundler`](packages/worker-bundler) | Build and bundle Workers at runtime, for use with the Worker Loader binding                   |
 | [`hono-agents`](packages/hono-agents)                   | Hono middleware for adding agents to Hono apps                                                |
@@ -151,7 +150,7 @@ The [`examples/`](examples) directory has 30+ self-contained demos. A non-exhaus
 - **Auth, payments, comms** — [`auth-agent/`](examples/auth-agent), [`cross-domain/`](examples/cross-domain), [`x402/`](examples/x402), [`x402-mcp/`](examples/x402-mcp), [`email-agent/`](examples/email-agent), [`github-webhook/`](examples/github-webhook), [`push-notifications/`](examples/push-notifications)
 - **Game & misc** — [`tictactoe/`](examples/tictactoe), [`ai-chat/`](examples/ai-chat)
 
-Examples using the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/) live in [`openai-sdk/`](openai-sdk). Work-in-progress experiments live in [`experimental/`](experimental) (no stability guarantees).
+Examples using the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/) live in [`openai-sdk/`](openai-sdk).
 
 Run any example locally:
 
@@ -176,12 +175,10 @@ npm start
 | [`packages/ai-chat/`](packages/ai-chat)               | AI chat layer                                            |
 | [`packages/think/`](packages/think)                   | Opinionated chat agent base                              |
 | [`packages/codemode/`](packages/codemode)             | Code Mode                                                |
-| [`packages/shell/`](packages/shell)                   | Deprecated sandboxed execution + filesystem              |
 | [`packages/voice/`](packages/voice)                   | Deprecated Voice compatibility wrapper                   |
 | [`packages/worker-bundler/`](packages/worker-bundler) | Runtime Workers bundler                                  |
 | [`packages/hono-agents/`](packages/hono-agents)       | Hono integration                                         |
 | [`examples/`](examples)                               | Self-contained demo apps                                 |
-| [`experimental/`](experimental)                       | Work-in-progress experiments (not published)             |
 | [`openai-sdk/`](openai-sdk)                           | Examples using the OpenAI Agents SDK                     |
 | [`guides/`](guides)                                   | In-depth pattern tutorials                               |
 | [`docs/`](docs)                                       | Markdown docs synced to developers.cloudflare.com        |
@@ -197,7 +194,7 @@ Node 24+ required. pnpm workspaces with [Nx](https://nx.dev) for task orchestrat
 pnpm install                 # install all workspaces
 pnpm run build               # build all packages (Nx, cached, dependency-ordered)
 pnpm run check               # sherif + export checks + oxfmt + oxlint + typecheck
-pnpm run test                # vitest + vitest-pool-workers (Workers runtime)
+pnpm run test                # vitest + @cloudflare/vitest-plugin (Workers runtime)
 pnpm run test:react          # Playwright-based React hook tests
 pnpm exec nx affected -t build # build only what changed
 pnpm exec nx affected -t test  # test only what changed

@@ -109,38 +109,6 @@ function dropStaleToolCopies(
 }
 
 /**
- * For a single message, resolve its ID by matching toolCallId against server state.
- * Prevents duplicate DB rows when client IDs differ from server IDs.
- *
- * @deprecated Unsafe when a provider reuses a toolCallId across turns. This
- * scans the whole conversation and claims nothing, so a later assistant can
- * adopt an earlier row's ID and overwrite it on upsert (#1992). Use
- * {@link reconcileMessages}, which claims server rows one-to-one over the
- * whole transcript. Retained only for backwards compatibility; no longer used
- * by `@cloudflare/ai-chat` or `@cloudflare/think`.
- */
-export function resolveToolMergeId(
-  message: UIMessage,
-  serverMessages: readonly UIMessage[]
-): UIMessage {
-  if (message.role !== "assistant") {
-    return message;
-  }
-
-  for (const part of message.parts) {
-    if ("toolCallId" in part && part.toolCallId) {
-      const toolCallId = part.toolCallId as string;
-      const existing = findMessageByToolCallId(serverMessages, toolCallId);
-      if (existing && existing.id !== message.id) {
-        return { ...message, id: existing.id };
-      }
-    }
-  }
-
-  return message;
-}
-
-/**
  * Merge a freshly-reconstructed orphaned partial onto the assistant message
  * that already owns its target id (the orphan-persist **(c)** step).
  *
@@ -452,19 +420,4 @@ function toolPartsByCallId(
     }
   }
   return parts;
-}
-
-function findMessageByToolCallId(
-  messages: readonly UIMessage[],
-  toolCallId: string
-): UIMessage | undefined {
-  for (const msg of messages) {
-    if (msg.role !== "assistant") continue;
-    for (const part of msg.parts) {
-      if ("toolCallId" in part && part.toolCallId === toolCallId) {
-        return msg;
-      }
-    }
-  }
-  return undefined;
 }

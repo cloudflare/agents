@@ -16,8 +16,13 @@ import {
   LifecycleCapability,
   type LifecycleRouteContext
 } from "../lifecycle/capability";
+import {
+  browserFunctionDocs,
+  type BrowserFunctionDocs
+} from "./browser-functions";
 import { browserCapabilityId } from "./capability-id";
 import type { CdpConnection } from "./cdp-connection";
+import type { BrowserHostObserver } from "./observer";
 import {
   internalHostError,
   isInternalHostMessage,
@@ -37,6 +42,7 @@ import {
   type BrowserProviderAdapter,
   type InternalHostOwner
 } from "./providers/provider-adapter";
+import { DEFAULT_BROWSER_SCOPE } from "./scope";
 import { BrowserSession, type BrowserSessionOptions } from "./session";
 import {
   DurableBrowserSessionStore,
@@ -55,10 +61,10 @@ export const SESSION_TOUCH_INTERVAL_MS = 60_000;
 export const DEFAULT_BROWSER_NAME = "default";
 
 /**
- * The scope used when a caller doesn't pick one: every caller that leaves
- * `scope` out shares this one active tab. See {@link BrowserConnectOptions}.
+ * The scope used when a caller doesn't pick one. Defined in `./scope`,
+ * re-exported here where it has always been.
  */
-export const DEFAULT_BROWSER_SCOPE = "shared";
+export { DEFAULT_BROWSER_SCOPE };
 
 /**
  * Scope records kept per browser. Writing a new one past the cap deletes the
@@ -134,6 +140,22 @@ export interface BrowserOptions {
   /** Default CDP command timeout for {@link Browser.connect}. */
   timeoutMs?: number;
   /**
+   * Your code on the host's own CDP connection, run once per tab each
+   * {@link BrowserSession} works in, with that tab (see
+   * `BrowserHostTab`). Model code can't reach the connection.
+   *
+   * Every session opens the host connection beside the model's, whether or
+   * not you pass a hook: the SDK answers the pages' JavaScript dialogs on
+   * it, which otherwise hang the tab. It costs about one round trip per
+   * session.
+   * The hook runs after the SDK's own code in each tab, and isn't called
+   * when the connection couldn't open: treat it as advice, not
+   * enforcement. See {@link BrowserHostObserver} for the rest.
+   *
+   * @experimental May change before stabilizing.
+   */
+  hostObserver?: BrowserHostObserver;
+  /**
    * Minimum interval between activity-driven `updatedAt` refreshes.
    * Defaults to {@link SESSION_TOUCH_INTERVAL_MS}, capped at half the
    * keep-alive window.
@@ -167,6 +189,13 @@ export interface BrowserConnectOptions {
    * browser. Defaults to {@link DEFAULT_BROWSER_SCOPE}.
    */
   scope?: string;
+  /**
+   * Also open the host's own connection, at the same time as the main one.
+   * It comes back as {@link BrowserConnection.hostConnection}.
+   *
+   * @internal For `BrowserSession`, which asks for it.
+   */
+  hostConnection?: boolean;
 }
 
 export interface BrowserConnection {
@@ -187,7 +216,20 @@ export interface BrowserConnection {
    * browser.
    */
   activeTargetId?: string;
-  /** Closing this connection does NOT close the browser. */
+  /**
+   * Raw CDP over the connection's WebSocket. Closing it does NOT close the
+   * browser.
+   *
+   * Listen for events with `cdp.on(method, handler, { sessionId })`, or wait
+   * for one with `cdp.waitFor(method, { sessionId, predicate, timeoutMs })`,
+   * registered before sending the command that causes it. Events are typed
+   * from `devtools-protocol`. Without `sessionId` a listener hears the event
+   * from every CDP session on this connection and from the browser itself;
+   * `null` means browser-level events only. Browser Run sends
+   * `Cloudflare.handoffComplete` once at browser level and once per
+   * attached session on any connection (tagged with that connection's
+   * session id), so listen for it with `sessionId: null` to hear it once.
+   */
   cdp: CdpConnection;
   /**
    * Record the tab this scope is working in (or clear it with `undefined`).
@@ -202,6 +244,23 @@ export interface BrowserConnection {
    * the browser itself (cached).
    */
   spec(): Promise<SearchableCdpSpec>;
+  /**
+   * The host's own connection, when it was asked for
+   * ({@link BrowserConnectOptions.hostConnection}), with the `Browser`'s hook
+   * to run on it. A `BrowserSession` takes it and disconnects it when it
+   * closes.
+   *
+   * @internal For `BrowserSession`.
+   */
+  hostConnection?: {
+    /**
+     * A second CDP connection to the same browser, opened at the same time
+     * as `cdp` and still opening. It rejects if it couldn't open.
+     */
+    cdp: Promise<CdpConnection>;
+    /** {@link BrowserOptions.hostObserver}, when it was given. */
+    hook?: BrowserHostObserver;
+  };
 }
 
 /**
@@ -331,23 +390,56 @@ export class Browser extends LifecycleCapability {
     if (scope.trim() === "") {
       throw new Error("Browser scopes must be non-empty");
     }
+    // Every session gets the host connection, because dialog answering is
+    // always on. An off switch for it would go here.
+    const withObserver = options.hostConnection === true;
     let resolved = await this.resolve();
     let cdp: CdpConnection;
+    // Both start now: the model's socket, then the observer's beside it.
+    let opening = this.#open(resolved);
+    let observer = withObserver ? this.#openObserver(resolved) : undefined;
     try {
-      cdp = await this.#open(resolved);
+      cdp = await opening;
     } catch (error) {
+      dropObserver(observer);
       if (!(error instanceof BrowserSessionGoneError)) throw error;
       await this.#retireIfCurrent(resolved.sessionId);
       resolved = await this.resolve();
-      cdp = await this.#open(resolved);
+      opening = this.#open(resolved);
+      observer = withObserver ? this.#openObserver(resolved) : undefined;
+      try {
+        cdp = await opening;
+      } catch (retryError) {
+        dropObserver(observer);
+        throw retryError;
+      }
     }
     try {
       const entered = await this.#enterScope(scope, resolved.sessionId);
-      return this.#connection(resolved, scope, cdp, entered);
+      const { hostObserver: hook } = this.#options;
+      return {
+        ...this.#connection(resolved, scope, cdp, entered),
+        ...(observer
+          ? { hostConnection: { cdp: observer, ...(hook ? { hook } : {}) } }
+          : {})
+      };
     } catch (error) {
+      dropObserver(observer);
       cdp.disconnect();
       throw error;
     }
+  }
+
+  /**
+   * Start opening the observer's connection alongside the main one: opened
+   * after it, it would add a whole WebSocket upgrade to every session.
+   */
+  #openObserver(resolved: ResolvedBrowser): Promise<CdpConnection> {
+    const connecting = this.#open(resolved);
+    // Whoever takes it handles a failure; until then, don't let it go
+    // unhandled.
+    connecting.catch(() => undefined);
+    return connecting;
   }
 
   /**
@@ -358,6 +450,17 @@ export class Browser extends LifecycleCapability {
    */
   session(options?: BrowserSessionOptions): BrowserSession {
     return new BrowserSession(this, options);
+  }
+
+  /**
+   * What the model needs to know to use this browser's `browser.*`
+   * functions ({@link BrowserSession.functions}): the functions in Markdown,
+   * including the internal sites and hosts functions this browser has, and
+   * the rules for using them. For a tool or module description; add rules
+   * about how your code runs (timeouts, screenshots) yourself.
+   */
+  functionDocs(): BrowserFunctionDocs {
+    return browserFunctionDocs(this.internalHosts);
   }
 
   #connection(
@@ -905,6 +1008,14 @@ export class Browser extends LifecycleCapability {
       await lock.release();
     }
   }
+}
+
+/** Disconnect an observer connection nobody will take. */
+function dropObserver(observer: Promise<CdpConnection> | undefined): void {
+  observer?.then(
+    (cdp) => cdp.disconnect(),
+    () => undefined
+  );
 }
 
 /** A store record without fields that belong to scope records. */

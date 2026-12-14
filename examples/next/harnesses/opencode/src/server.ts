@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Workspace, type DurableObjectStorageLike } from "@cloudflare/computer";
-import { WorkerJavaScriptBackend } from "@cloudflare/computer/backends/worker-javascript";
+import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd";
@@ -10,9 +10,9 @@ import { Lifecycle } from "agents/lifecycle";
 import { createAI } from "agents/models/opencode";
 import { WebSockets } from "agents/websockets";
 import { OpenCodeSessionSockets } from "./sockets";
-import { JAVASCRIPT_BACKEND, workspacePlugin } from "./workspace";
+import { workspacePlugin } from "./workspace";
 
-export const MODEL_ID = "@cf/moonshotai/kimi-k2.7-code";
+export const MODEL_ID = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 /** A playable OpenCode instance backed by one Durable Object. */
 export class OpenCodeAgent extends DurableObject<Env> {
@@ -20,7 +20,7 @@ export class OpenCodeAgent extends DurableObject<Env> {
   readonly ai = createAI({ binding: this.env.AI });
   // Files in the object's own storage. `exec` runs JavaScript in a Worker
   // Loader isolate with no network of its own. `git` turns on
-  // `workspace.git`, which `ws:git` uses to clone over HTTPS from the host.
+  // `workspace.git`, which `codemode:git` uses to clone over HTTPS from the host.
   readonly workspace = new Workspace({
     // SAFETY: DurableObjectStorage has every member DurableObjectStorageLike
     // names; computer declares its own narrower type to avoid depending on
@@ -28,12 +28,11 @@ export class OpenCodeAgent extends DurableObject<Env> {
     storage: this.ctx.storage as unknown as DurableObjectStorageLike,
     git: createGitClient(),
     backends: [
-      new WorkerJavaScriptBackend({
-        id: JAVASCRIPT_BACKEND,
+      new CodemodeBackend({
         loader: this.env.LOADER,
         root: "/workspace",
         access: "read-write",
-        modules: { "ws:git": createGitModule({ allowNetwork: true }) }
+        modules: { "codemode:git": createGitModule({ allowNetwork: true }) }
       })
     ]
   });
@@ -42,10 +41,13 @@ export class OpenCodeAgent extends DurableObject<Env> {
       OpenCodeWorkerd.create({
         // The object's storage, with OpenCode's tables under `opencode_`.
         storage,
-        config: { default_agent: "build" },
-        // OpenCode refreshes its model catalog from models.dev; this app
-        // only uses the Workers AI models it names.
-        models: { fetch: false },
+        // OpenCode's automations (reminders, cron jobs) don't run in a
+        // Durable Object yet, so the model isn't offered them.
+        config: { default_agent: "build", automations: false },
+        // This app only uses the Workers AI models it names, so OpenCode
+        // neither fetches models.dev's catalog nor decodes its bundled copy,
+        // which alone takes about 26 MB of the object's 128 MB.
+        models: { fetch: false, snapshot: false },
         // OpenCode is silent unless given a log writer.
         log: {
           level: "warn",
