@@ -1,5 +1,13 @@
 # @cloudflare/agents
 
+## 0.36.2
+
+### Patch Changes
+
+- [#2785](https://github.com/cloudflare/agents/pull/2785) [`d1508b2`](https://github.com/cloudflare/agents/commit/d1508b2d53bfa20396898c028703c1ebca39713b) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `OpenCodeHarness` `wait()` and `prompt()` pausing for `heartbeatMs / 30` after every run; the pause now only follows a wait that left the session idle with the operation unsettled. See the [OpenCode harness example](https://github.com/cloudflare/agents/blob/main/examples/next/harnesses/opencode/README.md).
+
+- [#4078](https://github.com/cloudflare/agents/pull/4078) [`495e1e8`](https://github.com/cloudflare/agents/commit/495e1e8395c3d1f9649d215a799c4aa9292ff405) Thanks [@msmps](https://github.com/msmps)! - Pi tracing: with Workers tracing on, each agent span gets an anchor span in the Worker's trace, linked to it. See [Trace runs](https://developers.cloudflare.com/agents/harnesses/pi/#trace-runs).
+
 ## 0.36.1
 
 ### Patch Changes

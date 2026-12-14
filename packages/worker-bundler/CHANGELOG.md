@@ -1,5 +1,11 @@
 # @cloudflare/worker-bundler
 
+## 0.2.8
+
+### Patch Changes
+
+- [#4081](https://github.com/cloudflare/agents/pull/4081) [`d215fbd`](https://github.com/cloudflare/agents/commit/d215fbd86e76f8c16524c5e9194cbcb2158ba715) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `createTypescriptLanguageService` takes an optional `typescriptLibs` map of TypeScript's library declarations and uses it instead of fetching them from the npm registry ([README](https://github.com/cloudflare/agents/tree/main/packages/worker-bundler#with-preloaded-typescript-libraries)).
+
 ## 0.2.7
 
 ### Patch Changes
