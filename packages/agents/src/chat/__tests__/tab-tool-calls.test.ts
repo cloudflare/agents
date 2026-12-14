@@ -195,6 +195,19 @@ describe("onlyServerToolCalls", () => {
     expect(onlyServerToolCalls(messages, stored)).toBe(messages);
   });
 
+  it("keeps both parts of one stored message that holds a call id twice", () => {
+    const stored = [
+      user,
+      reply(
+        "a1",
+        call("c1", "output-available", { output: { balance: 10 } }),
+        call("c1", "output-available", { output: { balance: 50 } })
+      )
+    ];
+    const messages = [user, reply("a1", ...stored[1].parts)];
+    expect(onlyServerToolCalls(messages, stored)).toBe(messages);
+  });
+
   it("takes an approval for the call in its own message when another reply uses its id", () => {
     const first = call("c1", "output-available", {
       input: { target: "first" },

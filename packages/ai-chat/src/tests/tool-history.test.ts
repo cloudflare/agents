@@ -302,6 +302,25 @@ describe("two replies that use one call id", () => {
     ws.close(1000);
   });
 
+  it("keep their own results inside one reply when a pushed transcript sends it back unchanged", async () => {
+    const { ws, agent, push, stored } = await room();
+    const both: ChatMessage = {
+      id: "a1",
+      role: "assistant",
+      parts: [...result("a1", 10).parts, ...result("a1", 50).parts]
+    };
+    await agent.persistMessages([question, both]);
+    await push([question, both]);
+    expect(
+      (await stored())
+        .find((message) => message.id === "a1")
+        ?.parts.map(
+          (part) => (part as { output?: { balance?: number } }).output?.balance
+        )
+    ).toEqual([10, 50]);
+    ws.close(1000);
+  });
+
   it("each keep their own result when a chat request sends them back unchanged", async () => {
     const { ws, agent, chatRequest, stored } = await room();
     await agent.persistMessages(chat());
