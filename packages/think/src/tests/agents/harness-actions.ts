@@ -4,6 +4,7 @@
  * The model calls the action named in the prompt once, then answers with
  * the tool result it got.
  */
+import type { Connection } from "agents";
 import type { LanguageModel, UIMessage } from "ai";
 import { parkDecision } from "../../action-ledger";
 import { z } from "zod";
@@ -114,6 +115,14 @@ const quiet: StreamCallback = {
 };
 
 export class ThinkHarnessActionsAgent extends Think {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
   override getModel(): LanguageModel {
     if (this.ctx.storage.kv.get<boolean>(MODEL_FAILS_KEY)) {
       throw new Error("no model today");
