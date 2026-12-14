@@ -581,8 +581,7 @@ describe("deliverToSurfaces", () => {
     expect(emails[0].text).toMatch(/^The answer was interrupted/);
   });
 
-  it("waits for the run that continues a response cut after a tool call, before any text", async () => {
-    const stub = fresh();
+  async function cutAfterToolCall(stub: Stub, before: SessionEvent[] = []) {
     await stub.receive(
       {
         type: "message",
@@ -606,6 +605,7 @@ describe("deliverToSurfaces", () => {
     );
     await stub.emit([
       { type: "run-start", operations: ["e1"] },
+      ...before,
       chunk({
         type: "tool-input-available",
         toolCallId: "t1",
@@ -619,6 +619,9 @@ describe("deliverToSurfaces", () => {
       })
     ]);
     await stub.wake();
+  }
+
+  async function continueAndExpectOnlyTheReply(stub: Stub) {
     // The turn goes on in a later response after the reset.
     await stub.emit([
       { type: "run-start", operations: ["e1"] },
@@ -631,10 +634,42 @@ describe("deliverToSurfaces", () => {
       () => stub.getEmails(),
       (e) => e.length >= 1
     );
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await until(
+      () => stub.openDeliveries(),
+      (n) => n === 0
+    );
     expect(await stub.getEmails()).toEqual([
       expect.objectContaining({ text: "Reminder created" })
     ]);
+  }
+
+  it("waits for the run that continues a response cut after a tool call, before any text", async () => {
+    const stub = fresh();
+    await cutAfterToolCall(stub);
+    await continueAndExpectOnlyTheReply(stub);
+  });
+
+  it("waits for the run that continues a response cut after blank text and a tool call", async () => {
+    const stub = fresh();
+    await cutAfterToolCall(stub, [
+      chunk({ type: "text-start", id: "ws" }),
+      chunk({ type: "text-delta", id: "ws", delta: " " }),
+      chunk({ type: "text-end", id: "ws" })
+    ]);
+    await continueAndExpectOnlyTheReply(stub);
+  });
+
+  it("emails a notice for a response cut after a tool call when no run continues it", async () => {
+    const stub = fresh();
+    await cutAfterToolCall(stub);
+    await stub.emit([
+      { type: "operation", status: { operationId: "e1", status: "unanswered" } }
+    ]);
+    const emails = await until(
+      () => stub.getEmails(),
+      (e) => e.length === 1
+    );
+    expect(emails[0].text).toMatch(/^The answer was interrupted/);
   });
 
   it("streams the response to a Chat SDK thread through its adapter", async () => {
