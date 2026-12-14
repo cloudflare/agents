@@ -32,15 +32,18 @@ describe("agents/observability/pi bundle", () => {
     expect(inputs).not.toContain("src/observability/pi/");
   });
 
-  it("brings no OpenTelemetry SDK, and imports only pi's types at runtime", async () => {
+  it("brings no OpenTelemetry SDK, and imports only pi and the runtime", async () => {
     const { inputs, imports, bytes } = await bundle(
       "src/observability/pi/index.ts"
     );
     expect(inputs).not.toContain("@opentelemetry");
     expect(inputs).not.toContain("node_modules");
-    // The hooks register against pi-durable's task classes.
+    // The hooks register against pi-durable's task classes. Anchor spans
+    // use Workers tracing and the SDK's invocation scope.
     expect([...new Set(imports)].sort()).toEqual([
-      "@earendil-works/pi-durable"
+      "@earendil-works/pi-durable",
+      "cloudflare:workers",
+      "node:async_hooks"
     ]);
     // Fail if the entry point grows past where it is by much.
     expect(bytes).toBeLessThan(40_000);

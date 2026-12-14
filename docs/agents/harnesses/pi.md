@@ -479,6 +479,8 @@ harness = new PiHarness({
 
 Each run is one `invoke_agent` span, with a `chat` span for each model request and an `execute_tool` span for each tool call. A subagent's run nests under the tool call that started it. A run that the object's eviction or a crash interrupts keeps its trace: the object that resumes it continues the same spans. Token usage and cost are on the `chat` spans. The harness sends spans in the background and flushes them as each step of its job ends, so you do not call `flush()`.
 
+Agent spans are in their own trace, separate from the Worker's. With [Workers tracing](https://developers.cloudflare.com/workers/observability/traces/) on, each agent span also has an anchor span in the Worker's trace, with the same name and a span link to the agent span. What the runtime records while that work runs, such as the provider `fetch` under a `chat` anchor or a tool's binding calls under its `execute_tool` anchor, nests under the anchor. Anchors carry no `gen_ai.*` attributes and no content. A run can continue in another invocation after an eviction, so each step of a run has its own `invoke_agent` anchor in the trace of the invocation that ran it. On a runtime without span links, there are no anchors.
+
 The agent's name in traces (`gen_ai.agent.name`) is the object's class name. Set the harness's `agentName` option to name it yourself, for example `agentName: "support"`. A subagent is named after the tool that started it. Name a kind of agent, never an ID or a title your customers choose, since observability backends group runs by the name.
 
 The harness fills in these from the object, and `tracing` can override each:

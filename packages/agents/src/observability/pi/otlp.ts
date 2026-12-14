@@ -14,6 +14,7 @@
  * with that shape is a sink (`OTLPSink`).
  */
 import { TraceAttribute } from "../genai/attributes";
+import { outsideAnchors } from "./anchor-scope";
 /** An attribute's value: OTLP's scalars, or a list of strings. */
 export type AttributeValue = string | number | boolean | readonly string[];
 
@@ -420,7 +421,7 @@ export class Exporter {
   /** Start draining unless a drain is running. */
   private kick(): void {
     if (this.sending) return;
-    this.sending = this.drain().finally(() => {
+    this.sending = outsideAnchors(() => this.drain()).finally(() => {
       this.sending = undefined;
       // Spans queued after the drain saw an empty queue, before this ran.
       if (this.pending.length > 0) this.kick();
