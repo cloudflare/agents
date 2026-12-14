@@ -36,7 +36,8 @@ export interface DeepgramSTTOptions {
   channels?: number;
 }
 
-const DEEPGRAM_WS_URL = "wss://api.deepgram.com/v1/listen";
+// Workers `fetch()` rejects wss:// URLs; WebSocket upgrades use https:// plus the Upgrade header.
+const DEEPGRAM_WS_URL = "https://api.deepgram.com/v1/listen";
 
 /**
  * Deepgram continuous speech-to-text provider for the Agents voice pipeline.
