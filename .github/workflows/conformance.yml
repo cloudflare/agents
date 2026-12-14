@@ -4,12 +4,32 @@ on:
   pull_request:
     paths:
       - "packages/agents/**"
+      # Not what the conformance Worker bundles or runs: the package's test
+      # suites, the harnesses, voice, and prose.
+      - "!packages/agents/src/tests/**"
+      - "!packages/agents/src/**/tests/**"
+      - "!packages/agents/src/**/*.test.ts"
+      - "!packages/agents/src/**/*.test.tsx"
+      - "!packages/agents/src/harness/**"
+      - "!packages/agents/src/voice/**"
+      - "!packages/agents/**/*.md"
+      - "pnpm-lock.yaml"
       - ".github/workflows/conformance.yml"
   push:
     branches:
       - main
     paths:
       - "packages/agents/**"
+      # Not what the conformance Worker bundles or runs: the package's test
+      # suites, the harnesses, voice, and prose.
+      - "!packages/agents/src/tests/**"
+      - "!packages/agents/src/**/tests/**"
+      - "!packages/agents/src/**/*.test.ts"
+      - "!packages/agents/src/**/*.test.tsx"
+      - "!packages/agents/src/harness/**"
+      - "!packages/agents/src/voice/**"
+      - "!packages/agents/**/*.md"
+      - "pnpm-lock.yaml"
       - ".github/workflows/conformance.yml"
 
 concurrency:
@@ -17,41 +37,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  client-conformance:
-    timeout-minutes: 15
+  # Each variant is its own step, so one failing does not hide the others,
+  # and the eight variants share one install instead of paying eight.
+  client:
+    name: client conformance
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/install
-      - run: pnpm --filter agents run test:conformance:client:stateless
+      - name: stateless
+        run: pnpm --filter agents run test:conformance:client:stateless
+      - name: "2025-11-25"
+        if: ${{ !cancelled() }}
+        run: pnpm --filter agents run test:conformance:client:2025-11-25
+      - name: "2025-06-18"
+        if: ${{ !cancelled() }}
+        run: pnpm --filter agents run test:conformance:client:2025-06-18
+      - name: "2025-03-26"
+        if: ${{ !cancelled() }}
+        run: pnpm --filter agents run test:conformance:client:2025-03-26
 
-  client-compatibility:
-    timeout-minutes: 15
+  server:
+    name: server conformance
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        variant:
-          - 2025-11-25
-          - 2025-06-18
-          - 2025-03-26
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/install
-      - run: pnpm --filter agents run test:conformance:client:${{ matrix.variant }}
-
-  server-conformance:
-    timeout-minutes: 15
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        variant:
-          - mcp-agent
-          - handler
-          - handler:legacy-compat
-          - handler:legacy
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/install
-      - run: pnpm --filter agents run test:conformance:server:${{ matrix.variant }}
+      - name: mcp-agent
+        run: pnpm --filter agents run test:conformance:server:mcp-agent
+      - name: handler
+        if: ${{ !cancelled() }}
+        run: pnpm --filter agents run test:conformance:server:handler
+      - name: handler:legacy-compat
+        if: ${{ !cancelled() }}
+        run: pnpm --filter agents run test:conformance:server:handler:legacy-compat
+      - name: handler:legacy
+        if: ${{ !cancelled() }}
+        run: pnpm --filter agents run test:conformance:server:handler:legacy

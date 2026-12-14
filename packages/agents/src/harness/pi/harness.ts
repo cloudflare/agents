@@ -11,10 +11,14 @@ import {
   type EntryQuery,
   type EntryRecord,
   type Harness,
+  type HarnessOptions,
   type ModelRef,
   type Page,
   type SettledSubmissionRecord,
+  type SignalResult,
+  type SignalToken,
   type SubmissionDraft,
+  type TaskId,
   type UserInput,
   type Wake
 } from "@earendil-works/pi-durable";
@@ -31,6 +35,7 @@ import {
   withAbortSignal,
   type Context
 } from "@earendil-works/chord/context";
+import type { PiTracing, PiTracingOptions } from "../../observability/pi/index";
 import { openPiSessionStore } from "./session-store";
 import type {
   PiContinueOptions,
@@ -38,6 +43,7 @@ import type {
   PiPendingOperation,
   PiPromptResponse,
   PiReceipt,
+  PiSessionCreateOptions,
   PiSessionId,
   PiSessionInfo,
   PiSessionOptions,
@@ -131,17 +137,23 @@ export type PiHarnessContext = {
    * `now` to `Harness.open`.
    */
   readonly onWake: (wake: Wake) => void;
+  /**
+   * `Harness.open`'s options with what the harness adds: `onWake`, and,
+   * with the `tracing` option, tracing's telemetry and extension (see
+   * `agents/observability/pi`). Use it in place of passing `onWake`.
+   */
+  readonly instrument: (options: HarnessOptions) => HarnessOptions;
 };
 
 /**
- * Opens pi's `Harness`. The harness adopts what it returns. Pass `onWake`
- * through to `Harness.open`.
+ * Opens pi's `Harness`. The harness adopts what it returns. Pass the
+ * options through `instrument`, or at least pass `onWake` to `Harness.open`.
  *
  * ```ts
- * harness: async ({ storage, context, onWake }) => {
+ * harness: async ({ storage, context, instrument }) => {
  *   const registry = createRegistry();
  *   registry.install(await skills(sources));
- *   return Harness.open(storage, { models, registry, onWake }, context);
+ *   return Harness.open(storage, instrument({ models, registry }), context);
  * }
  * ```
  */
@@ -190,12 +202,63 @@ type WakeTiming = {
   readonly pollMs?: number;
 };
 
+/**
+ * `PiHarness`'s `tracing` option: `piTracing()`'s options, but for
+ * `agentName`, which is `PiHarness`'s own. Defaults from the object:
+ *
+ * - `agentId`: the object's name.
+ * - `conversationId`: tracing's own default, pi's session ID for each
+ *   conversation, so each session of the object has its own.
+ *
+ * `exporter` is required, such as `env.OTLP`: the harness has no `env`, and
+ * a binding's name is the Worker's choice, so it can't be found.
+ */
+export type PiHarnessTracing = Omit<PiTracingOptions, "agentName">;
+
 /** `PiHarness`'s options. Only `harness`, which opens pi, is required. */
 export type PiHarnessOptions = {
   /** Opens pi's `Harness` over the storage this object prepared. */
   readonly harness: PiHarnessFactory;
   /** What a new session starts with. */
   readonly defaults?: PiSessionDefaults;
+  /**
+   * The agent's name, as traces record it (`gen_ai.agent.name`), for the
+   * runs of this object's sessions. Default: the object's class name. A
+   * subagent is named after the tool that started it. Name a kind of agent,
+   * never an ID or a title a customer chose: backends group by the name.
+   */
+  readonly agentName?: string;
+  /**
+   * Trace pi's runs, model requests and tool calls as OpenTelemetry GenAI
+   * spans (see `agents/observability/pi`). The factory must pass its
+   * options through `instrument`. Experimental.
+   */
+  readonly tracing?: false | PiHarnessTracing;
+};
+
+/**
+ * `change` applied over `base` as pi applies an `AgentChange`: a field that is
+ * `undefined` in `change` keeps `base`'s, any other value (`null` included)
+ * replaces it. A plain spread would copy the `undefined` over `base`'s value.
+ */
+function applyAgentChange<T extends object>(base: T, change: T): T {
+  const applied = { ...base, ...change };
+  for (const key in base) {
+    if (change[key] === undefined) applied[key] = base[key];
+  }
+  return applied;
+}
+
+/** What `harness.root()` returns. */
+export type PiRootResult = {
+  /** The root session. */
+  readonly session: PiSession;
+  /**
+   * Whether this call created the root, so its `agent` and `init` were
+   * applied. `false` when the root already existed: something used it
+   * first, and `init` did not run.
+   */
+  readonly created: boolean;
 };
 
 type Opened = {
@@ -241,8 +304,9 @@ function signalContext(signal: AbortSignal | undefined): Context {
  *
  * What pi cannot do on a Durable Object is wake itself: its scheduler runs
  * in memory, and an evicted object has no memory. The harness is that wake,
- * with one Lifecycle job driven by `pi.wake()`. Input goes to pi once, in
- * `submit()`, after the job is scheduled. While pi has work running, the
+ * with one Lifecycle job driven by `pi.wake()`. Anything that can start
+ * work, such as `submit()`, `signal()`, `abort()` or `reset()`, goes to pi
+ * once, after the job is scheduled. While pi has work running, the
  * job waits on it, rescheduling itself as a heartbeat. While pi's tasks
  * sleep, the job is due when the first one wakes; pi tells the harness
  * through the `onWake` the factory passes to `Harness.open`. When pi has
@@ -257,7 +321,7 @@ export class PiHarness extends LifecycleCapability {
   #waiting: Promise<void> | undefined;
   /** Resolves the current wait's sleep early: `pi.wake()` changed. */
   #changed: (() => void) | undefined;
-  /** Submissions between their wake and pi's admission. */
+  /** Calls that can start work, between their wake and pi's admission. */
   #admitting = 0;
   /** Whether pi has called `onWake`, so the factory passed it. */
   #onWakeWired = false;
@@ -269,6 +333,8 @@ export class PiHarness extends LifecycleCapability {
   #lastClose: Promise<unknown> = Promise.resolve();
   /** Every pi that has begun closing, on its own or by `dispose()`. */
   readonly #closing = new WeakSet<Harness>();
+  /** Tracing, with the `tracing` option: made at the first open, kept across reopens. */
+  #tracing: PiTracing | undefined;
 
   static {
     setWakeTiming = (harness, timing) => harness.#setWakeTiming(timing);
@@ -308,6 +374,13 @@ export class PiHarness extends LifecycleCapability {
       outcome = undefined;
     } else {
       outcome = await this.#wakeStep();
+    }
+    // Send the spans the step's work ended. The alarm doesn't wait for it,
+    // so the jobs due after this one aren't held; it's tracked as the
+    // alarm's work, under its memory-limit breaker.
+    if (this.#tracing) {
+      const flushed = this.#tracing.flush();
+      if (!this.lifecycle.trackAlarmWork(flushed)) flushed.catch(() => {});
     }
     // It got through, so a failing wake's backoff starts over.
     const kv = this.lifecycle.storage.kv;
@@ -349,6 +422,7 @@ export class PiHarness extends LifecycleCapability {
     const opened = await opening?.catch(() => undefined);
     // Closing calls #piClosing, which also ends a wait sleeping on this pi.
     await opened?.pi.close(BG);
+    if (this.#tracing) await this.#tracing.flush();
   }
 
   // ── The harness interface ────────────────────────────────────────────────
@@ -356,6 +430,34 @@ export class PiHarness extends LifecycleCapability {
   /** A handle on one session. No I/O until you call it. */
   session(id: PiSessionId = ROOT_SESSION): PiSession {
     return new PiSession(this, id);
+  }
+
+  /**
+   * The root session, creating it with `agent` and `init` in one commit
+   * when it does not exist yet, as pi's `Harness.root()` does. `agent` is
+   * applied over `defaults`. When the root already exists, nothing is
+   * written and `init` does not run; `created` says which happened.
+   *
+   * Without this call, the first use of the root creates it with
+   * `defaults`. So call it before anything else uses the root, for example
+   * to seed the root's transcript with an existing history.
+   */
+  async root(options: PiSessionCreateOptions = {}): Promise<PiRootResult> {
+    const { pi } = await this.#open();
+    // pi runs `init` only in the commit that creates the root, and runs a
+    // commit's callback once: it never retries one. `root()` resolves only
+    // once that commit is stored, and rejects if the callback throws or the
+    // commit fails. So `init` ran in a resolved call exactly when the
+    // root was created by it.
+    let created = false;
+    await this.#root(pi, {
+      ...(options.agent ? { agent: options.agent } : {}),
+      init: async (tx, id) => {
+        created = true;
+        await options.init?.(tx, id);
+      }
+    });
+    return { session: this.session(ROOT_SESSION), created };
   }
 
   /** Submit a prompt and wait for its answer. */
@@ -439,6 +541,23 @@ export class PiHarness extends LifecycleCapability {
     });
   }
 
+  /**
+   * Deliver `value` to pi task `taskId` under `key`, as pi's
+   * `Harness.signal()` does: for a tool parked on that signal, such as one
+   * waiting for a person's answer or a webhook. The wake job is scheduled
+   * first, so if the object dies while the woken call runs, the job's alarm
+   * restarts it. Call this rather than `pi().signal()`, which does not.
+   */
+  async signal<T>(
+    taskId: TaskId,
+    signal: SignalToken<T>,
+    key: string,
+    value: T
+  ): Promise<SignalResult> {
+    const { pi } = await this.#open();
+    return this.#admit(() => pi.signal(taskId, signal, key, value, BG));
+  }
+
   /** The opened pi Harness, for anything the interface does not cover. */
   async pi(): Promise<Harness> {
     return (await this.#open()).pi;
@@ -446,12 +565,29 @@ export class PiHarness extends LifecycleCapability {
 
   // ── Used by PiSession and PiSessions ─────────────────────────────────────
 
-  /** @internal */
+  /**
+   * @internal Every use of a session goes through here. The first use of
+   * the root creates it, with `defaults`.
+   */
   async conversation(session: PiSessionId): Promise<Conversation> {
     const { pi } = await this.#open();
-    const conversation = await pi.conversation(conversationId(session), BG);
+    const id = conversationId(session);
+    if (id === ROOT_CONVERSATION_ID) return this.#root(pi, {});
+    const conversation = await pi.conversation(id, BG);
     if (!conversation) throw new Error(`Unknown pi session ${session}`);
     return conversation;
+  }
+
+  /**
+   * pi's root conversation, created with `options` over `defaults` when
+   * absent. pi checks for the root and creates it in one commit, so two
+   * calls never both create it.
+   */
+  #root(pi: Harness, options: PiSessionCreateOptions): Promise<Conversation> {
+    return pi.root(BG, {
+      agent: this.agentOverDefaults(options.agent),
+      ...(options.init ? { init: options.init } : {})
+    });
   }
 
   /** @internal */
@@ -470,7 +606,9 @@ export class PiHarness extends LifecycleCapability {
       content: input,
       whenBusy: options.whenBusy ?? "followUp",
       ...(options.whenIdle ? { whenIdle: options.whenIdle } : {}),
-      ...(options.entry ? { entry: options.entry } : {})
+      ...(options.onAbort ? { onAbort: options.onAbort } : {}),
+      ...(options.entry ? { entry: options.entry } : {}),
+      ...(options.notify ? { notify: options.notify } : {})
     });
   }
 
@@ -480,7 +618,8 @@ export class PiHarness extends LifecycleCapability {
     options: PiContinueOptions
   ): Promise<PiReceipt> {
     return this.#admitDraft(session, options.operationId, {
-      type: "continue"
+      type: "continue",
+      ...(options.notify ? { notify: options.notify } : {})
     });
   }
 
@@ -514,12 +653,14 @@ export class PiHarness extends LifecycleCapability {
     if (!record || record.status === "done" || record.status === "unanswered") {
       return false;
     }
-    const outcome = await pi.abortSubmission(record.id, BG, id);
+    const outcome = await this.#admit(() =>
+      pi.abortSubmission(record.id, BG, id)
+    );
     switch (outcome) {
       case "aborted":
         return true;
       case "already_placed":
-        await (await pi.conversation(id, BG))?.abort(BG);
+        await this.abortConversation(session);
         return true;
       case "settled":
       case "not_found":
@@ -530,6 +671,28 @@ export class PiHarness extends LifecycleCapability {
         return exhaustive;
       }
     }
+  }
+
+  /**
+   * @internal Abort a session's running work and withdraw its queued
+   * inputs. Stopping a parked call runs its `cancel()`, which is work, so
+   * the wake is scheduled first.
+   */
+  async abortConversation(session: PiSessionId): Promise<void> {
+    const conversation = await this.conversation(session);
+    await this.#admit(() => conversation.abort(BG));
+  }
+
+  /**
+   * @internal Start a new context. Inputs kept behind a failed run or an
+   * abort run in it, so the wake is scheduled first.
+   */
+  async resetConversation(
+    session: PiSessionId,
+    handoff: string | undefined
+  ): Promise<void> {
+    const conversation = await this.conversation(session);
+    await this.#admit(() => conversation.reset(handoff, BG));
   }
 
   /** @internal Wait for pi to settle an operation, by its request id. */
@@ -753,17 +916,38 @@ export class PiHarness extends LifecycleCapability {
     // database.
     await this.#lastClose;
     const storage = await openPiSessionStore(this.lifecycle.storage);
+    const tracing = this.#options.tracing
+      ? await this.#openTracing()
+      : undefined;
+    const onWake = this.#onWake;
+    let instrumented = false;
     const pi = await this.#options.harness({
       storage,
       context: BG,
-      onWake: this.#onWake
+      onWake,
+      instrument: (options) => {
+        instrumented = true;
+        const withWake = { ...options, onWake };
+        return tracing ? tracing.instrument(withWake) : withWake;
+      }
     });
+    if (tracing && !instrumented) {
+      console.warn(
+        "PiHarness: `tracing` is set, but the harness factory did not pass " +
+          "its options through instrument, so nothing is traced. Pass them: " +
+          "harness: ({ storage, context, instrument }) => " +
+          "Harness.open(storage, instrument({ ...options }), context)"
+      );
+    }
     try {
       const closed = pi.closed;
       // Called synchronously when pi begins closing, unlike `closed`, so a
       // closed pi is never handed out. It must not call pi.
       pi.subscribeClose(() => onClose(pi, closed));
-      await pi.root(BG, { agent: this.agentDefaults() });
+      // Runs pi's scheduler ends outside their spans reach tracing here.
+      if (tracing && instrumented) tracing.observe(pi);
+      // Opening creates no conversation: the root's first use creates it
+      // (see `conversation()`), so `root()` can seed it.
       // Continue whatever the last pi left, in this isolate or the last one:
       // pi reconciles tasks that were running to pending and schedules them
       // again.
@@ -774,8 +958,9 @@ export class PiHarness extends LifecycleCapability {
         console.warn(
           "PiHarness: the harness factory did not pass onWake to Harness.open, " +
             "so pi's timers keep this Durable Object in memory while a task " +
-            "sleeps. Pass it: harness: ({ storage, context, onWake }) => " +
-            "Harness.open(storage, { ...options, onWake }, context)"
+            "sleeps. Pass the options through instrument, which adds it: " +
+            "harness: ({ storage, context, instrument }) => " +
+            "Harness.open(storage, instrument({ ...options }), context)"
         );
       }
       // Whatever the last pi left gets a wake, including work whose wake
@@ -789,6 +974,23 @@ export class PiHarness extends LifecycleCapability {
       throw error;
     }
     return { pi, storage };
+  }
+
+  /** Tracing for the `tracing` option, loaded only when it's set. */
+  async #openTracing(): Promise<PiTracing | undefined> {
+    const options = this.#options.tracing;
+    if (!options) return undefined;
+    if (this.#tracing) return this.#tracing;
+    const { piTracing } = await import("../../observability/pi/index");
+    const { name, className } = this.lifecycle;
+    const agentName = this.#options.agentName ?? className;
+    this.#tracing ??= piTracing({
+      agentId: name,
+      ...options,
+      // Names the runs that aren't subagents; a subagent is named after its tool.
+      agentName
+    });
+    return this.#tracing;
   }
 
   /**
@@ -809,6 +1011,15 @@ export class PiHarness extends LifecycleCapability {
     // Drop it, so the next call opens pi again once this one has closed.
     this.#opening = undefined;
     this.#lastClose = closed;
+  }
+
+  /**
+   * @internal `agent` applied over the defaults, by pi's rule for an
+   * `AgentChange`: a field set to a value replaces the default, `null`
+   * clears it, and `undefined` leaves it in place.
+   */
+  agentOverDefaults(agent: AgentChange = {}): AgentChange {
+    return applyAgentChange(this.agentDefaults(), agent);
   }
 
   /** @internal The per-conversation defaults supported by pi-durable. */
@@ -918,21 +1129,20 @@ export class PiSession {
 
   /**
    * Withdraw one queued operation (or abort the run it joined), or, with no
-   * id, abort the session: pi withdraws queued inputs and aborts the
-   * running work.
+   * id, abort the session: pi withdraws queued inputs, apart from those
+   * submitted with `onAbort: "keep"`, and aborts the running work.
    */
   async abort(operationId?: string): Promise<boolean> {
     if (operationId !== undefined) {
       return this.#harness.withdraw(this.id, operationId);
     }
-    const conversation = await this.#harness.conversation(this.id);
-    await conversation.abort(BG);
+    await this.#harness.abortConversation(this.id);
     return true;
   }
 
   /** Start a new context, optionally from a handoff note. */
   async reset(handoff?: string): Promise<void> {
-    await (await this.#harness.conversation(this.id)).reset(handoff, BG);
+    await this.#harness.resetConversation(this.id, handoff);
   }
 
   /**
@@ -1004,28 +1214,43 @@ export class PiSessions {
     return this.#harness.session(id);
   }
 
-  /** A new top-level session, configured like the root. */
-  async create(): Promise<PiSession> {
+  /**
+   * A new top-level session, configured with `defaults`, then `agent`; `init`
+   * runs in the commit that creates it.
+   */
+  async create(options: PiSessionCreateOptions = {}): Promise<PiSession> {
     const pi = await this.#harness.pi();
     const conversation = await pi.createConversation(
       {
         ownership: { kind: "ownerless" },
-        agent: this.#harness.agentDefaults()
+        agent: this.#harness.agentOverDefaults(options.agent),
+        ...(options.init ? { init: options.init } : {})
       },
       BG
     );
     return this.#harness.session(String(conversation.id));
   }
 
-  /** A new session that sees `from`'s history up to its newest entry. */
-  async fork(from: PiSessionId): Promise<PiSession> {
+  /**
+   * A new session that sees `from`'s history up to its newest entry, with
+   * `from`'s configuration, then `agent`; `init` runs in the commit that
+   * creates it.
+   */
+  async fork(
+    from: PiSessionId,
+    options: PiSessionCreateOptions = {}
+  ): Promise<PiSession> {
     const conversation = await this.#harness.conversation(from);
     const newest = await conversation.entries({}, 1, undefined, BG);
     const at = newest.items[0];
     if (!at) throw new Error(`Session ${from} has no entries to fork from`);
     const fork = await conversation.fork(
       at.id,
-      { ownership: { kind: "ownerless" } },
+      {
+        ownership: { kind: "ownerless" },
+        ...(options.agent ? { agent: options.agent } : {}),
+        ...(options.init ? { init: options.init } : {})
+      },
       BG
     );
     return this.#harness.session(String(fork.id));
@@ -1033,7 +1258,8 @@ export class PiSessions {
 
   /**
    * Every conversation, including ones subagent tools own. Read from pi's
-   * storage directly: the Harness has no conversation listing.
+   * storage directly: the Harness has no conversation listing. The root is
+   * listed once it exists: its first use, or `harness.root()`, creates it.
    */
   async list(): Promise<PiSessionInfo[]> {
     const storage = await this.#harness.storage();

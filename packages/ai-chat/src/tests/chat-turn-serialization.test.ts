@@ -1,16 +1,48 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage as ChatMessage } from "ai";
 import { getAgentByName } from "agents";
 import { MessageType } from "../types";
 import {
   connectChatWS,
   isUseChatResponseMessage,
-  waitForChatClearBroadcast
+  waitForChatClearBroadcast,
+  waitUntilHandled
 } from "./test-utils";
 
 function connectSlowStream(room: string) {
   return connectChatWS(`/agents/slow-stream-agent/${room}`);
+}
+
+/** Bounds for waits on the agent, inside the 10 s test timeout. */
+const BOUNDS = { timeout: 3_000, interval: 20 };
+
+/** Hold `requestId`'s stream after its first chunk, and wait until held. */
+async function holdStream(
+  agent: {
+    holdStreamForTest(id: string): Promise<void>;
+    isStreamHeldForTest(id: string): Promise<boolean>;
+    releaseStreamForTest(id: string): Promise<void>;
+  },
+  requestId: string,
+  send: () => void
+): Promise<void> {
+  await agent.holdStreamForTest(requestId);
+  onTestFinished(() => agent.releaseStreamForTest(requestId));
+  send();
+  await vi.waitFor(async () => {
+    expect(await agent.isStreamHeldForTest(requestId)).toBe(true);
+  }, BOUNDS);
+}
+
+/** Wait until `count` turns are queued, the running one included. */
+async function queued(
+  agent: { queuedTurnCountForTest(): Promise<number> },
+  count: number
+): Promise<void> {
+  await vi.waitFor(async () => {
+    expect(await agent.queuedTurnCountForTest()).toBe(count);
+  }, BOUNDS);
 }
 
 function delay(ms: number) {
@@ -87,7 +119,6 @@ describe("AIChatAgent chat turn serialization", () => {
   it("queues a second websocket request behind the active turn", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
     const doneIds: string[] = [];
@@ -99,13 +130,13 @@ describe("AIChatAgent chat turn serialization", () => {
       }
     });
 
-    sendChatRequest(ws, "req-turn-1", [firstUserMessage], {
-      format: "plaintext",
-      chunkCount: 8,
-      chunkDelayMs: 100
-    });
-
-    await delay(60);
+    await holdStream(agentStub, "req-turn-1", () =>
+      sendChatRequest(ws, "req-turn-1", [firstUserMessage], {
+        format: "plaintext",
+        chunkCount: 8,
+        chunkDelayMs: 100
+      })
+    );
 
     sendChatRequest(
       ws,
@@ -125,10 +156,11 @@ describe("AIChatAgent chat turn serialization", () => {
       }
     );
 
-    await delay(100);
+    await queued(agentStub, 2);
 
     expect(await agentStub.getStartedRequestIds()).toEqual(["req-turn-1"]);
     expect(await agentStub.isChatTurnActiveForTest()).toBe(true);
+    await agentStub.releaseStreamForTest("req-turn-1");
 
     await waitUntil(async () => {
       const started = await agentStub.getStartedRequestIds();
@@ -150,39 +182,47 @@ describe("AIChatAgent chat turn serialization", () => {
   it("queues saveMessages behind the active turn and waitForIdle covers both turns", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
-    // ~1.6s total stream time. The "still streaming" assertions below fire
-    // at t≈160ms and t≈260ms; this leaves >1s of headroom so the test
-    // doesn't depend on the host meeting `chunkDelayMs` exactly under load.
-    sendChatRequest(ws, "req-save-1", [firstUserMessage], {
-      format: "plaintext",
-      chunkCount: 8,
-      chunkDelayMs: 200
-    });
-
-    await delay(60);
+    // The first request is held mid-stream while the save queues behind it.
+    await holdStream(agentStub, "req-save-1", () =>
+      sendChatRequest(ws, "req-save-1", [firstUserMessage], {
+        format: "plaintext",
+        chunkCount: 8,
+        chunkDelayMs: 200
+      })
+    );
 
     const savePromise = agentStub.saveSyntheticUserMessage(
       "Scheduled follow-up"
     );
-    const waitForIdlePromise = agentStub.waitForIdleForTest();
+    const waitForIdlePromise = agentStub.waitForIdleStartsForTest();
 
-    await delay(100);
+    await queued(agentStub, 2);
 
     expect(await agentStub.getStartedRequestIds()).toEqual(["req-save-1"]);
     expect(await agentStub.isChatTurnActiveForTest()).toBe(true);
-    await expect(
-      Promise.race([
-        waitForIdlePromise.then(() => "idle"),
-        delay(100).then(() => "pending")
-      ])
-    ).resolves.toBe("pending");
+    // The idle wait has not settled: a round trip to the agent, while the
+    // turn is held, comes back first.
+    let idleSettled = false;
+    // Rejections are the awaited promise's to report, not this observer's.
+    void waitForIdlePromise.then(
+      () => {
+        idleSettled = true;
+      },
+      () => {}
+    );
+    expect(await agentStub.isStreamHeldForTest("req-save-1")).toBe(true);
+    expect(idleSettled).toBe(false);
 
+    await agentStub.releaseStreamForTest("req-save-1");
     await savePromise;
-    await waitForIdlePromise;
+    // It settled only once both turns had run, not early.
+    expect(await waitForIdlePromise).toEqual({
+      started: [expect.any(String), expect.any(String)],
+      active: false
+    });
 
     const started = await agentStub.getStartedRequestIds();
     expect(started[0]).toBe("req-save-1");
@@ -192,51 +232,23 @@ describe("AIChatAgent chat turn serialization", () => {
     ws.close(1000);
   });
 
-  it("abortActiveTurn aborts the current stream", async () => {
-    const room = crypto.randomUUID();
-    const { ws } = await connectSlowStream(room);
-    await delay(50);
-
-    const agentStub = await getAgentByName(env.SlowStreamAgent, room);
-
-    sendChatRequest(ws, "req-abort-turn", [firstUserMessage], {
-      format: "plaintext",
-      useAbortSignal: true,
-      chunkCount: 20,
-      chunkDelayMs: 40
-    });
-
-    await waitUntil(
-      async () => (await agentStub.isChatTurnActiveForTest()) === true
-    );
-    const donePromise = waitForDone(ws, "req-abort-turn");
-    expect(await agentStub.isChatTurnActiveForTest()).toBe(true);
-    expect(await agentStub.abortActiveTurnForTest()).toBe(true);
-
-    await donePromise;
-    await agentStub.waitForIdleForTest();
-
-    expect(await agentStub.getAbortControllerCount()).toBe(0);
-    expect(await agentStub.isChatTurnActiveForTest()).toBe(false);
-    expect(await agentStub.abortActiveTurnForTest()).toBe(false);
-
-    ws.close(1000);
-  });
-
   it("waitForIdle covers tool-result continuations queued during an active turn", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
+    // The active turn waits on the model and writes no reply, so the tool
+    // call message stays the latest one and its continuation still applies.
+    // The model's response is held until the test releases it.
+    await agentStub.holdNextResponseForTest();
+    onTestFinished(() => agentStub.releaseResponseForTest());
     sendChatRequest(ws, "req-tool-turn", [firstUserMessage], {
-      format: "plaintext",
-      chunkCount: 10,
-      chunkDelayMs: 40
+      format: "sse",
+      chunkCount: 0
     });
 
-    await delay(80);
+    await waitUntil(async () => await agentStub.isResponseHeldForTest());
     expect(await agentStub.isChatTurnActiveForTest()).toBe(true);
 
     await agentStub.persistToolCallMessage(
@@ -255,16 +267,18 @@ describe("AIChatAgent chat turn serialization", () => {
       })
     );
 
-    await delay(20);
+    await waitUntilHandled(agentStub, "cf_agent_tool_result", 1);
 
+    let idleWhileHeld = false;
     const idlePromise = agentStub.waitForIdleForTest();
-
-    await expect(
-      Promise.race([
-        idlePromise.then(() => "idle"),
-        delay(100).then(() => "pending")
-      ])
-    ).resolves.toBe("pending");
+    void idlePromise.then(() => {
+      idleWhileHeld = true;
+    });
+    // A round trip after the wait: the active turn is still held, so the
+    // agent cannot be idle.
+    expect(await agentStub.isResponseHeldForTest()).toBe(true);
+    expect(idleWhileHeld).toBe(false);
+    await agentStub.releaseResponseForTest();
 
     await idlePromise;
 
@@ -279,17 +293,21 @@ describe("AIChatAgent chat turn serialization", () => {
   it("coalesces rapid auto-continued tool results into a single continuation turn", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
+    // The active turn waits on the model and writes no reply, so the tool
+    // call messages stay the latest ones.
+    // Held until both results are in.
+    await agentStub.holdNextResponseForTest();
+    onTestFinished(() => agentStub.releaseResponseForTest());
     sendChatRequest(ws, "req-coalesced-tool-turn", [firstUserMessage], {
-      format: "plaintext",
-      chunkCount: 10,
-      chunkDelayMs: 80
+      format: "sse",
+      chunkCount: 0
     });
-
-    await delay(120);
+    await vi.waitFor(async () => {
+      expect(await agentStub.isResponseHeldForTest()).toBe(true);
+    }, BOUNDS);
     expect(await agentStub.isChatTurnActiveForTest()).toBe(true);
 
     await agentStub.persistToolCallMessage(
@@ -322,7 +340,18 @@ describe("AIChatAgent chat turn serialization", () => {
       })
     );
 
-    await delay(20);
+    await waitUntilHandled(agentStub, MessageType.CF_AGENT_TOOL_RESULT, 2);
+    // Handling starts each update without awaiting it: both are applied
+    // while the turn is still held.
+    await vi.waitFor(async () => {
+      expect(
+        await agentStub.toolOutputsAppliedForTest([
+          "call_tool_1",
+          "call_tool_2"
+        ])
+      ).toBe(true);
+    }, BOUNDS);
+    await agentStub.releaseResponseForTest();
     await agentStub.waitForIdleForTest();
 
     expect(await agentStub.getStartedRequestIds()).toEqual([
@@ -337,7 +366,6 @@ describe("AIChatAgent chat turn serialization", () => {
   it("processes rapid auto-continued tool results when no turn is active", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
@@ -371,8 +399,26 @@ describe("AIChatAgent chat turn serialization", () => {
       })
     );
 
-    await delay(20);
+    // The results arrive over the socket, not the RPC: wait until the agent
+    // has handled both, then until their updates and continuations settle.
+    await waitUntilHandled(agentStub, MessageType.CF_AGENT_TOOL_RESULT, 2);
+    // Up to two continuation turns of the default 20 x 50 ms reply.
+    expect(await agentStub.waitUntilStableForTest({ timeout: 10_000 })).toBe(
+      true
+    );
     await agentStub.waitForIdleForTest();
+
+    // Both results are applied.
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    for (const toolCallId of ["call_idle_tool_1", "call_idle_tool_2"]) {
+      expect(
+        stored
+          .flatMap((message) => message.parts)
+          .find(
+            (part) => "toolCallId" in part && part.toolCallId === toolCallId
+          )
+      ).toMatchObject({ state: "output-available" });
+    }
 
     // With no prior active turn the coalesce window (10ms) starts
     // immediately. Both results coalesce into 1 turn when the second
@@ -387,12 +433,11 @@ describe("AIChatAgent chat turn serialization", () => {
     expect(await agentStub.isChatTurnActiveForTest()).toBe(false);
 
     ws.close(1000);
-  });
+  }, 20_000);
 
   it("queues a follow-up continuation when a tool result arrives after coalesce but before stream start", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
@@ -411,11 +456,6 @@ describe("AIChatAgent chat turn serialization", () => {
       "call_pre_stream_tool_1",
       "testTool"
     );
-    await agentStub.persistToolCallMessage(
-      "assistant-pre-stream-tool-2",
-      "call_pre_stream_tool_2",
-      "testTool"
-    );
 
     ws.send(
       JSON.stringify({
@@ -431,6 +471,13 @@ describe("AIChatAgent chat turn serialization", () => {
       return (await agentStub.getStartedRequestIds()).length === 2;
     });
 
+    // The continuation waits on the model; the next tool call lands and is
+    // answered before its stream starts.
+    await agentStub.persistToolCallMessage(
+      "assistant-pre-stream-tool-2",
+      "call_pre_stream_tool_2",
+      "testTool"
+    );
     ws.send(
       JSON.stringify({
         type: MessageType.CF_AGENT_TOOL_RESULT,
@@ -460,10 +507,13 @@ describe("AIChatAgent chat turn serialization", () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
     const { ws: observerWs } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
+    // The active turn stays active until the test releases its stream.
+    await agentStub.holdStreamForTest("req-pre-clear");
+    // Released however the test ends.
+    onTestFinished(() => agentStub.releaseStreamForTest("req-pre-clear"));
     sendChatRequest(ws, "req-pre-clear", [firstUserMessage], {
       format: "plaintext",
       useAbortSignal: true,
@@ -491,11 +541,17 @@ describe("AIChatAgent chat turn serialization", () => {
       })
     );
 
-    await delay(50);
+    await waitUntilHandled(agentStub, "cf_agent_tool_result", 1);
+    // The continuation is queued behind the active turn.
+    await waitUntil(async () => {
+      const state = await agentStub.getContinuationStateForTest();
+      return state.hasPending || state.hasNext;
+    });
 
     const clearBroadcast = waitForChatClearBroadcast(observerWs);
     ws.send(JSON.stringify({ type: MessageType.CF_AGENT_CHAT_CLEAR }));
     await clearBroadcast;
+    await agentStub.releaseStreamForTest("req-pre-clear");
 
     await agentStub.waitForIdleForTest();
 
@@ -511,10 +567,12 @@ describe("AIChatAgent chat turn serialization", () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
     const { ws: observerWs } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
+    // The active turn stays active until the test releases its stream.
+    await agentStub.holdStreamForTest("req-save-clear");
+    onTestFinished(() => agentStub.releaseStreamForTest("req-save-clear"));
     sendChatRequest(ws, "req-save-clear", [firstUserMessage], {
       format: "plaintext",
       useAbortSignal: true,
@@ -522,18 +580,23 @@ describe("AIChatAgent chat turn serialization", () => {
       chunkDelayMs: 40
     });
 
-    await delay(80);
+    await waitUntil(
+      async () => await agentStub.isStreamHeldForTest("req-save-clear")
+    );
     expect(await agentStub.isChatTurnActiveForTest()).toBe(true);
 
     const savePromise = agentStub.saveSyntheticUserMessage(
       "This should be skipped"
     );
-
-    await delay(20);
+    // The save waits in the queue behind the held turn.
+    await waitUntil(
+      async () => (await agentStub.queuedTurnCountForTest()) === 2
+    );
 
     const clearBroadcast = waitForChatClearBroadcast(observerWs);
     ws.send(JSON.stringify({ type: MessageType.CF_AGENT_CHAT_CLEAR }));
     await clearBroadcast;
+    await agentStub.releaseStreamForTest("req-save-clear");
 
     await savePromise;
     await agentStub.waitForIdleForTest();

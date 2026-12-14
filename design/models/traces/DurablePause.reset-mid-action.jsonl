@@ -1,0 +1,3 @@
+{"state":{"st":{"1":"parked","...":0},"exec":{"1":0,"...":0},"resets":0,"messages":0}}
+{"state":{"st":{"1":"running","...":0},"exec":{"1":1,"...":0},"resets":0,"messages":0}}
+{"state":{"st":{"1":"pendingError","...":0},"exec":{"1":1,"...":0},"resets":1,"messages":0}}

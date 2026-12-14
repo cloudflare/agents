@@ -186,6 +186,14 @@ await agent.rejectExecution(executionId, "Stop here", { autoContinue: false });
 
 The rejection is still recorded in the transcript, so the next user message
 continues the conversation with it in view.
+
+If `getActions()` no longer returns the action when the approval is taken,
+`execute` does not run: the approval is consumed and the call is answered with
+an error that says the action is no longer registered. The action is looked up
+each time Think tries the approved call: when the approval is taken, and again
+if a restart interrupts the call and it is tried again. An action you withdraw
+while a try is already running still runs to its end.
+
 `pendingApprovals()` merges parked actions and paused Codemode executions, so a
 single approval UI can drive both. (`durable-pause` requires an `approval`
 policy — an action that would never park is rejected at definition time.)
@@ -204,6 +212,10 @@ if the agent restarts before either write lands, both the outcome and the
 removal are applied before the next model call. A client that resubmits an
 older copy of the message, still showing the paused output, does not restore
 the paused output or the removed text.
+
+A durable pause that has waited for its approval longer than
+`actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent
+starts; 0.24 kept it across a restart. Set it to `false` to keep them.
 
 Both approval-gated and durable-pause parts carry a stable
 `ActionApprovalDescriptor` (`{ requestId, toolCallId, action, summary, input,

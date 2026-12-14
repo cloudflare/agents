@@ -23,6 +23,12 @@ import {
   ToolCallArgumentsStream
 } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
+import { isOpenRouterModel } from "@earendil-works/pi-ai/utils/openrouter-cost";
+import {
+  applyOpenRouterNativeFinishReason,
+  flagOpenRouterEmptyStop,
+  readOpenRouterNativeFinishReason
+} from "@earendil-works/pi-ai/utils/openrouter-finish-reason";
 import {
   type CompatWarning,
   normalizeChatCompletion,
@@ -186,6 +192,12 @@ class CompletionAssembler {
   >();
   private readonly closedToolCalls = new Set<number>();
   private lastToolIndex: number | undefined;
+  /**
+   * OpenRouter's `native_finish_reason`, the upstream provider's own reason.
+   * Kept across chunks, as pi-ai does, so a trailing chunk that repeats
+   * `finish_reason` without it does not drop it.
+   */
+  private nativeFinishReason: string | undefined;
   private readonly blocks: Block[];
 
   constructor(
@@ -346,11 +358,28 @@ class CompletionAssembler {
     }
   }
 
-  private applyFinishReason(reason: string | null | undefined): boolean {
+  private applyFinishReason(choice: Choice | undefined): boolean {
+    if (choice !== undefined && isOpenRouterModel(this.model)) {
+      this.nativeFinishReason =
+        readOpenRouterNativeFinishReason(choice) ?? this.nativeFinishReason;
+    }
+    const reason = choice?.finish_reason;
     if (reason === null || reason === undefined) return false;
+    this.output.rawStopReason = reason;
     this.output.stopReason = mapFinishReason(reason);
     if (this.output.stopReason === "error") {
-      this.output.errorMessage = `The model stopped with finish_reason "${reason}".`;
+      // pi-ai's own wording: its retry classifier matches
+      // "Provider finish_reason: error", a vendor's mid-stream failure.
+      this.output.errorMessage = `Provider finish_reason: ${reason}`;
+    }
+    if (this.nativeFinishReason !== undefined) {
+      // pi-ai's own recording: rawStopReason "stop.MALFORMED_RESPONSE", and
+      // the native reason appended to an error message.
+      applyOpenRouterNativeFinishReason(
+        this.output,
+        reason,
+        this.nativeFinishReason
+      );
     }
     return true;
   }
@@ -375,7 +404,7 @@ class CompletionAssembler {
     if (chunk.usage !== undefined && chunk.usage !== null) {
       this.output.usage = usageFromOpenAI(this.model, chunk.usage);
     }
-    const finished = this.applyFinishReason(choice?.finish_reason);
+    const finished = this.applyFinishReason(choice);
     const delta = choice?.delta ?? choice?.message;
     if (delta !== undefined) {
       for (const field of REASONING_FIELDS) {
@@ -429,6 +458,13 @@ class CompletionAssembler {
       }
     } else if (this.output.stopReason === "stop" && hasToolCalls) {
       this.output.stopReason = "toolUse";
+    }
+    if (this.nativeFinishReason !== undefined) {
+      // pi-ai's own check: OpenRouter reports Gemini's transient
+      // MALFORMED_RESPONSE as "stop" once reasoning has streamed, so such a
+      // stop with no text or tool calls becomes the retryable empty-response
+      // error. Every other native reason stays a stop, recorded.
+      flagOpenRouterEmptyStop(this.output, this.nativeFinishReason);
     }
   }
 }
@@ -569,7 +605,7 @@ export function streamCompletions(
 
       const prepared = workersAI
         ? prepareChatCompletionsRequest(strict, model.id)
-        : { body: strict, reasoningOff: false, warnings: [] };
+        : { body: strict, warnings: [] };
       recordWarnings(output, [...ignored, ...prepared.warnings]);
       const overridden = await options.onPayload?.(prepared.body, model);
       const payload =
@@ -577,23 +613,30 @@ export function streamCompletions(
           ? prepared.body
           : (overridden as Record<string, unknown>);
 
-      response = workersAI
-        ? await transport.run({
-            format: "chat-completions",
-            gateway: resolved.gateway,
-            headers: request.headers,
-            input: payload,
-            model: model.id,
-            signal: options.signal
-          })
-        : await sendGateway(
-            request,
-            transport,
-            payload,
-            openAIVendorHeaders(),
-            "chat-completions"
-          );
-      await options.onResponse?.(responseInfo(response), model);
+      // Every response is reported, a gateway failure that throws included,
+      // as pi-ai reports error responses too.
+      const reportResponse = (raw: Response) =>
+        options.onResponse?.(responseInfo(raw), model);
+      if (workersAI) {
+        response = await transport.run({
+          format: "chat-completions",
+          gateway: resolved.gateway,
+          headers: request.headers,
+          input: payload,
+          model: model.id,
+          signal: options.signal
+        });
+        await reportResponse(response);
+      } else {
+        response = await sendGateway(
+          request,
+          transport,
+          payload,
+          openAIVendorHeaders(),
+          "chat-completions",
+          reportResponse
+        );
+      }
       attachCorrelation(
         output,
         correlationDetails(request, response, transport)
@@ -618,11 +661,7 @@ export function streamCompletions(
           request.streamIdleTimeoutMs
         ).pipeThrough(sseDataStream());
         const chunks = workersAI
-          ? decoded.pipeThrough(
-              normalizeChatCompletionsStream(model.id, {
-                reasoningOff: prepared.reasoningOff
-              })
-            )
+          ? decoded.pipeThrough(normalizeChatCompletionsStream(model.id))
           : decoded;
         const reader = chunks.getReader();
         try {

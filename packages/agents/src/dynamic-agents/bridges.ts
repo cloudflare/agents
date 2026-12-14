@@ -1,7 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { serializeRpcResponse } from "../websockets/frame-limit";
 import { RpcTarget } from "cloudflare:workers";
 import type { Connection } from "../lifecycle/durable-object-lifecycle";
-import type { RPCResponse, StreamingResponse } from "../index";
+import type { AgentPathStep } from "../sub-routing";
+import {
+  setConnectionFlag,
+  withoutEventLogFlag
+} from "../websockets/connection-flags";
+import type { RPCResponse, StreamingResponse } from "../callable-rpc";
 import type {
   RootFacetRpcSurface,
   DynamicAgentConnectionBridgeLike
@@ -44,14 +50,16 @@ export function sendFacetRpcResponseIfOpen(
   response: RPCResponse
 ): FacetRPCResponseDelivery {
   try {
-    const completion = Promise.resolve(
-      target.send(JSON.stringify(response))
-    ).catch((error: unknown) => {
-      if (!isClosedWebSocketSendError(error)) {
-        console.error("[Agent] Facet RPC response delivery failed:", error);
+    const { text, replaced } = serializeRpcResponse(response);
+    const completion = Promise.resolve(target.send(text)).catch(
+      (error: unknown) => {
+        if (!isClosedWebSocketSendError(error)) {
+          console.error("[Agent] Facet RPC response delivery failed:", error);
+        }
       }
-    });
-    return { sent: true, completion };
+    );
+    // A replaced frame is the call's terminal error: nothing more is sent.
+    return { sent: !replaced, completion };
   } catch (error) {
     if (isClosedWebSocketSendError(error)) {
       return { sent: false, completion: Promise.resolve() };
@@ -132,7 +140,7 @@ export class DynamicAgentConnectionBridge
     ownerPath: ReadonlyArray<{ className: string; name: string }>,
     message: string | ArrayBuffer | ArrayBufferView,
     without?: string[]
-  ) => void | Promise<void>;
+  ) => void | Promise<number | void>;
 
   constructor(
     connection: Connection,
@@ -140,7 +148,7 @@ export class DynamicAgentConnectionBridge
       ownerPath: ReadonlyArray<{ className: string; name: string }>,
       message: string | ArrayBuffer | ArrayBufferView,
       without?: string[]
-    ) => void | Promise<void>
+    ) => void | Promise<number | void>
   ) {
     super();
     this.#connection = connection;
@@ -162,14 +170,18 @@ export class DynamicAgentConnectionBridge
   }
 
   setState(state: unknown): unknown {
-    return this.#connection.setState(state);
+    return this.#connection.setState(withoutEventLogFlag(state));
+  }
+
+  setFlag(key: string, value: unknown): void {
+    setConnectionFlag(this.#connection, key, value);
   }
 
   broadcast(
     ownerPath: ReadonlyArray<{ className: string; name: string }>,
     message: string | ArrayBuffer | ArrayBufferView,
     without?: string[]
-  ): void | Promise<void> {
+  ): void | Promise<number | void> {
     return this.#broadcast?.(ownerPath, message, without);
   }
 }
@@ -181,14 +193,25 @@ export class DynamicAgentConnectionBridge
 export class RootDynamicAgentConnectionBridge implements DynamicAgentConnectionBridgeLike {
   #root: RootFacetRpcSurface;
   #connectionId: string;
+  /** The sub-agent the connection is addressed to: the caller. */
+  #ownerPath: ReadonlyArray<AgentPathStep>;
 
-  constructor(root: RootFacetRpcSurface, connectionId: string) {
+  constructor(
+    root: RootFacetRpcSurface,
+    connectionId: string,
+    ownerPath: ReadonlyArray<AgentPathStep>
+  ) {
     this.#root = root;
     this.#connectionId = connectionId;
+    this.#ownerPath = ownerPath;
   }
 
   send(message: string | ArrayBuffer | ArrayBufferView): Promise<void> {
-    return this.#root._cf_sendToSubAgentConnection(this.#connectionId, message);
+    return this.#root._cf_sendToSubAgentConnection(
+      this.#connectionId,
+      message,
+      this.#ownerPath
+    );
   }
 
   sendMany(
@@ -196,7 +219,8 @@ export class RootDynamicAgentConnectionBridge implements DynamicAgentConnectionB
   ): Promise<void> {
     return this.#root._cf_sendManyToSubAgentConnection(
       this.#connectionId,
-      messages
+      messages,
+      this.#ownerPath
     );
   }
 
@@ -204,19 +228,33 @@ export class RootDynamicAgentConnectionBridge implements DynamicAgentConnectionB
     return this.#root._cf_closeSubAgentConnection(
       this.#connectionId,
       code,
-      reason
+      reason,
+      this.#ownerPath
     );
   }
 
   setState(state: unknown): Promise<unknown> {
-    return this.#root._cf_setSubAgentConnectionState(this.#connectionId, state);
+    return this.#root._cf_setSubAgentConnectionState(
+      this.#connectionId,
+      state,
+      this.#ownerPath
+    );
+  }
+
+  setFlag(key: string, value: unknown): Promise<void> {
+    return this.#root._cf_setSubAgentConnectionFlag(
+      this.#connectionId,
+      key,
+      value,
+      this.#ownerPath
+    );
   }
 
   broadcast(
     ownerPath: ReadonlyArray<{ className: string; name: string }>,
     message: string | ArrayBuffer | ArrayBufferView,
     without?: string[]
-  ): Promise<void> {
+  ): Promise<number | void> {
     return this.#root._cf_broadcastToSubAgent(ownerPath, message, without);
   }
 }

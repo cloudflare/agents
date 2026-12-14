@@ -265,6 +265,37 @@ describe("AgentWorkflow prototype wrapping", () => {
       expect(reportErrors).toEqual(["not safe"]);
       expect(disposeCount).toBe(1);
     });
+
+    it("resolves to undefined when an approval has no metadata", async () => {
+      const step = {
+        waitForEvent: async () => ({ payload: { approved: true } }),
+        reportError: async () => {
+          throw new Error("reportError should not be called");
+        }
+      } as unknown as AgentWorkflowStep;
+
+      const workflow = createApprovalWorkflow();
+      await expect(workflow.waitForApproval(step)).resolves.toBeUndefined();
+    });
+
+    it("propagates the waitForEvent error without calling reportError", async () => {
+      const timeoutError = new Error("waitForEvent timed out");
+      let reportErrorCalls = 0;
+      const step = {
+        waitForEvent: async () => {
+          throw timeoutError;
+        },
+        reportError: async () => {
+          reportErrorCalls++;
+        }
+      } as unknown as AgentWorkflowStep;
+
+      const workflow = createApprovalWorkflow();
+      await expect(
+        workflow.waitForApproval(step, { timeout: "1 second" })
+      ).rejects.toBe(timeoutError);
+      expect(reportErrorCalls).toBe(0);
+    });
   });
 
   describe("error auto-reporting", () => {

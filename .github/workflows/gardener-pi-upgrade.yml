@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/pi-upgrade/TASK.md
 # Task: pi-upgrade
-# Bundle: sha256:83766a20b7d27aa3ca7d9d464483bd8e80bebc3fc19ba31ad1fc90b4728e35aa
+# Bundle: sha256:978af186176f534db1fd079ddd3841d615a5b87c9df62fe0d1a91d31b116cc09
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Pi upgrade"
@@ -37,12 +37,12 @@ jobs:
       issues: read
       pull-requests: write
       statuses: read
-    uses: scuffi/gardener/.github/workflows/gardener-task.yml@b94c5b6356ec7dee4b9e7ceb5768c80a88863310
+    uses: scuffi/gardener/.github/workflows/gardener-task.yml@8044c9e4adf72afbef21020b261c48516774468c
     with:
       runtime-url: ${{ vars.GARDENER_RUNTIME_URL }}
       task-id: "pi-upgrade"
       task-name: "Pi upgrade"
       task-source: ".gardener/tasks/pi-upgrade/TASK.md"
-      task-bundle-hash: 83766a20b7d27aa3ca7d9d464483bd8e80bebc3fc19ba31ad1fc90b4728e35aa
+      task-bundle-hash: 978af186176f534db1fd079ddd3841d615a5b87c9df62fe0d1a91d31b116cc09
       plan-timeout-minutes: 250
       pull-request-head: ${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || github.event.inputs.pull_request || '' }}

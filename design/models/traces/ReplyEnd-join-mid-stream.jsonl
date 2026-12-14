@@ -1,0 +1,6 @@
+{"action":"Start","state":{"phase":"streaming","seq":0,"term":"none","offered":[],"replayed":[],"parked":[],"toAck":[],"ends":{"a":0,"b":0}}}
+{"action":"Chunk","state":{"phase":"streaming","seq":1,"term":"none","offered":[],"replayed":[],"parked":[],"toAck":[],"ends":{"a":0,"b":0}}}
+{"action":"Resume","params":["b"],"state":{"phase":"streaming","seq":1,"term":"none","offered":["b"],"replayed":[],"parked":[],"toAck":["b"],"ends":{"a":0,"b":0}}}
+{"action":"Ack","params":["b"],"state":{"phase":"streaming","seq":1,"term":"none","offered":[],"replayed":["b"],"parked":[],"toAck":[],"ends":{"a":0,"b":0}}}
+{"action":"Chunk","state":{"phase":"streaming","seq":2,"term":"none","offered":[],"replayed":["b"],"parked":[],"toAck":[],"ends":{"a":0,"b":0}}}
+{"action":"EndOk","state":{"phase":"ended","seq":2,"term":"done","offered":[],"replayed":["b"],"parked":[],"toAck":[],"ends":{"a":1,"b":1}}}

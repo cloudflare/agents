@@ -16,7 +16,7 @@ import { routeAgentRequest } from "agents";
 
 export class MyAgent extends Think<Env> {
   getModel() {
-    return "@cf/moonshotai/kimi-k2.7-code";
+    return "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
   }
 
   getSystemPrompt() {
@@ -339,7 +339,7 @@ Script execution requires a Worker Loader binding:
 | --------------------------------------- | ------------------------------------------------------------- |
 | `@cloudflare/think`                     | `Think`, `Session` — main class + re-exports                  |
 | `agents/sessions`                       | `Sessions`, `Session`, `createCompactFunction`, attachments   |
-| `agents/context`                        | `ContextBlocks`, providers, `ContextConfig` — prompt assembly |
+| `agents/context`                        | `Context`, providers, `ContextConfig` — prompt context        |
 | `@cloudflare/think/messengers`          | Messenger contracts, Chat SDK bridge, state agent, delivery   |
 | `@cloudflare/think/messengers/telegram` | Telegram messenger provider and delivery helpers              |
 | `@cloudflare/think/tools/fetch`         | `createFetchTools()` — opt-in allowlisted HTTP reads          |
@@ -358,7 +358,6 @@ Script execution requires a Worker Loader binding:
 | `getTools()`               | `{}`                               | AI SDK `ToolSet` for the agentic loop                                                                                                                                                                                        |
 | `getMessengers()`          | `{}`                               | Messenger ingress and delivery declarations                                                                                                                                                                                  |
 | `getScheduledTasks()`      | `{}`                               | Code-declared recurring prompts                                                                                                                                                                                              |
-| `getScheduledTasksScope()` | `"root"`                           | Which instances arm declared tasks — `"root"` or `"all"` (sub-agents too)                                                                                                                                                    |
 | `getDefaultTimezone()`     | `undefined`                        | Default timezone for wall-clock schedules                                                                                                                                                                                    |
 | `maxSteps`                 | `10`                               | Max tool-call rounds per turn (property)                                                                                                                                                                                     |
 | `sendReasoning`            | `true`                             | Send reasoning chunks to chat clients                                                                                                                                                                                        |
@@ -476,9 +475,8 @@ turn. See the
 ### Scheduled tasks
 
 Use `getScheduledTasks()` for code-declared recurring prompts or deterministic
-scheduled handlers. Think reconciles these declarations on startup, stores
-durable one-shot schedules for the next occurrence, and re-arms the next
-occurrence after each run.
+scheduled handlers. Think reconciles these declarations on startup, keeps one
+pending occurrence per task, and arms the next occurrence after each run.
 
 ```ts
 import { Think } from "@cloudflare/think";
@@ -539,23 +537,16 @@ work such as creating a Workflow run or writing a run ledger. Delivery is
 at-least-once; use `idempotencyKey` or `occurrenceKey` for your own durable
 idempotency.
 
-Declared tasks are armed on the **root agent only**. Because
-`getScheduledTasks()` is normally a static declaration, it returns the same
-tasks on every instance of the class, so arming it on sub-agents as well would
-dispatch each occurrence once per live sub-agent on top of the root. Override
-`getScheduledTasksScope()` to return `"all"` when a class genuinely declares
-different tasks per sub-agent — each sub-agent then owns an independent
-schedule.
+Declared tasks are armed on the agent that declares them, a sub-agent
+included: each sub-agent arms its own, and its root wakes it when one is due.
 
-Static declarations reconcile on startup. If `getScheduledTasks()` reads
-product-owned data that can change while the Durable Object is live, call
-`internal_reconcileScheduledTasks()` after updating that data. During
-reconciliation Think records the task row before creating the underlying Agent
-schedule, so a `schedule_id` may be temporarily empty if the object is
-interrupted mid-reconcile; the next reconcile repairs that pending row. The
-task `retry` option retries the prompt or handler action before the failure is
-logged. The next occurrence is still scheduled after the action succeeds or
-exhausts its retries, so failed occurrences do not block future runs.
+Each task is one durable job holding its next occurrence. Static declarations
+reconcile on startup. If `getScheduledTasks()` reads product-owned data that can change
+while the Durable Object is live, call `internal_reconcileScheduledTasks()`
+after updating that data. The task `retry` option retries the prompt or
+handler action before the failure goes to `onError()`. The next occurrence is
+still scheduled after the action succeeds or exhausts its retries, so failed
+occurrences do not block future runs.
 
 ### Lifecycle hooks
 
@@ -722,7 +713,7 @@ interface TurnConfig {
   /** @deprecated Prefer instructions. */
   system?: string;
   messages?: ModelMessage[]; // override assembled messages
-  tools?: ToolSet; // extra tools to merge (additive)
+  tools?: ToolSet; // extra tools to merge (additive); not advised, see below
   activeTools?: string[]; // limit which tools the model can call
   toolChoice?: ToolChoice; // force a specific tool
   maxSteps?: number; // override maxSteps for this turn
@@ -747,6 +738,8 @@ interface TurnConfig {
   experimental_telemetry?: TelemetrySettings;
 }
 ```
+
+Returning `tools` from `beforeTurn` is supported for backward compatibility but not advised: providers cache a prompt by its prefix, which includes the tool definitions, so a tool list that changes between turns misses the cache. Keep the model's tools static and reach changing tools through a tool-search tool ([`examples/think-tool-search`](https://github.com/cloudflare/agents/tree/main/examples/think-tool-search)) or codemode; see [Per-turn Tool Overrides](https://github.com/cloudflare/agents/blob/main/docs/think/tools.md#per-turn-tool-overrides).
 
 ### Client tools
 
@@ -801,11 +794,12 @@ export class MyAgent extends Think<Env> {
 
 A block declared without a `provider` is auto-wired to durable per-agent SQLite,
 so `memory` above is writable through the `set_context` tool with no extra
-wiring. The frozen system prompt is always persisted, so there is nothing to opt
-into: a cold wake reuses the exact prompt string the model already cached.
+wiring. The transcript records the system prompt each turn was sent with, so
+there is nothing to opt into: a cold wake reuses the exact prompt the model
+already cached.
 
 The assembled blocks are available as `this.context` once the Lifecycle has
-started. See [Context](https://github.com/cloudflare/agents/blob/main/docs/agents/context.md)
+started. See [Context](https://github.com/cloudflare/agents/blob/main/docs/think/context.md)
 for providers, tools, and frozen-prompt behavior.
 
 ### Upgrading from 0.17
@@ -975,8 +969,8 @@ import { Think } from "@cloudflare/think";
 type MyConfig = { modelTier: "fast" | "capable"; systemPrompt: string };
 
 const MODEL_IDS = {
-  fast: "@cf/meta/llama-3.1-8b-instruct",
-  capable: "@cf/moonshotai/kimi-k2.7-code"
+  fast: "@cf/qwen/qwen3.8-27b",
+  capable: "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
 } as const;
 
 export class MyAgent extends Think<Env> {
@@ -994,7 +988,7 @@ For values you want broadcast to connected clients, use `state` / `setState` fro
 - **WebSocket protocol** — wire-compatible with `useAgentChat` from `@cloudflare/think/react`
 - **Built-in workspace** — every agent gets `this.workspace` with file tools auto-wired
 - **Lifecycle hooks** — `beforeTurn`, `beforeStep`, `onStepFinish`, `onChunk`, `onChatResponse` fire on every turn
-- **Stream resumption** — page refresh replays buffered chunks via `ResumableStream`
+- **Stream resumption** — page refresh replays the stored chunks of the reply in flight
 - **Client tools** — accept tool schemas from clients, handle results and approvals
 - **Durable submissions** — accept webhook/RPC-triggered turns with idempotent retry and status inspection
 - **Messengers** — receive Chat SDK webhooks and deliver streamed replies with provider-safe recovery

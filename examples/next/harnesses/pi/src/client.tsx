@@ -34,7 +34,7 @@ import { usePiSession } from "./use-pi-session";
 import "./styles.css";
 
 const SESSION_KEY = "pi-harness-session";
-const MODEL = "@cf/zai-org/glm-5.3-flash";
+const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 /** How close to the bottom (px) still counts as "at the bottom". */
 const BOTTOM_THRESHOLD = 32;
 
@@ -454,6 +454,9 @@ function App() {
     fillGap
   } = usePiSession(session);
   const runningTools = running_.map((tool) => tool.name);
+  const parkedTools = running_
+    .filter((tool) => tool.parked)
+    .map((tool) => tool.name);
   const newestId = messages.at(-1)?.id;
   const oldestId = messages[0]?.id;
 
@@ -636,9 +639,12 @@ function App() {
                     <GearIcon size={15} className="animate-spin" />
                     {retry
                       ? `Retrying: ${retry.error}`
-                      : runningTools.length > 0
-                        ? `Running ${runningTools.join(", ")}`
-                        : "Waiting for the model"}
+                      : parkedTools.length > 0 &&
+                          parkedTools.length === runningTools.length
+                        ? `${parkedTools.join(", ")} waiting`
+                        : runningTools.length > 0
+                          ? `Running ${runningTools.join(", ")}`
+                          : "Waiting for the model"}
                   </div>
                 </Surface>
               </div>

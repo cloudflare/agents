@@ -1,84 +1,64 @@
 export {
   applyChunkToParts,
-  applyLateToolInput,
-  isLateToolInputChunk,
   isReplayChunk,
-  lateToolInputForwardChunks,
   normalizeToolInput,
   type MessageParts,
   type MessagePart,
   type StreamChunkData
 } from "./message-builder";
 
+export { sanitizeMessage } from "../sessions/sanitize";
 export {
-  sanitizeMessage,
-  enforceRowSizeLimit,
-  byteLength,
-  ROW_MAX_BYTES,
-  type EnforceRowSizeLimitOptions
-} from "./sanitize";
-
+  CONTINUE_CHECKPOINT_PROMPT,
+  ensureValidContinueCheckpoint,
+  withContinueCheckpoint,
+  withoutContinueCheckpoint
+} from "./continue-checkpoint";
 export {
-  StreamAccumulator,
-  type StreamAccumulatorOptions,
-  type ChunkAction,
-  type ChunkResult
-} from "./stream-accumulator";
+  REPLAY_CHUNK_BYTES,
+  ROW_VALUE_BYTES
+} from "../internal/platform-limits";
 
-export { TurnQueue, type TurnResult, type EnqueueOptions } from "./turn-queue";
+export { StreamAccumulator } from "./stream-accumulator";
 
-export { originMessageIds, withOriginMessageIds } from "./origin-message-ids";
+export { originMessageIds } from "./origin-message-ids";
+
+/** @internal How `AIChatAgent` and `Think` send chat frames. Not a public API. */
+export { ChatFrames, frameText } from "./chat-frames";
+
+/** @internal Host helpers for `AIChatAgent` and `Think`. Not a public API. */
+export { truncateProviderToolPayloads } from "./provider-tool-payloads";
 
 /**
  * @internal Shared text-segment separator for sibling streaming packages.
  */
-export {
-  TextSegmentJoiner,
-  type TextSegmentChunk,
-  type TextSegmentEvent
-} from "./text-segment-joiner";
+export { TextSegmentJoiner } from "./text-segment-joiner";
 
-export {
-  SubmitConcurrencyController,
-  type NormalizedMessageConcurrency,
-  type SubmitConcurrencyDecision
-} from "./submit-concurrency";
-
-export {
-  transition as broadcastTransition,
-  type BroadcastStreamState,
-  type BroadcastStreamEvent,
-  type TransitionResult as BroadcastTransitionResult
-} from "./broadcast-state";
-
-export {
-  ResumableStream,
-  createChatStreams,
-  type SqlTaggedTemplate
-} from "./resumable-stream";
+export { createChatStreams, type SqlTaggedTemplate } from "./reply-stream";
+export { migrateReleasedChatProgress } from "./release-progress";
+export { storedAsFacet } from "../dynamic-agents/facet-flag";
 export {
   createChatTurnTaskDefinition,
-  type ChatTurnClosureEntry,
-  type ChatTurnTaskHooks
+  currentTurnCheckpoint,
+  runAppStart
 } from "./turn-task";
+
+/**
+ * @internal The chat recovery job's task definition, for `AIChatAgent`. Not
+ * a public API. See `recovery-task.ts`.
+ */
 export {
   CHAT_RECOVERY_TASK_NAME,
-  chatRecoveryTaskRunOptions,
   createChatRecoveryTaskDefinition,
-  dispatchChatRecoveryToHandoff,
-  type ChatRecoveryHandoff,
   type ChatRecoveryTaskHooks,
-  type ChatRecoveryTaskInput,
-  type ChatRecoveryTaskReason
+  type ChatRecoveryTaskInput
 } from "./recovery-task";
-
-export { MAX_BOUND_PARAMS, buildInClauseStrings } from "./sql-batch";
 
 /**
  * @internal Platform-failure classifier shared with the chat hosts'
  * queue-dispatch deferral (#1730); sibling-package support, not a public API.
  */
-export { isPlatformFailure, isDurableObjectResetError } from "../retries";
+export { isDurableObjectResetError } from "../retries";
 
 export {
   createToolsFromClientSchemas,
@@ -86,93 +66,76 @@ export {
   type ClientToolExecutor
 } from "./client-tools";
 
-export {
-  CHAT_MESSAGE_TYPES,
-  STREAM_RESUME_NONE_REASONS,
-  type StreamResumeNoneReason
-} from "./protocol";
+export { CHAT_MESSAGE_TYPES } from "./protocol";
 
 export { MessageType } from "./wire-types";
-export type {
-  ChatTurnOutcome,
-  OutgoingMessage,
-  IncomingMessage
-} from "./wire-types";
+export type { OutgoingMessage, IncomingMessage } from "./wire-types";
 
 export {
-  applyAgentToolEvent,
-  createAgentToolEventState,
-  interceptAgentToolBroadcast,
-  isPositionlessAgentToolChunk,
   AgentToolProgressEmitter,
-  type AgentToolProgressEmitHooks,
-  type AgentToolProgressEmitResult,
-  type AgentToolBroadcastHooks,
-  type AgentToolEvent,
-  type AgentToolEventMessage,
-  type AgentToolEventState,
   type AgentToolRunState
 } from "./agent-tools";
 
-export {
-  ContinuationState,
-  type ContinuationConnection,
-  type ContinuationPending,
-  type ContinuationDeferred
-} from "./continuation-state";
-
 /**
- * @internal Shared pre-stream-turn tracker (#1784) — represents the window
- * between a turn being accepted and its resumable stream starting so a
- * reconnecting client keeps waiting instead of giving up. Sibling-package
- * support for `@cloudflare/ai-chat` and `@cloudflare/think`, not a public API.
- * See `pre-stream-turns.ts`.
- */
-export { PreStreamTurns } from "./pre-stream-turns";
-
-/**
- * @internal Shared auto-continuation barrier (the tool-result → auto-continue
- * flow, #1649 / #1650) — sibling-package support for `@cloudflare/ai-chat` and
- * `@cloudflare/think`, not a public API. See `auto-continuation-controller.ts`.
+ * @internal The request context a turn is stored with (its body and client
+ * tools), for `AIChatAgent` and `Think`. Not a public API. See
+ * `request-context.ts`.
  */
 export {
-  AutoContinuationController,
-  type AutoContinuationHost,
-  type ContinuationSpec
-} from "./auto-continuation-controller";
-
-export { AbortRegistry } from "./abort-registry";
+  CHAT_REQUEST_CONTEXT_KEY,
+  requestContextFromLegacy,
+  storableRequestContext
+} from "./request-context";
 
 /**
- * @internal Small async control-flow helpers shared by the chat hosts
- * (`@cloudflare/ai-chat` and `@cloudflare/think`), not a public API. See
- * `async-helpers.ts`.
+ * @internal An agent-tool run as the child's chat turn on the chat module:
+ * start, inspect, chunks, tail, progress, cancel, and the carry-forward of
+ * a released version's run tables. Sibling-package support for
+ * `@cloudflare/ai-chat`, not a public API. See `agent-tool-turns.ts`.
  */
 export {
-  TIMED_OUT,
-  awaitWithDeadline,
-  drainInteractionApplies
-} from "./async-helpers";
+  agentToolProgressEmitter,
+  agentToolRunMessages,
+  AgentToolTails,
+  agentToolTurnChunks,
+  agentToolTurnId,
+  agentToolTurnOf,
+  cancelAgentToolTurn,
+  noteAgentToolStop,
+  carryForwardAgentToolRuns,
+  inspectAgentToolTurn,
+  reclaimAgentToolStreams,
+  recordAgentToolProgress,
+  RELEASED_AI_CHAT_AGENT_TOOL_TABLES,
+  releasedAgentToolRunOfRequest,
+  releasedAgentToolRunWaiting,
+  startAgentToolTurn,
+  tailAgentToolTurn
+} from "./agent-tool-turns";
+/** @internal The turn streaming in this isolate per session, to inject a chunk into. */
+export { liveTurnsOf } from "./chat-host";
+export { giveUpSealedTurn } from "./chat-host";
+/** @internal The progress credits a host gave a turn (an agent-tool child it waits on streamed). */
+export { progressCreditOf } from "./chat-host";
 
 export {
   applyToolUpdate,
   toolResultUpdate,
-  crossMessageToolResultUpdate,
   toolApprovalUpdate,
-  pausedExecutionUpdate,
-  hasIncompleteToolBatch,
-  partAwaitsClientInteraction,
+  hasPendingToolInteraction,
   clientResolvableToolNames,
+  unexecutedToolNames,
   type ToolPartUpdate
 } from "./tool-state";
 
-export { parseProtocolMessage, type ChatProtocolEvent } from "./parse-protocol";
+export { parseProtocolMessage } from "./parse-protocol";
 
 export {
   reconcileMessages,
-  resolveToolMergeId,
   reconcileOrphanPartial
 } from "./message-reconciler";
+
+export { keepStoredReplies } from "./stored-replies";
 
 /**
  * @internal Shared transcript-repair primitive — flips interrupted tool calls
@@ -181,11 +144,20 @@ export {
  * and `@cloudflare/ai-chat`, not a public API. See `repair-transcript.ts`.
  */
 export {
-  repairInterruptedToolParts,
-  toolPartHasSettledResult,
-  type RepairInterruptedToolPartsOptions,
-  type RepairInterruptedToolPartsResult
+  replyIsEmpty,
+  settleInterruptedReply,
+  stripTrailingReasoning
 } from "./repair-transcript";
+
+/**
+ * @internal What a turn settles before the model is called: the request
+ * context a client request stores, and the before-turn transcript repair.
+ * Sibling-package support, not a public API. See `before-turn.ts`.
+ */
+export {
+  interruptedToolPartAsError,
+  type BeforeTurnRepairResult
+} from "./before-turn";
 
 export type { OrphanPersistStore } from "./orphan-store";
 
@@ -195,111 +167,60 @@ export type { OrphanPersistStore } from "./orphan-store";
  * for `@cloudflare/think` and `@cloudflare/ai-chat`, not a public API. See
  * `orphan-persist.ts`.
  */
-export {
-  persistReconstructedOrphan,
-  type PersistReconstructedOrphanOptions
-} from "./orphan-persist";
 
-export { sendIfOpen, type ChatConnection } from "./connection";
+export { sendIfOpen } from "./connection";
 
 export {
   createChatFiberSnapshot,
   wrapChatFiberSnapshot,
   unwrapChatFiberSnapshot,
-  type ChatFiberSnapshot,
-  type SnapshotMessage
+  type ChatFiberSnapshot
 } from "./recovery";
 
 /**
  * @internal Shared chat-recovery engine internals — sibling-package support for
  * `@cloudflare/ai-chat` and `@cloudflare/think` (and the experimental
  * `tanstack-recovery` / `pi-recovery` adapters), not a public API. Everything in
- * the five blocks below (`recovery-codec`, `resume-handshake`,
- * `recovery-incident`, `recovery-engine`, `stall-watchdog`) is `@internal`:
+ * the blocks below (`recovery-codec`, `recovery-incident`,
+ * `stall-watchdog`) is `@internal`:
  * re-exported here only because those consumers import shared chat code through
  * the `agents/chat` entry point, never from the `agents` package root. See
  * `design/rfc-chat-recovery-foundation.md`.
  */
 export {
   aiSdkRecoveryCodec,
-  partialHasSettledToolResults,
-  shouldCreditStreamProgress,
-  type ChatRecoveryCodec,
-  type ProgressCreditThrottle
+  partialHasSettledToolResults
 } from "./recovery-codec";
-
-export {
-  ResumeHandshake,
-  type ResumeHandshakeHost,
-  type PendingChatTerminal
-} from "./resume-handshake";
 
 export {
   resolveChatRecoveryConfig,
   sweepStaleChatRecoveryIncidents,
-  listActiveChatRecoveryIncidents,
-  classifyAgentToolChildRecovery,
-  readChatRecoveryProgress,
-  bumpChatRecoveryProgress,
-  recordChatTerminal,
   clearChatTerminal,
-  pendingChatTerminal,
   buildChatRecoveringFrame,
   setChatRecovering,
   AgentToolStreamProgressThrottle,
-  AGENT_TOOL_STREAM_PROGRESS_BUMP_THROTTLE_MS,
-  StreamProgressCreditThrottle,
-  CHAT_STREAM_PROGRESS_CREDIT_THROTTLE_MS,
   CHAT_RECOVERY_INCIDENT_KEY_PREFIX,
   CHAT_RECOVERY_PROGRESS_KEY,
-  CHAT_RECOVERING_KEY,
   CHAT_LAST_TERMINAL_KEY,
   DEFAULT_CHAT_RECOVERY_MAX_ATTEMPTS,
-  DEFAULT_CHAT_RECOVERY_MAX_WORK,
-  DEFAULT_CHAT_RECOVERY_MAX_INTERRUPTED_ATTEMPTS,
-  DEFAULT_CHAT_RECOVERY_STABLE_TIMEOUT_MS,
-  CHAT_RECOVERY_STABLE_RETRY_DELAY_SECONDS,
-  DEFAULT_CHAT_RECOVERY_TERMINAL_MESSAGE,
-  CHAT_RECOVERY_INCIDENT_TTL_MS,
-  KV_DELETE_MAX_KEYS,
-  DEFAULT_CHAT_RECOVERY_NO_PROGRESS_TIMEOUT_MS,
-  CHAT_RECOVERY_ALARM_DEBOUNCE_MS,
-  CHAT_RECOVERING_FLAG_TTL_MS,
   type ChatTerminalRecord,
-  type ChatRecoveryIncident,
-  type ChatRecoveryKind,
-  type ChatRecoveryTrigger,
-  type ChatRecoveryAttempt,
-  type ChatRecoveryIncidentEvent,
-  type EvaluateChatRecoveryIncidentInput,
-  type EvaluateChatRecoveryIncidentResult
+  type ChatRecoveryIncident
 } from "./recovery-incident";
 
-export {
-  ChatRecoveryEngine,
-  runChatRecoveryExhaustion,
-  chatRecoveryBackoffSeconds,
-  retryAfterSeconds,
-  CHAT_RECOVERY_CANCELLED_REASON,
-  type ChatRecoveryScheduleReason,
-  type ChatRecoveryScheduleCallback,
-  type ChatRecoveryAdapter,
-  type ChatFiberWakeHooks,
-  type ChatStreamStatus,
-  type ResolvedRecoveryStream,
-  type ClassifyRecoveredTurnInput,
-  type InvokeOnChatRecoveryInput,
-  type PersistOrphanedPartialInput,
-  type DispatchRecoveredTurnInput,
-  type RecoveryPartial,
-  type BeginChatRecoveryIncidentInput,
-  type BeginChatRecoveryIncidentResult
-} from "./recovery-engine";
+export { ChatStreamStalledError } from "./stall-watchdog";
 
+export { abortReasonText, turnSignal } from "./turn-stop";
+
+/**
+ * What a model provider's error means for a chat turn. Sibling-package
+ * support, not a public API.
+ */
 export {
-  ChatStreamStalledError,
-  iterateWithStallWatchdog
-} from "./stall-watchdog";
+  classifyProviderError,
+  CONTEXT_OVERFLOW_PATTERN
+} from "./provider-errors";
+
+export { ReplyStreams, type ReplyFlushState } from "./reply-stream";
 
 export type {
   ChatResponseResult,
@@ -312,11 +233,59 @@ export type {
   ResolvedChatRecoveryConfig,
   MessageConcurrency,
   SaveMessagesOptions,
-  SaveMessagesResult
+  SaveMessagesResult,
+  SkippedTurnReason
 } from "./lifecycle";
 export {
+  MODEL_RECENT_WINDOW,
   truncateOlderMessages,
   truncateOlderToolResults,
-  type TruncateOptions,
-  type TruncateToolResultsOptions
+  truncationKeepRecent,
+  truncationStepSize
 } from "./truncate-older-messages";
+// The options of the two documented functions above.
+export type {
+  TruncateOptions,
+  TruncateToolResultsOptions
+} from "./truncate-older-messages";
+
+export {
+  clearRecentChatTerminals,
+  recentChatTerminal,
+  recordRecentChatTerminal
+} from "./recent-terminals";
+/**
+ * Whether a host's broadcast reaches sockets it does not list yet (a
+ * starting sub-agent). Sibling-package support, not a public API.
+ */
+export { broadcastReachesUnlistedSockets } from "../dynamic-agents/unlisted-sockets";
+
+/**
+ * @internal The chat module (CHAT-MODULE.md): the turn definition and the
+ * functions a host calls. Sibling-package support for `@cloudflare/ai-chat`,
+ * not a public API.
+ */
+export {
+  CHAT_CLEARED,
+  chatClientView,
+  chatTurnDefinition,
+  chatTurnStreamId,
+  type ChatDeps,
+  type ChatHost,
+  type ChatTurnInput,
+  type ChatTurnResult
+} from "./chat-host";
+export {
+  cancelTurn,
+  chatDispatch,
+  endUnstarted,
+  clearChat,
+  forgetTab,
+  stopAllTurns,
+  resumeChat,
+  submitTurn,
+  type ChatArrival,
+  type ChatLane
+} from "./chat-functions";
+export { planInterruptedTurn } from "./interrupted-turn";
+export { runningChatTurn } from "./chat-host";

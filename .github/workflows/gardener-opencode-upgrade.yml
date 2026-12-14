@@ -2,14 +2,14 @@
 #
 # Source: .gardener/tasks/opencode-upgrade/TASK.md
 # Task: opencode-upgrade
-# Bundle: sha256:91afb39310fa061e93de7e98b74ffdd0bbeba4c1f811fcfd42ebf1bd52ce2366
+# Bundle: sha256:2d44852d677a3f2d563356f95df97bb0479fdb302d5898a6754c0e02e6594369
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · OpenCode upgrade"
 
 on:
   schedule:
-    - cron: "0 9,12,15 * * 1-5"
+    - cron: "0 9 * * 1-5"
   workflow_dispatch:
     inputs:
       prompt:
@@ -37,12 +37,12 @@ jobs:
       issues: read
       pull-requests: write
       statuses: read
-    uses: scuffi/gardener/.github/workflows/gardener-task.yml@b94c5b6356ec7dee4b9e7ceb5768c80a88863310
+    uses: scuffi/gardener/.github/workflows/gardener-task.yml@8044c9e4adf72afbef21020b261c48516774468c
     with:
       runtime-url: ${{ vars.GARDENER_RUNTIME_URL }}
       task-id: "opencode-upgrade"
       task-name: "OpenCode upgrade"
       task-source: ".gardener/tasks/opencode-upgrade/TASK.md"
-      task-bundle-hash: 91afb39310fa061e93de7e98b74ffdd0bbeba4c1f811fcfd42ebf1bd52ce2366
-      plan-timeout-minutes: 100
+      task-bundle-hash: 2d44852d677a3f2d563356f95df97bb0479fdb302d5898a6754c0e02e6594369
+      plan-timeout-minutes: 130
       pull-request-head: ${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || github.event.inputs.pull_request || '' }}

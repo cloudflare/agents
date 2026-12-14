@@ -44,7 +44,7 @@ State persists in SQLite. Agent restarts on next event.
 - **Connection state** — `connection.setState()` data for each WebSocket client
 - **Fiber checkpoints** — `stash()` data from `runFiber()`
 
-Higher-level abstractions built on SQLite — such as [Workspace](https://github.com/cloudflare/agents/blob/main/docs/shell/index.md) files, [Session](./sessions.md) messages, and MCP connection state — also survive, since they are backed by the same SQLite storage.
+Higher-level abstractions built on SQLite — such as [Workspace](https://github.com/cloudflare/computer) files, [Session](./sessions.md) messages, and MCP connection state — also survive, since they are backed by the same SQLite storage.
 
 ### What does not survive
 
@@ -255,7 +255,7 @@ export class ProjectManager extends Agent<Env, ProjectState> {
 
 The pattern is: **checkpoint before expensive work, recover from the last checkpoint.** This is not automatic replay — you decide what recovery means for your domain.
 
-> **Testing recovery locally:** In `wrangler dev`, fiber recovery works identically to production. Kill the wrangler process (Ctrl-C or SIGKILL), restart it, and recovery fires automatically. If a request or WebSocket connection arrives first, `onStart()` runs `_checkRunFibers()` eagerly. If the agent has no incoming connections, the persisted alarm fires on its own and triggers recovery via `_onAlarmHousekeeping()` — this is critical for background agents that have no clients. Either path calls your `onFiberRecovered` hook. SQLite and alarm state persist to disk between restarts.
+> **Testing recovery locally:** In `wrangler dev`, fiber recovery works identically to production. Kill the wrangler process (Ctrl-C or SIGKILL), restart it, and recovery fires automatically. If a request or WebSocket connection arrives first, startup runs fiber recovery eagerly, before `onStart()`. If the agent has no incoming connections, the persisted alarm fires on its own and runs the same recovery — this is critical for background agents that have no clients. Either path calls your `onFiberRecovered` hook. SQLite and alarm state persist to disk between restarts.
 
 For the full API reference — `FiberContext`, `FiberRecoveryContext`, concurrent fibers, inline vs fire-and-forget patterns — see [Durable Execution](./durable-execution.md).
 
@@ -569,8 +569,6 @@ The right recovery strategy depends on the LLM provider:
 | Anthropic              | Synthetic continuation              | Persist partial, send a synthetic user message asking the model to continue   | Medium     |
 | Other                  | Try prefill, fall back to synthetic | `continueLastTurn()` if the provider supports it, synthetic message otherwise | Varies     |
 
-For a complete multi-provider implementation with full code for each strategy, see the [`forever-chat` example](https://github.com/cloudflare/agents/tree/main/experimental/forever-chat) and the [`forever.md` design doc](https://github.com/cloudflare/agents/tree/main/experimental/forever.md).
-
 `AIChatAgent` and [Think](https://github.com/cloudflare/agents/blob/main/docs/think/index.md) always enable durable recovery. The default path persists partial output and auto-continues or retries the turn when safe, so many apps do not need a custom hook. Override `onChatRecovery` when a provider has a better recovery strategy, or configure `chatRecovery = { maxAttempts, terminalMessage, onExhausted }` to tune the terminal user experience.
 
 If the agent is interrupted before any assistant stream chunks are written, there is no partial assistant message to continue. When the latest persisted message is still the unanswered user message from that turn, chat recovery retries the turn automatically unless `onChatRecovery` returns `{ continue: false }`.
@@ -725,4 +723,3 @@ The agent does not need to run continuously to do any of this. It just needs to 
 - [Webhooks](./webhooks.md) — receiving external events
 - [Human in the Loop](./human-in-the-loop.md) — approval flows
 - [Resumable Streaming](./resumable-streaming.md) — client-side stream resumption on disconnect
-- [`forever-chat` example](https://github.com/cloudflare/agents/tree/main/experimental/forever-chat) — multi-provider LLM recovery demo

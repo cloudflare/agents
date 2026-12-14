@@ -15,6 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { codeMcpServer } from "../src/mcp";
+import { TEST_MODEL } from "../../../scripts/test-model";
 
 type Env = {
   AI: Ai;
@@ -23,6 +24,10 @@ type Env = {
 };
 
 // ── Tool definitions ──────────────────────────────────────────────
+
+// The arithmetic tools state their result's shape, so the generated types
+// the model writes against say `{ result: number }`, not `unknown`.
+const numberResult = z.object({ result: z.number() });
 
 const pmTools = {
   createProject: tool({
@@ -53,6 +58,7 @@ const pmTools = {
       a: z.number().describe("First number"),
       b: z.number().describe("Second number")
     }),
+    outputSchema: numberResult,
     execute: async ({ a, b }) => ({ result: a + b })
   }),
 
@@ -76,6 +82,7 @@ const mathTools = {
       a: z.number().describe("First number"),
       b: z.number().describe("Second number")
     }),
+    outputSchema: numberResult,
     execute: async ({ a, b }) => ({ result: a * b })
   }),
 
@@ -85,6 +92,7 @@ const mathTools = {
       a: z.number().describe("Numerator"),
       b: z.number().describe("Denominator")
     }),
+    outputSchema: numberResult,
     execute: async ({ a, b }) => {
       if (b === 0) throw new Error("Division by zero");
       return { result: a / b };
@@ -124,7 +132,7 @@ export class CodemodeAgent extends Agent<Env> {
     const body = (await request.json()) as { messages: UIMessage[] };
 
     const workersai = createWorkersAI({ binding: this.env.AI });
-    const model = workersai("@cf/moonshotai/kimi-k2.7-code", {
+    const model = workersai(TEST_MODEL, {
       sessionAffinity: this.sessionAffinity
     });
 
@@ -275,6 +283,31 @@ async function handleMcpExecute(
     })
   );
 
+  upstream.registerTool(
+    "stats",
+    {
+      description: "Return structured stats",
+      inputSchema: { values: z.array(z.number()) },
+      outputSchema: { count: z.number(), total: z.number() }
+    },
+    async ({ values }) => {
+      const structuredContent = {
+        count: values.length,
+        total: values.reduce((a, b) => a + b, 0)
+      };
+      return {
+        content: [
+          {
+            type: "text" as const,
+            // Not JSON, so the test fails if structuredContent is ignored
+            text: `count=${structuredContent.count} total=${structuredContent.total}`
+          }
+        ],
+        structuredContent
+      };
+    }
+  );
+
   const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
   const wrapped = await codeMcpServer({ server: upstream, executor });
 
@@ -305,7 +338,7 @@ async function handleRunMulti(request: Request, env: Env): Promise<Response> {
   const body = (await request.json()) as { messages: UIMessage[] };
 
   const workersai = createWorkersAI({ binding: env.AI });
-  const model = workersai("@cf/moonshotai/kimi-k2.7-code");
+  const model = workersai(TEST_MODEL);
 
   const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
 

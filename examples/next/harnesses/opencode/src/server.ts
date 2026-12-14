@@ -12,7 +12,7 @@ import { WebSockets } from "agents/websockets";
 import { OpenCodeSessionSockets } from "./sockets";
 import { workspacePlugin } from "./workspace";
 
-export const MODEL_ID = "@cf/moonshotai/kimi-k2.7-code";
+export const MODEL_ID = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 /** A playable OpenCode instance backed by one Durable Object. */
 export class OpenCodeAgent extends DurableObject<Env> {
@@ -41,10 +41,13 @@ export class OpenCodeAgent extends DurableObject<Env> {
       OpenCodeWorkerd.create({
         // The object's storage, with OpenCode's tables under `opencode_`.
         storage,
-        config: { default_agent: "build" },
-        // OpenCode refreshes its model catalog from models.dev; this app
-        // only uses the Workers AI models it names.
-        models: { fetch: false },
+        // OpenCode's automations (reminders, cron jobs) don't run in a
+        // Durable Object yet, so the model isn't offered them.
+        config: { default_agent: "build", automations: false },
+        // This app only uses the Workers AI models it names, so OpenCode
+        // neither fetches models.dev's catalog nor decodes its bundled copy,
+        // which alone takes about 26 MB of the object's 128 MB.
+        models: { fetch: false, snapshot: false },
         // OpenCode is silent unless given a log writer.
         log: {
           level: "warn",

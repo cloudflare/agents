@@ -1,4 +1,14 @@
 import { Agent, callable } from "../../index.ts";
+import { CounterSubAgent } from "./sub-agent";
+import {
+  alarmIsDue,
+  armReleaseAlarm,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedParentStorage from "../helpers/release-dumps/hub-fthink.json";
 import type {
   Connection,
   ConnectionContext,
@@ -50,6 +60,12 @@ export class TestCallableAgent extends Agent<
     return a * b;
   }
 
+  // A result of `mib` MiB, for the frame-limit test.
+  @callable()
+  huge(mib: number): string {
+    return "x".repeat(mib * 1024 * 1024);
+  }
+
   // For client call-timeout tests over the Cap'n Web endpoint.
   @callable()
   slowConfig(): Promise<string> {
@@ -75,6 +91,31 @@ export class TestCallableAgent extends Agent<
   async asyncMethod(delayMs: number): Promise<string> {
     await new Promise((r) => setTimeout(r, delayMs));
     return "done";
+  }
+
+  readonly #gates = new Map<string, () => void>();
+  readonly #gated = new Map<string, Promise<void>>();
+
+  #gate(key: string): Promise<void> {
+    let gate = this.#gated.get(key);
+    if (!gate) {
+      gate = new Promise<void>((resolve) => this.#gates.set(key, resolve));
+      this.#gated.set(key, gate);
+    }
+    return gate;
+  }
+
+  // Async method that returns once the test opens its gate
+  @callable()
+  async gatedMethod(key: string): Promise<string> {
+    await this.#gate(key);
+    return key;
+  }
+
+  /** Open `gatedMethod`'s gate for `key`. */
+  openGateForTest(key: string): void {
+    void this.#gate(key);
+    this.#gates.get(key)?.();
   }
 
   // Async method used to verify RPC response delivery tolerates disconnects
@@ -135,6 +176,22 @@ export class TestCallableAgent extends Agent<
     stream.end(count);
   }
 
+  /** What `hugeStream` saw: whether the over-limit chunk was sent. */
+  hugeStreamResult: { sent: boolean; closed: boolean } | undefined;
+
+  @callable({ streaming: true })
+  hugeStream(stream: StreamingResponse) {
+    stream.send("small");
+    const sent = stream.send("x".repeat(33 * 1024 * 1024));
+    this.hugeStreamResult = { sent, closed: stream.isClosed };
+    stream.end("done");
+  }
+
+  /** Durable Object RPC: what `hugeStream` saw. */
+  getHugeStreamResult() {
+    return this.hugeStreamResult;
+  }
+
   // Streaming method - async with delays
   @callable({ streaming: true })
   async streamWithDelay(
@@ -191,6 +248,101 @@ export class TestCallableAgent extends Agent<
 
 // Base class with @callable methods for testing prototype chain traversal
 export class TestParentAgent extends Agent {
+  /**
+   * Replaces this object's storage with what an agents@0.34 Agent that
+   * was the parent of a sub-agent left (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /**
+   * The release's storage with `count` more jobs in its jobs table, in the
+   * release's columns: one-off schedules far in the future.
+   */
+  async seedManyReleasedJobsForTest(count: number): Promise<void> {
+    await seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
+    const due = Date.now() + 365 * 24 * 60 * 60 * 1000;
+    for (let at = 0; at < count; at++) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agents_jobs (id, capability, fn, time, payload)
+         VALUES (?, 'scheduler', 'parentMethod', ?, ?)`,
+        `released-job-${at}`,
+        due + at,
+        JSON.stringify({ payload: { at }, type: "scheduled" })
+      );
+    }
+    await this.ctx.storage.sync();
+  }
+
+  /** The jobs seeded by `seedManyReleasedJobsForTest`, as stored now. */
+  async releasedJobsForTest(): Promise<{
+    count: number;
+    neverAttempted: number;
+    /** Rows whose callback and payload are still what was seeded. */
+    unchanged: number;
+    first: { fn: string; payload: string } | null;
+  }> {
+    const sql = this.ctx.storage.sql;
+    const one = <T extends Record<string, SqlStorageValue>>(query: string) =>
+      sql.exec<T>(query).toArray()[0];
+    return {
+      count:
+        one<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM cf_agents_jobs WHERE id LIKE 'released-job-%'"
+        )?.n ?? 0,
+      neverAttempted:
+        one<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM cf_agents_jobs
+           WHERE id LIKE 'released-job-%' AND attempts = 0 AND held_since IS NULL`
+        )?.n ?? 0,
+      unchanged:
+        one<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM cf_agents_jobs
+           WHERE id LIKE 'released-job-%' AND capability = 'scheduler'
+             AND fn = 'parentMethod'
+             AND payload = '{"payload":{"at":' || substr(id, 14) || '},"type":"scheduled"}'`
+        )?.n ?? 0,
+      first:
+        one<{ fn: string; payload: string }>(
+          "SELECT fn, payload FROM cf_agents_jobs WHERE id = 'released-job-0'"
+        ) ?? null
+    };
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedParentStorage as ReleaseDump);
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Whether work is waiting to run: an alarm whose time has come. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    return alarmIsDue(this.ctx);
+  }
+
+  /**
+   * What the dump's object did on the release, done here: it made one
+   * sub-agent. So an object born on this version is compared after the
+   * same activity, and what differs is a leftover, not the activity.
+   */
+  async makeSubAgentForTest(): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, "child");
+    await child.ping();
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
   @callable({ description: "Parent method from base class" })
   parentMethod(): string {
     return "from parent";

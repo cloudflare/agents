@@ -284,7 +284,8 @@ export function recordDeniedApprovalResponses(
   }
 }
 
-function recordApprovalSegment(
+/** An `execute_tool` span for a call that did not run, with its approval under it. */
+export function recordApprovalSegment(
   tracer: AgentTracer,
   toolName: string,
   toolCallId: string | undefined,

@@ -103,7 +103,8 @@ export type OpenCodeHarnessContext = {
   /**
    * This object's storage, with OpenCode's tables moved under the
    * `opencode_` prefix so they cannot collide with the SDK's or the host's.
-   * Pass it as `OpenCodeWorkerd.create({ storage })`.
+   * Its `setAlarm` and `deleteAlarm` reject: the object's alarm runs the
+   * harness's wake jobs. Pass it as `OpenCodeWorkerd.create({ storage })`.
    */
   readonly storage: DurableObjectStorage;
 };
@@ -114,7 +115,15 @@ export type OpenCodeHarnessContext = {
  *
  * ```ts
  * opencode: ({ storage }) =>
- *   OpenCodeWorkerd.create({ storage, plugins: [ai.plugin] })
+ *   OpenCodeWorkerd.create({
+ *     storage,
+ *     // OpenCode's automations don't run in a Durable Object yet.
+ *     config: { automations: false },
+ *     // Don't fetch or decode models.dev's catalog: `ai.plugin` names the
+ *     // models, and the decoded catalog alone takes ~26 MB of the 128 MB.
+ *     models: { fetch: false, snapshot: false },
+ *     plugins: [ai.plugin]
+ *   })
  * ```
  */
 export type OpenCodeHarnessFactory = (
@@ -128,8 +137,12 @@ export type OpenCodeModel = {
 };
 
 /**
- * Applied to a session when the harness creates it. Without a model, a
- * session uses OpenCode's default model, if its config names one.
+ * Applied to a session when the harness creates it. A session without a
+ * model uses its agent's model, if the agent names one. Failing that,
+ * OpenCode 2.4.5 and later keep the session on the model it last ran on,
+ * then use the config's default model, then the model of the most recently
+ * updated unarchived top-level session that has one. Older versions go from
+ * the agent's model straight to the config's default.
  */
 export type OpenCodeSessionDefaults = {
   /** Model for new sessions. Change one session's with `session.setModel`. */
@@ -533,7 +546,7 @@ export class OpenCodeHarness extends LifecycleCapability {
           case "queued":
           case "running":
             await this.#call(() =>
-              opencode.sessions.wait(
+              opencode.experimental.session.wait(
                 { sessionID: session },
                 signal ? { signal } : undefined
               )
@@ -667,7 +680,7 @@ export class OpenCodeHarness extends LifecycleCapability {
     const timer = setTimeout(() => budget.abort(), this.#waitBudgetMs);
     try {
       // Cancelling the wait never cancels OpenCode's work.
-      await opencode.sessions.wait(
+      await opencode.experimental.session.wait(
         { sessionID: session },
         { signal: budget.signal }
       );
@@ -1239,7 +1252,7 @@ export class OpenCodeSession {
     const release = this.#harness.lease();
     try {
       const opencode = await this.#harness.opencode();
-      yield* opencode.sessions.log(
+      yield* opencode.experimental.session.log(
         {
           sessionID: this.id,
           ...(options.after === undefined ? {} : { after: options.after }),

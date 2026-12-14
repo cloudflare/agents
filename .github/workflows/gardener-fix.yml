@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/fix/TASK.md
 # Task: fix
-# Bundle: sha256:05c2699aeefff53c037b531033e843cd0a3d0841968697299ca7c222c59a33de
+# Bundle: sha256:48c22871ffddae8409ad6fb5695ab1a11658796ee9798f16f76b9040a763fe55
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Fix"
@@ -39,14 +39,14 @@ jobs:
       issues: write
       pull-requests: write
       statuses: read
-    uses: scuffi/gardener/.github/workflows/gardener-task.yml@b94c5b6356ec7dee4b9e7ceb5768c80a88863310
+    uses: scuffi/gardener/.github/workflows/gardener-task.yml@8044c9e4adf72afbef21020b261c48516774468c
     with:
       runtime-url: ${{ vars.GARDENER_RUNTIME_URL }}
       task-id: "fix"
       task-name: "Fix"
       task-source: ".gardener/tasks/fix/TASK.md"
-      task-bundle-hash: 05c2699aeefff53c037b531033e843cd0a3d0841968697299ca7c222c59a33de
-      plan-timeout-minutes: 35
+      task-bundle-hash: 48c22871ffddae8409ad6fb5695ab1a11658796ee9798f16f76b9040a763fe55
+      plan-timeout-minutes: 55
       reactions: >-
         ${{
         (github.event_name == 'issues' && github.event.action == 'labeled')

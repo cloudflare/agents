@@ -48,7 +48,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 
 type Provider = "workers-ai" | "anthropic";
 
-const DEFAULT_WORKERS_AI_MODEL = "@cf/moonshotai/kimi-k2.7-code";
+const DEFAULT_WORKERS_AI_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6";
 
 /**
@@ -56,7 +56,7 @@ const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6";
  * exactly what `continueLastTurn` replays when it continues a partial assistant
  * turn after a deploy interruption. `trailing-user` is the control.
  *
- * Workers AI / Kimi tolerate the trailing assistant (they just respond);
+ * Workers AI / DeepSeek tolerate the trailing assistant (they just respond);
  * Anthropic 4.6+ returns a 400 ("prefill not supported"), which is what the
  * customer hits in production.
  */
@@ -524,7 +524,9 @@ export class DeployChurnSubAgentChild extends Think<Env> {
       SELECT idx, COUNT(*) as count FROM tool_ledger GROUP BY idx ORDER BY idx
     `;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT COUNT(*) as c FROM cf_agents_runs
+      SELECT COUNT(*) as c FROM cf_agents_task_runs
+      WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
+        AND status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park'
     `;
     return {
       totalExecutions: rows.reduce((n, r) => n + r.count, 0),
@@ -962,11 +964,7 @@ export class DeployChurnAgent extends Think<Env> {
     this.sql`DELETE FROM harness_config`;
     // Sub-agent harness: clear the parent's launched-run records + reset the
     // child facet so a fresh subagent run starts from zero.
-    try {
-      this.sql`DELETE FROM cf_agent_tool_runs`;
-    } catch {
-      // Table not created until the first agent-tool run.
-    }
+    await this.clearAgentToolRuns();
     try {
       const child = await this.subAgent(
         DeployChurnSubAgentChild,
@@ -1013,13 +1011,19 @@ export class DeployChurnAgent extends Think<Env> {
     let parentChildStatus: string | null = null;
     let childRunRowCount = 0;
     try {
-      const rows = this.sql<{ status: string }>`
-        SELECT status FROM cf_agent_tool_runs WHERE run_id = ${SUB_AGENT_CHILD_RUN_ID} LIMIT 1
-      `;
-      parentChildStatus = rows[0]?.status ?? null;
-      childRunRowCount =
-        this.sql<{ c: number }>`SELECT COUNT(*) AS c FROM cf_agent_tool_runs`[0]
-          ?.c ?? 0;
+      // The parent's run is a Task run keyed by the run id.
+      const run = this.tasks.peek(SUB_AGENT_CHILD_RUN_ID);
+      const result = run?.result as { status?: string } | undefined;
+      parentChildStatus = run
+        ? (result?.status ??
+          (run.status === "pending" ? "running" : run.status))
+        : null;
+      childRunRowCount = this.hasAgentToolRun(
+        "DeployChurnSubAgentChild",
+        SUB_AGENT_CHILD_RUN_ID
+      )
+        ? 1
+        : 0;
     } catch {
       // Parent agent-tool table not created until the first run.
     }
@@ -1192,7 +1196,8 @@ export class DeployChurnAgent extends Think<Env> {
 
   private _hasFiberRows(): boolean {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) as count FROM cf_agents_runs
+      SELECT COUNT(*) as count FROM cf_agents_task_runs
+      WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park'
     `;
     return (rows[0]?.count ?? 0) > 0;
   }
@@ -1222,7 +1227,7 @@ export default {
 
     // Prefill-rejection probe: does the model reject a transcript that ends in
     // an assistant message (what recovery's continuation replays)? Defaults to
-    // Workers AI / Kimi; pass ?provider=anthropic&model=claude-sonnet-4-6.
+    // Workers AI / DeepSeek; pass ?provider=anthropic&model=claude-sonnet-4-6.
     if (url.pathname === "/probe/trailing-assistant") {
       const { provider, modelId } = probeParams(url);
       return Response.json(

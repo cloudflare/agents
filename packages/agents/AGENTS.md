@@ -11,7 +11,6 @@ Each export maps to a public entry point that users `import` from. These are the
 | `agents`                                  | `src/index.ts`                                | Agent base class, routing, connections, RPC, state, scheduling, SQL                                                                           |
 | `agents/client`                           | `src/client.ts`                               | Browser/Node WebSocket client (`AgentClient`) via partysocket                                                                                 |
 | `agents/lifecycle`                        | `src/lifecycle/index.ts`                      | Composable Durable Object lifecycle and hibernating connections                                                                               |
-| `agents/harness/ai-sdk`                   | `src/harness/ai-sdk/index.ts`                 | Experimental: `AiSdkHarness`, AI SDK turn conversions and `createSendMessageTool`                                                             |
 | `agents/harness/pi`                       | `src/harness/pi/index.ts`                     | pi-durable hosted in a Durable Object (`PiHarness`)                                                                                           |
 | `agents/harness/think`                    | `src/harness/think/index.ts`                  | Experimental: Think's agent loop as a Lifecycle capability (`ThinkHarness`, `ThinkChat`)                                                      |
 | `agents/harness/container`                | `src/harness/container/index.ts`              | Experimental: an agent CLI (Claude Code, Codex) in a Container, driven from a Durable Object (`ContainerHarness`, presets, `ContainerEgress`) |
@@ -27,9 +26,11 @@ Each export maps to a public entry point that users `import` from. These are the
 | `agents/email`                            | `src/email.ts`                                | Email routing, resolvers, header signing                                                                                                      |
 | `agents/workflows`                        | `src/workflows.ts`                            | `AgentWorkflow` — Workflows integrated with Agents                                                                                            |
 | `agents/schedule`                         | `src/schedule.ts`                             | Deprecated scheduling-parser compatibility entry point                                                                                        |
+| `agents/internal`                         | `src/internal/index.ts`                       | Internal sibling-package support for Think and AIChatAgent (Inbox, Approvals, KeepAlive, event logs, declared schedules). Not a public API    |
 | `agents/schedules`                        | `src/schedules/index.ts`                      | Dependency-light Lifecycle Scheduler primitive and runtime types                                                                              |
 | `agents/schedules/parser`                 | `src/schedules/parser.ts`                     | Zod-based natural-language scheduling prompt and schema helpers                                                                               |
 | `agents/observability`                    | `src/observability/index.ts`                  | Observability event types and emitters; `experimental_registerOpenTelemetry()` (OpenTelemetry API on Workers tracing)                         |
+| `agents/observability/pi`                 | `src/observability/pi/index.ts`               | Experimental: OpenTelemetry GenAI traces of a pi-durable harness (`piTracing`), sent to the `otlp` binding                                    |
 | `agents/models/ai-sdk`                    | `src/models/ai-sdk/index.ts`                  | `createAI` for the AI SDK — model ids on `env.AI.run`, vendor model objects on AI Gateway's provider-native path                              |
 | `agents/models/pi-ai`                     | `src/models/pi-ai/index.ts`                   | `createAI` for pi-ai — Workers AI ids, vendor models routed through AI Gateway                                                                |
 | `agents/ai-chat-agent`                    | `src/ai-chat-agent.ts`                        | Legacy AI chat agent (prefer `@cloudflare/ai-chat`)                                                                                           |
@@ -145,6 +146,7 @@ src/
     mcp.ts              # MCP-level events
     tracing/            # Native Workers tracing: AgentTracer, native span types
     otel/               # experimental_registerOpenTelemetry(): OpenTelemetry API on native tracing
+    pi/                 # agents/observability/pi: GenAI spans from pi-durable's telemetry, OTLP/JSON export
 
   codemode/             # Experimental code generation
     ai.ts
@@ -165,7 +167,7 @@ src/
       errors.ts         #   APICallError lift over core errors
       transport.ts      #   core transport with errors lifted
       models/           #   language.ts (model ids, env.AI.run), gateway.ts (model objects, provider-native), embedding/image/
-                        #   transcription/speech/reranking/modality.ts, fallback.ts
+                        #   transcription/speech/reranking/decision/modality.ts, fallback.ts
       wires/            #   chat-completions.ts, shared.ts (model ids speak chat completions; objects bring their own wire)
     pi-ai/              # agents/models/pi-ai — pi-ai models over core
       index.ts          #   createAI + public types
@@ -266,7 +268,7 @@ Multiple separate test suites, each with its own vitest config:
 pnpm run test:workers   # or: pnpm exec vitest -r src/tests
 ```
 
-Runs inside the Workers runtime via `@cloudflare/vitest-pool-workers`. Uses a `wrangler.jsonc` to configure Durable Object bindings, queues, workflows, etc. Tests cover: state, scheduling, sub-agent routing, callable methods, WebSocket message handling, email routing, MCP protocol, workflows.
+Runs inside the Workers runtime via `@cloudflare/vitest-plugin`. Uses a `wrangler.jsonc` to configure Durable Object bindings, queues, workflows, etc. Tests cover: state, scheduling, sub-agent routing, callable methods, WebSocket message handling, email routing, MCP protocol, workflows.
 
 ### Faking HTTP servers in integration tests
 

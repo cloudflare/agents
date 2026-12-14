@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { UIMessage as ChatMessage } from "ai";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { MessageType } from "../types";
 import { connectChatWS, waitForChatClearBroadcast } from "./test-utils";
 
@@ -9,8 +9,16 @@ function connectSlowStream(room: string) {
   return connectChatWS(`/agents/slow-stream-agent/${room}`);
 }
 
-function delay(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Bounds for waits on the agent, inside the 10 s test timeout. */
+const BOUNDS = { timeout: 5_000, interval: 20 };
+
+/** Wait until the agent holds no abort controller. */
+async function abortControllersCleared(agent: {
+  getAbortControllerCount(): Promise<number>;
+}): Promise<void> {
+  await vi.waitFor(async () => {
+    expect(await agent.getAbortControllerCount()).toBe(0);
+  }, BOUNDS);
 }
 
 function sendChatRequest(
@@ -41,17 +49,23 @@ describe("AIChatAgent programmatic turns via saveMessages", () => {
   it("queues saveMessages behind an active websocket turn", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
+    // The first request is held mid-stream until the programmatic message
+    // is queued behind it.
+    await agentStub.holdStreamForTest("req-programmatic-1");
+    onTestFinished(() => agentStub.releaseStreamForTest("req-programmatic-1"));
     sendChatRequest(ws, "req-programmatic-1", [firstUserMessage], {
       format: "plaintext",
       chunkCount: 8,
       chunkDelayMs: 100
     });
-
-    await delay(60);
+    await vi.waitFor(async () => {
+      expect(await agentStub.isStreamHeldForTest("req-programmatic-1")).toBe(
+        true
+      );
+    }, BOUNDS);
 
     const queuedPromise = agentStub.enqueueSyntheticUserMessage(
       "Scheduled follow-up",
@@ -65,20 +79,32 @@ describe("AIChatAgent programmatic turns via saveMessages", () => {
     );
     const waitForIdlePromise = agentStub.waitForIdleForTest();
 
-    await delay(100);
+    // Queued behind the held request (the count includes the running turn).
+    await vi.waitFor(async () => {
+      expect(await agentStub.queuedTurnCountForTest()).toBe(2);
+    }, BOUNDS);
 
     expect(await agentStub.getStartedRequestIds()).toEqual([
       "req-programmatic-1"
     ]);
     expect(await agentStub.isChatTurnActiveForTest()).toBe(true);
 
-    await expect(
-      Promise.race([
-        waitForIdlePromise.then(() => "idle"),
-        delay(100).then(() => "pending")
-      ])
-    ).resolves.toBe("pending");
+    // The idle wait has not settled: a round trip to the agent, while the
+    // turn is held, comes back first.
+    let idleSettled = false;
+    // Rejections are the awaited promise's to report, not this observer's.
+    void waitForIdlePromise.then(
+      () => {
+        idleSettled = true;
+      },
+      () => {}
+    );
+    expect(await agentStub.isStreamHeldForTest("req-programmatic-1")).toBe(
+      true
+    );
+    expect(idleSettled).toBe(false);
 
+    await agentStub.releaseStreamForTest("req-programmatic-1");
     const queuedResult = await queuedPromise;
     await waitForIdlePromise;
 
@@ -158,20 +184,25 @@ describe("AIChatAgent programmatic turns via saveMessages", () => {
     const room = crypto.randomUUID();
     const { ws } = await connectSlowStream(room);
     const { ws: observerWs } = await connectSlowStream(room);
-    await delay(50);
 
     const agentStub = await getAgentByName(env.SlowStreamAgent, room);
 
+    // The first turn stays active until the test releases its stream.
+    await agentStub.holdStreamForTest("req-programmatic-clear-1");
+    onTestFinished(() =>
+      agentStub.releaseStreamForTest("req-programmatic-clear-1")
+    );
     sendChatRequest(ws, "req-programmatic-clear-1", [firstUserMessage], {
       format: "plaintext",
       useAbortSignal: true,
       chunkCount: 20,
       chunkDelayMs: 80
     });
-
-    // Wait for the first request to be well underway before enqueuing
-    // (stream runs for 20×80ms = 1600ms, so 200ms is ~12% in)
-    await delay(200);
+    await vi.waitFor(async () => {
+      expect(
+        await agentStub.isStreamHeldForTest("req-programmatic-clear-1")
+      ).toBe(true);
+    }, BOUNDS);
 
     const queuedPromise = agentStub.enqueueSyntheticUserMessage("Skipped", {
       body: {
@@ -181,12 +212,15 @@ describe("AIChatAgent programmatic turns via saveMessages", () => {
       }
     });
 
-    // Give the enqueue RPC time to be processed before sending clear
-    await delay(100);
+    // The programmatic turn waits in the queue behind the held one.
+    await vi.waitFor(async () => {
+      expect(await agentStub.queuedTurnCountForTest()).toBe(2);
+    }, BOUNDS);
 
     const clearBroadcast = waitForChatClearBroadcast(observerWs);
     ws.send(JSON.stringify({ type: MessageType.CF_AGENT_CHAT_CLEAR }));
     await clearBroadcast;
+    await agentStub.releaseStreamForTest("req-programmatic-clear-1");
 
     const queuedResult = await queuedPromise;
     await agentStub.waitForIdleForTest();
@@ -197,6 +231,36 @@ describe("AIChatAgent programmatic turns via saveMessages", () => {
     ]);
     expect(await agentStub.getPersistedUserTexts()).toEqual([]);
 
+    ws.close(1000);
+    observerWs.close(1000);
+  });
+
+  it("reports skipped for a programmatic turn a chat clear cuts off mid-reply", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectSlowStream(room);
+    const { ws: observerWs } = await connectSlowStream(room);
+    const agentStub = await getAgentByName(env.SlowStreamAgent, room);
+
+    // The reply is held mid-stream, so the clear cuts it off.
+    await agentStub.holdStreamForTest("next");
+    onTestFinished(() => agentStub.releaseStreamForTest("next"));
+    const running = agentStub.enqueueSyntheticUserMessage("Cut off", {
+      body: { format: "plaintext", chunkCount: 20, chunkDelayMs: 50 }
+    });
+    await vi.waitFor(async () => {
+      expect(await agentStub.isStreamHeldForTest("next")).toBe(true);
+    }, BOUNDS);
+
+    const clearBroadcast = waitForChatClearBroadcast(observerWs);
+    ws.send(JSON.stringify({ type: MessageType.CF_AGENT_CHAT_CLEAR }));
+    await clearBroadcast;
+    await agentStub.releaseStreamForTest("next");
+
+    // A clear is not the caller's stop: the same status as a clear that
+    // lands before the reply starts.
+    expect((await running).status).toBe("skipped");
+    await agentStub.waitForIdleForTest();
+    expect(await agentStub.getPersistedUserTexts()).toEqual([]);
     ws.close(1000);
     observerWs.close(1000);
   });
@@ -240,13 +304,100 @@ describe("AIChatAgent saveMessages — external AbortSignal", () => {
     );
 
     expect(result.status).toBe("aborted");
+    // Released result shape: a stop says so.
+    expect(result.reason).toBe("stopped");
 
     // Registry must be drained — the controller for this request id
     // was created (so getExistingSignal observers see consistent
     // state) and removed in the inner `finally` block.
-    await delay(100);
-    const count = await agentStub.getAbortControllerCount();
-    expect(count).toBe(0);
+    await abortControllersCleared(agentStub);
+  });
+
+  it("stores nothing and never calls onChatMessage for a pre-aborted signal", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getAgentByName(env.SlowStreamAgent, room);
+
+    const result = await agentStub.testSaveMessagesWithSignal(
+      "Cancel before run",
+      {
+        preAbort: true,
+        // The model ignores its abort signal: only the turn core can keep
+        // it from running.
+        body: { format: "plaintext", chunkCount: 3, chunkDelayMs: 10 }
+      }
+    );
+
+    expect(result.status).toBe("aborted");
+    expect(await agentStub.getStartedRequestIds()).toEqual([]);
+    expect(await agentStub.getPersistedUserTexts()).toEqual([]);
+    expect(await agentStub.getChatResponseResults()).toEqual([]);
+  });
+
+  it("abortAllRequests() stops a saveMessages turn still waiting in the queue", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getAgentByName(env.SlowStreamAgent, room);
+
+    const { running, queued } =
+      await agentStub.testQueuedSaveMessagesStoppedByAbortAllRequests(150, {
+        format: "plaintext",
+        useAbortSignal: true,
+        chunkCount: 30,
+        chunkDelayMs: 50
+      });
+
+    expect(running.status).toBe("aborted");
+    // The queued turn had not started. Its controller exists from the
+    // moment saveMessages is called, so the stop reaches it: it stores
+    // nothing and the model is never called for it.
+    expect(queued.status).toBe("aborted");
+    expect(await agentStub.getStartedRequestIds()).toEqual([running.requestId]);
+    expect(await agentStub.getPersistedUserTexts()).toEqual(["Running"]);
+    expect(await agentStub.getAbortControllerCount()).toBe(0);
+  });
+
+  it("abortAllRequests() while onChatMessage is pending stops the reply of a model that ignores its signal", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getAgentByName(env.SlowStreamAgent, room);
+
+    const result = await agentStub.testSaveMessagesCancelledByAbortAllRequests(
+      "Stop before the reply starts",
+      50,
+      {
+        format: "plaintext",
+        responseDelayMs: 300,
+        chunkCount: 5,
+        chunkDelayMs: 20
+      }
+    );
+
+    expect(result.status).toBe("aborted");
+    // abortAllRequests() emptied the registry while onChatMessage was
+    // pending. The reply loop holds the turn's own signal, so it stops
+    // before the first chunk: no text of the reply is stored.
+    const messages = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    const replyText = messages
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts)
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("");
+    expect(replyText).toBe("");
+  });
+
+  it("says a turn its caller stopped was stopped", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getAgentByName(env.SlowStreamAgent, room);
+
+    const result = await agentStub.testSaveMessagesWithSignal("Long response", {
+      abortAfterMs: 150,
+      body: {
+        format: "plaintext",
+        useAbortSignal: true,
+        chunkCount: 30,
+        chunkDelayMs: 50
+      }
+    });
+
+    expect(result).toMatchObject({ status: "aborted", reason: "stopped" });
   });
 
   it("returns 'aborted' when aborted mid-stream and persists partial chunks", async () => {
@@ -266,9 +417,7 @@ describe("AIChatAgent saveMessages — external AbortSignal", () => {
     expect(result.status).toBe("aborted");
 
     // Registry drains.
-    await delay(100);
-    const count = await agentStub.getAbortControllerCount();
-    expect(count).toBe(0);
+    await abortControllersCleared(agentStub);
   });
 
   it("post-completion abort is a no-op (listener cleanup, no leaked controllers)", async () => {
@@ -285,9 +434,7 @@ describe("AIChatAgent saveMessages — external AbortSignal", () => {
 
     expect(result.status).toBe("completed");
 
-    await delay(100);
-    const count = await agentStub.getAbortControllerCount();
-    expect(count).toBe(0);
+    await abortControllersCleared(agentStub);
   });
 
   it("public abortAllRequests() cancels a programmatic turn", async () => {
@@ -306,24 +453,5 @@ describe("AIChatAgent saveMessages — external AbortSignal", () => {
     );
 
     expect(result.status).toBe("aborted");
-  });
-
-  // Regression for issue #1406: if `runFiber` itself throws (e.g. SQLite
-  // error inserting the fiber row) before invoking the chat-turn body,
-  // the external-signal listener attached by `linkExternal` and the
-  // registry entry created by `getSignal` must still be cleaned up.
-  // Otherwise long-lived parent signals leak listeners across many
-  // helper turns.
-  it("cleans up external-signal listener and registry entry when runFiber throws", async () => {
-    const room = crypto.randomUUID();
-    const agentStub = await getAgentByName(env.RecoverySlowStreamAgent, room);
-
-    const outcome = await agentStub.testSaveMessagesWithRunFiberFailure(
-      "trigger run-fiber failure"
-    );
-
-    expect(outcome.threw).toBe(true);
-    expect(outcome.abortRegistrySize).toBe(0);
-    expect(outcome.listenerRemovedFromExternal).toBe(true);
   });
 });

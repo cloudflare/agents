@@ -12,41 +12,63 @@
 export type ToolPartUpdate = {
   toolCallId: string;
   matchStates: string[];
+  /**
+   * When set, only a part whose `approval.id` is this matches: a provider
+   * can reuse a tool-call id across replies, and the approval id tells their
+   * requests apart.
+   */
+  approvalId?: string;
   apply: (part: Record<string, unknown>) => Record<string, unknown>;
 };
 
 /**
- * Apply a tool part update to a parts array.
- * Finds the first part matching `update.toolCallId` in one of `update.matchStates`,
- * applies the update immutably, and returns the new parts array with the index.
+ * Apply a tool part update to a parts array: to every part for
+ * `update.toolCallId` in one of `update.matchStates`. A legacy message can
+ * hold the same call twice; leaving one copy unanswered would leave the call
+ * pending for ever.
  *
- * Returns `null` if no matching part was found.
+ * Immutable: `parts` is not changed. Returns the new array (the same array
+ * when no matched part changed) and whether one changed, or `null` when no
+ * part matched.
  */
 export function applyToolUpdate(
   parts: Array<Record<string, unknown>>,
   update: ToolPartUpdate
-): { parts: Array<Record<string, unknown>>; index: number } | null {
+): { parts: Array<Record<string, unknown>>; changed: boolean } | null {
+  let next: Array<Record<string, unknown>> | undefined;
+  let matched = false;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (
       "toolCallId" in part &&
       part.toolCallId === update.toolCallId &&
       "state" in part &&
-      update.matchStates.includes(part.state as string)
+      update.matchStates.includes(part.state as string) &&
+      (update.approvalId === undefined ||
+        (part.approval as { id?: unknown } | undefined)?.id ===
+          update.approvalId)
     ) {
-      const updatedParts = [...parts];
-      updatedParts[i] = update.apply(part);
-      return { parts: updatedParts, index: i };
+      matched = true;
+      const applied = update.apply(part);
+      if (applied !== part) {
+        next ??= [...parts];
+        next[i] = applied;
+      }
     }
   }
-  return null;
+  if (!matched) return null;
+  return next ? { parts: next, changed: true } : { parts, changed: false };
 }
 
 /**
  * Build an update descriptor for applying a tool result.
  *
- * Matches parts in `input-available`, `approval-requested`, or `approval-responded` state.
- * Sets state to `output-available` (with output) or `output-error` (with errorText).
+ * Matches the pre-terminal states (`input-available`, `approval-requested`,
+ * `approval-responded`) and sets `output-available` (with output) or
+ * `output-error` (with errorText). First write wins: a part that already
+ * holds a terminal result is matched and returned as the same reference, so
+ * a duplicate frame, a second tab or a provider replay is an idempotent
+ * no-op (`unchanged`), not a miss, and never overwrites the first result.
  */
 export function toolResultUpdate(
   toolCallId: string,
@@ -59,131 +81,32 @@ export function toolResultUpdate(
     matchStates: [
       "input-available",
       "approval-requested",
-      "approval-responded"
-    ],
-    apply: (part) => ({
-      ...part,
-      ...(overrideState === "output-error"
-        ? {
-            state: "output-error",
-            errorText: errorText ?? "Tool execution denied by user"
-          }
-        : { state: "output-available", output, preliminary: false })
-    })
-  };
-}
-
-/**
- * Build an update descriptor for a terminal tool result that belongs to a
- * tool part in a *different* (earlier) assistant message than the one
- * currently being streamed.
- *
- * This is the "cross-message" case: an approved server tool executes during a
- * continuation stream, but its tool part lives in the assistant message that
- * originally requested it. `StreamAccumulator` surfaces this as a
- * `cross-message-tool-update` action because the accumulator only owns the
- * current turn's new content and cannot mutate a part from a prior message.
- *
- * Compared to {@link toolResultUpdate} this builder is deliberately more
- * defensive, mirroring the equivalent fallback in `@cloudflare/ai-chat`:
- *
- * - It matches the broad set of pre-terminal **and** terminal states, so a
- *   provider that replays the entire prior tool round-trip during a
- *   continuation (notably the OpenAI Responses API — issue #1404) still
- *   resolves to the same part instead of silently missing it.
- * - It is **first-write-wins**: a chunk arriving for a tool that already holds
- *   a terminal result is treated as a replay and the existing output is never
- *   overwritten. In that case `apply` returns the *same part reference*, which
- *   callers use as an idempotent-no-op signal to skip the durable write and a
- *   redundant `MESSAGE_UPDATED` broadcast.
- * - It preserves a streamed `preliminary` flag when one is present, otherwise
- *   marks the result final (`preliminary: false`).
- */
-export function crossMessageToolResultUpdate(
-  toolCallId: string,
-  updateType: "output-available" | "output-error",
-  output?: unknown,
-  errorText?: string,
-  preliminary?: boolean
-): ToolPartUpdate {
-  return {
-    toolCallId,
-    matchStates: [
-      "input-streaming",
-      "input-available",
-      "approval-requested",
       "approval-responded",
       "output-available",
       "output-error",
       "output-denied"
     ],
     apply: (part) => {
-      if (
-        part.state === "output-available" ||
-        part.state === "output-error" ||
-        part.state === "output-denied"
-      ) {
-        return part;
-      }
-      if (updateType === "output-error") {
-        return {
-          ...part,
-          state: "output-error",
-          errorText: errorText ?? "Tool execution failed"
-        };
-      }
+      if (isTerminalToolState(part.state)) return part;
       return {
         ...part,
-        state: "output-available",
-        output,
-        preliminary: preliminary ?? false
+        ...(overrideState === "output-error"
+          ? {
+              state: "output-error",
+              errorText: errorText ?? "Tool execution denied by user"
+            }
+          : { state: "output-available", output, preliminary: false })
       };
     }
   };
 }
 
-/**
- * Build an update descriptor that replaces the output of a *paused durable
- * execution* tool part (e.g. a codemode runtime tool that paused for
- * approval).
- *
- * A paused execution completes its tool call normally — the part is already
- * `output-available` with an output of `{ status: "paused", executionId }`.
- * When the host later approves/rejects the execution, the new outcome
- * (completed / rejected / paused-again) must replace that output in place.
- *
- * Matching is deliberately narrow and idempotent:
- *
- * - only `output-available` parts are considered;
- * - the existing output must be a paused-execution object carrying the same
- *   `executionId` — anything else (already replaced, different execution)
- *   returns the *same part reference*, which callers treat as a no-op signal
- *   (skip persist + broadcast), mirroring {@link crossMessageToolResultUpdate}.
- */
-export function pausedExecutionUpdate(
-  toolCallId: string,
-  executionId: string,
-  output: unknown
-): ToolPartUpdate {
-  return {
-    toolCallId,
-    matchStates: ["output-available"],
-    apply: (part) => {
-      const current = part.output as
-        | { status?: unknown; executionId?: unknown }
-        | null
-        | undefined;
-      if (
-        current == null ||
-        typeof current !== "object" ||
-        current.status !== "paused" ||
-        current.executionId !== executionId
-      ) {
-        return part;
-      }
-      return { ...part, output, preliminary: false };
-    }
-  };
+function isTerminalToolState(state: unknown): boolean {
+  return (
+    state === "output-available" ||
+    state === "output-error" ||
+    state === "output-denied"
+  );
 }
 
 /**
@@ -194,11 +117,13 @@ export function pausedExecutionUpdate(
  */
 export function toolApprovalUpdate(
   toolCallId: string,
-  approved: boolean
+  approved: boolean,
+  approvalId?: string
 ): ToolPartUpdate {
   return {
     toolCallId,
     matchStates: ["input-available", "approval-requested"],
+    ...(approvalId !== undefined && { approvalId }),
     apply: (part) => {
       const approval =
         typeof part.approval === "object" &&
@@ -251,6 +176,27 @@ export function toolPartName(
 }
 
 /**
+ * Names of the tools in `tools` the server does not run: no `execute`, and
+ * not run by the provider. An app answers a call to one of them from the
+ * client, sorted so the list can be compared and stored.
+ *
+ * @internal
+ */
+export function unexecutedToolNames(tools: Record<string, unknown>): string[] {
+  return Object.entries(tools)
+    .filter(([, definition]) => {
+      const candidate = definition as { execute?: unknown; type?: unknown };
+      return (
+        typeof candidate.execute !== "function" &&
+        candidate.type !== "provider" &&
+        candidate.type !== "provider-defined"
+      );
+    })
+    .map(([name]) => name)
+    .sort();
+}
+
+/**
  * Whether a part is still awaiting a CLIENT interaction that can genuinely
  * arrive after a restart: an `approval-requested` part (a reconnecting client
  * replays the approval) or an `input-available` part for a CLIENT tool (the SPA
@@ -259,7 +205,7 @@ export function toolPartName(
  */
 export function partAwaitsClientInteraction(
   part: unknown,
-  clientResolvable: Set<string>
+  clientResolvable: ReadonlySet<string>
 ): boolean {
   if (typeof part !== "object" || part === null || !("state" in part)) {
     return false;
@@ -289,44 +235,69 @@ export function clientResolvableToolNames(
 }
 
 /**
- * `true` when the latest assistant message is mid-batch: it carries at least
- * one settled tool result AND at least one tool call/approval still awaiting a
- * client result. That is the #1649 signature — the model fanned out parallel
- * tool calls and only some have been answered. Scoped to the leaf (the step the
- * continuation answers) so an unrelated dangling tool in an earlier message
- * doesn't block a legitimate follow-up continuation.
+ * Whether the chat is waiting on a client: a tool call a client still has to
+ * answer, or an approval it still has to give. The one definition both
+ * `@cloudflare/ai-chat` and `@cloudflare/think` use, for apps and for
+ * recovery alike.
+ *
+ * - In the latest stored message every `input-available` call counts,
+ *   whatever its tool. A reply is stored unanswered only when its stream
+ *   finished on that call, which is what a client tool does. A cut-off reply
+ *   has its dead calls settled before it is stored
+ *   (`settleInterruptedReply`), so the call is never a server tool whose
+ *   `execute()` died. That holds for replies this version stored. An older
+ *   version stored a cut-off reply as it was, so a host that can name the
+ *   tools only a client can answer passes them
+ *   (`clientAnswerableToolNames`), and then only those count. A dead server
+ *   call in an old row is not waited on.
+ * - In an earlier reply, one the conversation has moved past, only a call a
+ *   client is known to own counts (`clientToolNames`, from the schemas the
+ *   client sent). Nothing else there can be told apart from a dead call an
+ *   older version stored, and the next turn settles it either way.
+ * - In the reply that is streaming now, a server tool sits at
+ *   `input-available` while it runs, so only a known client tool counts.
+ * - `approval-requested` counts everywhere.
+ *
+ * @param input.streaming - The reply being streamed, if any. A stored copy
+ *   of the same message is skipped in favor of it.
+ * @param input.clientAnswerableToolNames - Every tool a client may answer,
+ *   as far as the host can tell: the tools the client sent a schema for, and
+ *   the tools the server declares without running them itself. `null` or
+ *   absent when the host cannot tell (its tools are not visible to it), in
+ *   which case any tool may be a client's.
  */
-export function hasIncompleteToolBatch(
-  messages: ReadonlyArray<ToolBatchMessage>
-): boolean {
-  // Zero-allocation backward scan for the latest assistant message — this runs
-  // on every barrier poll tick, and `messages` can be large.
-  let leaf: ToolBatchMessage | undefined;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "assistant") {
-      leaf = messages[i];
-      break;
-    }
+export function hasPendingToolInteraction(input: {
+  messages: ReadonlyArray<ToolBatchMessage & { id?: string }>;
+  streaming: (ToolBatchMessage & { id?: string }) | null | undefined;
+  clientToolNames: Set<string>;
+  clientAnswerableToolNames?: Set<string> | null;
+}): boolean {
+  const { messages, streaming, clientToolNames } = input;
+  const answerable = input.clientAnswerableToolNames ?? null;
+  if (
+    streaming?.parts.some((part) =>
+      partAwaitsClientInteraction(part, clientToolNames)
+    )
+  ) {
+    return true;
   }
-  if (!leaf) return false;
-  let hasPending = false;
-  let hasSettled = false;
-  for (const part of leaf.parts) {
-    const record = part as Record<string, unknown>;
-    const state = record.state;
-    if (state === "input-available" || state === "approval-requested") {
-      hasPending = true;
-    } else if (
-      typeof record.type === "string" &&
-      (record.type.startsWith("tool-") || record.type === "dynamic-tool") &&
-      (state === "output-available" ||
-        state === "output-error" ||
-        state === "output-denied" ||
-        state === "approval-responded")
-    ) {
-      hasSettled = true;
+  const latest = streaming ? undefined : messages.at(-1);
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    if (streaming && message.id !== undefined && message.id === streaming.id) {
+      continue;
     }
-    if (hasPending && hasSettled) return true;
+    for (const part of message.parts) {
+      if (partAwaitsClientInteraction(part, clientToolNames)) return true;
+      if (
+        message === latest &&
+        (part as { state?: unknown } | null)?.state === "input-available"
+      ) {
+        if (answerable === null) return true;
+        const toolName = toolPartName(part as Record<string, unknown>);
+        if (toolName != null && answerable.has(toolName)) return true;
+      }
+    }
   }
   return false;
 }

@@ -16,7 +16,29 @@ import {
 } from "./helpers";
 
 const OPUS = anthropicModel("claude-opus-4-8");
-const SONNET = anthropicModel("claude-sonnet-4-5");
+const SONNET = anthropicModel("claude-haiku-4-5");
+
+/**
+ * A text reply that names the requested model. pi-ai records a thread only
+ * for such a reply: one from another model reads as a fallback, which
+ * Anthropic does not store.
+ */
+function sameModelTextEvents() {
+  return anthropicTextEvents().map((event) =>
+    event.event === "message_start"
+      ? {
+          ...event,
+          data: {
+            type: "message_start",
+            message: {
+              ...(event.data as { message: object }).message,
+              model: SONNET.id
+            }
+          }
+        }
+      : event
+  );
+}
 
 describe("pi-ai: Anthropic Messages over the universal gateway", () => {
   it("sends the vendor's own body to the anthropic provider", async () => {
@@ -38,7 +60,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     expect(Object.keys(call?.headers ?? {})).not.toContain("x-api-key");
     expect(Object.keys(call?.headers ?? {})).not.toContain("authorization");
     // The vendor's own id spelling, untouched.
-    expect(field(call?.query, "model")).toBe("claude-sonnet-4-5");
+    expect(field(call?.query, "model")).toBe("claude-haiku-4-5");
     expect(field(call?.query, "stream")).toBe(true);
     expect(field(call?.query, "max_tokens")).toBe(64);
     expect(JSON.stringify(field(call?.query, "system"))).toContain("be brief");
@@ -84,6 +106,92 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     expect(field(binding.native[0]?.query, "thread")).toBeUndefined();
   });
 
+  it("continues pi-ai's Anthropic message thread through the gateway", async () => {
+    // pi-ai threads a session on api.anthropic.com: the second turn sends only
+    // the new message and points at the last reply. This shows the wire sends
+    // what pi-ai built; that AI Gateway forwards the `thread` field and the
+    // beta header was checked live, not here.
+    const events = sameModelTextEvents();
+    const binding = fakeBinding(() => sseEventResponse(events));
+    const ai = createAI({ binding: asAi(binding) });
+    const first = await collectEvents(
+      ai.stream(ai(SONNET), userContext("hi"), { sessionId: "conv-1" })
+    );
+    await collectEvents(
+      ai.stream(
+        ai(SONNET),
+        {
+          messages: [
+            { content: "hi", role: "user", timestamp: 1 },
+            first.message,
+            { content: "and again", role: "user", timestamp: 2 }
+          ]
+        },
+        { sessionId: "conv-1" }
+      )
+    );
+
+    const [create, next] = binding.native;
+    expect(field(create?.query, "thread")).toEqual({ type: "create" });
+    expect(field(next?.query, "thread")).toEqual({
+      previous_message_id: "msg_011CegXJ2PMnTsENC1z3qbFx",
+      type: "continue"
+    });
+    expect(field(next?.query, "messages")).toHaveLength(1);
+    expect(next?.headers?.["anthropic-beta"]).toContain(
+      "message-threads-2026-08-12"
+    );
+  });
+
+  it("resends in full when Anthropic can no longer continue the thread", async () => {
+    // Threads expire after a few minutes idle, while pi-ai's thread state
+    // outlives the turn. pi-ai resends a rejected continue as a new thread,
+    // and only recognises the rejection as the Anthropic SDK's own error.
+    const binding = fakeBinding((_call, index) =>
+      index === 1
+        ? jsonResponse(
+            {
+              type: "error",
+              error: {
+                type: "invalid_request_error",
+                message: "thread not found",
+                details: { error_code: "thread_not_found" }
+              }
+            },
+            { status: 400 }
+          )
+        : sseEventResponse(sameModelTextEvents())
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const first = await collectEvents(
+      ai.stream(ai(SONNET), userContext("hi"), { sessionId: "conv-expired" })
+    );
+    const second = await collectEvents(
+      ai.stream(
+        ai(SONNET),
+        {
+          messages: [
+            { content: "hi", role: "user", timestamp: 1 },
+            first.message,
+            { content: "and again", role: "user", timestamp: 2 }
+          ]
+        },
+        { sessionId: "conv-expired" }
+      )
+    );
+
+    expect(second.message.stopReason).toBe("stop");
+    const [, rejected, resent] = binding.native;
+    expect(field(rejected?.query, "thread")).toMatchObject({
+      type: "continue"
+    });
+    expect(field(resent?.query, "thread")).toEqual({ type: "create" });
+    expect(field(resent?.query, "messages")).toHaveLength(3);
+    expect(second.message.diagnostics?.map((d) => d.type)).toContain(
+      "anthropic_thread_fallback"
+    );
+  });
+
   it("parses a text stream in the live event shape", async () => {
     const binding = fakeBinding(() =>
       sseEventResponse(anthropicTextEvents(), {
@@ -100,7 +208,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     expect(message.stopReason).toBe("stop");
     // The model's own identity is kept, so a later turn replaying a thinking
     // block is recognised as the same model.
-    expect(message.model).toBe("claude-sonnet-4-5");
+    expect(message.model).toBe("claude-haiku-4-5");
     expect(message.provider).toBe("anthropic");
     expect(message.api).toBe("anthropic-messages");
     expect(message.usage.input).toBe(14);
@@ -110,7 +218,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     ).toMatchObject({
       gateway: "default",
       logId: "log-a",
-      model: "claude-sonnet-4-5",
+      model: "claude-haiku-4-5",
       provider: "anthropic",
       traceId: "trace-a"
     });
@@ -152,7 +260,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
 
   it("takes the thinking shape from the model's own compat profile", async () => {
     // opus-4.8 declares `forceAdaptiveThinking`, so pi asks for an effort;
-    // sonnet-4-5 does not, so pi budgets tokens. Neither rule is ours.
+    // haiku-4-5 does not, so pi budgets tokens. Neither rule is ours.
     const binding = fakeBinding(() => sseEventResponse(anthropicTextEvents()));
     const ai = createAI({ binding: asAi(binding) });
     await collectEvents(
@@ -183,6 +291,21 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     );
   });
 
+  it("sends no disabled thinking to a catalog Claude that cannot turn it off", async () => {
+    // pi's gateway catalog marks Opus 5.5's "off" unsupported, after
+    // Anthropic's own entry; Haiku 5.5 can turn thinking off.
+    const binding = fakeBinding(() => sseEventResponse(anthropicTextEvents()));
+    const ai = createAI({ binding: asAi(binding) });
+    await collectEvents(
+      ai.streamSimple(ai("anthropic/claude-opus-5.5"), userContext("hi"))
+    );
+    await collectEvents(
+      ai.streamSimple(ai("anthropic/claude-haiku-5.5"), userContext("hi"))
+    );
+    expect(field(binding.calls[0]?.input, "thinking")).toBeUndefined();
+    expect(field(binding.calls[1]?.input, "thinking.type")).toBe("disabled");
+  });
+
   it("replays a thinking block with its signature on the next turn", async () => {
     const binding = fakeBinding(() => sseEventResponse(anthropicTextEvents()));
     const ai = createAI({ binding: asAi(binding) });
@@ -200,7 +323,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
               },
               { text: "Hello.", type: "text" }
             ],
-            model: "claude-sonnet-4-5",
+            model: "claude-haiku-4-5",
             provider: "anthropic",
             role: "assistant",
             stopReason: "stop",

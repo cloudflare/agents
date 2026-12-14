@@ -1,5 +1,20 @@
 # @cloudflare/codemode
 
+## 0.5.8
+
+### Patch Changes
+
+- [#4063](https://github.com/cloudflare/agents/pull/4063) [`3fae621`](https://github.com/cloudflare/agents/commit/3fae621177fdedaf94777f5e2c207686c5a43034) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `truncateResponse()` and `truncateResult()` splitting UTF-16 surrogate pairs when truncating.
+
+- [#4062](https://github.com/cloudflare/agents/pull/4062) [`9417e1e`](https://github.com/cloudflare/agents/commit/9417e1ed523cdb7bac7308ad7d8068a12f91a783) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `normalizeCode()` retaining trailing semicolons and comments on arrow function expressions, which produced invalid code when wrapped as `(code)()`.
+
+## 0.5.7
+
+### Patch Changes
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - - `codeMcpServer` no longer throws on Workers when an upstream tool declares an `outputSchema`.
+  - Types generated from JSON Schema group unions correctly, and a `type` list such as `["array", "null"]` keeps its `items`.
+
 ## 0.5.6
 
 ### Patch Changes

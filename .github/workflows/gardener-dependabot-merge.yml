@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/dependabot-merge/TASK.md
 # Task: dependabot-merge
-# Bundle: sha256:550cd7f6ae254840456065f7e369ae55a72fb5ea966d0478fb63dd14ad6fed57
+# Bundle: sha256:59e7479fcd7e192735b646044c9280c9c83d1427db4d322f531366c61c90a385
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Dependabot merge"
@@ -34,11 +34,11 @@ jobs:
       issues: read
       pull-requests: write
       statuses: read
-    uses: scuffi/gardener/.github/workflows/gardener-task.yml@b94c5b6356ec7dee4b9e7ceb5768c80a88863310
+    uses: scuffi/gardener/.github/workflows/gardener-task.yml@8044c9e4adf72afbef21020b261c48516774468c
     with:
       runtime-url: ${{ vars.GARDENER_RUNTIME_URL }}
       task-id: "dependabot-merge"
       task-name: "Dependabot merge"
       task-source: ".gardener/tasks/dependabot-merge/TASK.md"
-      task-bundle-hash: 550cd7f6ae254840456065f7e369ae55a72fb5ea966d0478fb63dd14ad6fed57
+      task-bundle-hash: 59e7479fcd7e192735b646044c9280c9c83d1427db4d322f531366c61c90a385
       plan-timeout-minutes: 25

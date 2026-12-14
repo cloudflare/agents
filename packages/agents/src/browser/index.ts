@@ -4,7 +4,17 @@ export {
   connectUrl,
   type CdpSendOptions,
   type CdpAttachOptions,
-  type CdpConnectionOptions
+  type CdpConnectionOptions,
+  type CdpCommandMethod,
+  type CdpCommandParams,
+  type CdpCommandResult,
+  type CdpEvent,
+  type CdpEventFilter,
+  type CdpEventHandler,
+  type CdpEventMethod,
+  type CdpEventParams,
+  type CdpSendArgs,
+  type CdpWaitForOptions
 } from "./cdp-connection";
 
 export {
@@ -47,6 +57,8 @@ export {
 } from "./browser";
 
 export { DEFAULT_BROWSER_SCOPE, conversationScope } from "./scope";
+
+export type { BrowserHostObserver, BrowserHostTab } from "./observer";
 
 export type { BrowserFunction, BrowserFunctionDocs } from "./browser-functions";
 
@@ -97,9 +109,11 @@ export {
 
 export {
   loadCdpSpec,
+  normalizeCdpSpec,
   type CdpField,
   type CdpItems,
   type CdpSpecSource,
+  type RawCdpProtocol,
   type SearchableCdpSpec
 } from "./spec";
 

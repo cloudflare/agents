@@ -78,6 +78,19 @@ host) returns immediately instead of waiting on itself; an async-context marker
 tells those nested calls apart from independent ones. `lifecycle.isStarted()`
 reports whether startup has finished.
 
+## What is a capability
+
+Code is a capability when it needs its own storage (tables, keys), or an alarm
+or scheduled work (it pushes Lifecycle jobs or must be woken). Anything else is
+a plain internal module: functions or a small class that takes what it needs.
+A harness is a capability too, as the unit a host installs
+([rfc-capability-instances.md](./rfc-capability-instances.md)).
+
+A capability has one id, and `Lifecycle.use()` refuses a second capability
+with the same id, so an object has one `Streams`, one `Tasks` and one
+`Sessions` today. [rfc-capability-instances.md](./rfc-capability-instances.md)
+is accepted and changes that; this section will describe it once it is built.
+
 ## Alarm ownership and scheduling
 
 Lifecycle owns the one physical Durable Object alarm. A capability can return
@@ -231,6 +244,12 @@ with `DurableObjectState.acceptWebSocket`, stores connection metadata in
 attachments, and reconstructs `Connection` objects after hibernation.
 
 There is no in-memory WebSocket mode.
+
+What the platform does to these sockets, measured on deployed Workers (22 Nov 2026):
+
+- A code deploy keeps them connected, and the new version serves them with the attachments the old one wrote. `ctx.abort()`, a crash or the memory-limit breaker closes all of them (the client sees 1006).
+- Idle sockets are not closed for idleness (30 minutes measured).
+- A message over 33,554,359 bytes (32 MiB less 73, measured) is dropped silently: `send()` returns normally and the peer gets nothing, not even a close. `rpc` responses go through `serializeRpcResponse` (`websockets/frame-limit.ts`), which answers an over-limit result or stream chunk with an error response for the same call, so the caller is not left waiting. That error ends the call: a `StreamingResponse` reports closed and a `ReadableStream` result is cancelled, with no further frame for the call. The check uses `WEBSOCKET_MESSAGE_BYTES` (`internal/platform-limits.ts`), 1 KiB under 32 MiB. Other senders must keep their frames under the limit themselves.
 
 ## Identity
 

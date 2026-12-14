@@ -44,6 +44,10 @@
         "name": "OverflowRecoveryTestAgent"
       },
       {
+        "class_name": "OverflowReminderTestAgent",
+        "name": "OverflowReminderTestAgent"
+      },
+      {
         "class_name": "ThinkTestAgent",
         "name": "ThinkTestAgent"
       },
@@ -58,6 +62,10 @@
       {
         "class_name": "ThinkToolsTestAgent",
         "name": "ThinkToolsTestAgent"
+      },
+      {
+        "class_name": "ThinkRewriteContextTestAgent",
+        "name": "ThinkRewriteContextTestAgent"
       },
       {
         "class_name": "ThinkFiberTestAgent",
@@ -140,6 +148,18 @@
         "name": "ThinkRecoveryTestAgent"
       },
       {
+        "class_name": "ThinkStableToolsTestAgent",
+        "name": "ThinkStableToolsTestAgent"
+      },
+      {
+        "class_name": "ThinkAdmissionTestAgent",
+        "name": "ThinkAdmissionTestAgent"
+      },
+      {
+        "class_name": "ThinkLatestAdmissionTestAgent",
+        "name": "ThinkLatestAdmissionTestAgent"
+      },
+      {
         "class_name": "ThinkNonRecoveryTestAgent",
         "name": "ThinkNonRecoveryTestAgent"
       },
@@ -158,6 +178,38 @@
       {
         "class_name": "ThinkExtensionHookAgent",
         "name": "ThinkExtensionHookAgent"
+      },
+      {
+        "class_name": "ThinkExtensionRuntimeAgent",
+        "name": "ThinkExtensionRuntimeAgent"
+      },
+      {
+        "class_name": "ThinkExtensionRuntimeParent",
+        "name": "ThinkExtensionRuntimeParent"
+      },
+      {
+        "class_name": "ThinkExtensionNetworkAgent",
+        "name": "ThinkExtensionNetworkAgent"
+      },
+      {
+        "class_name": "ThinkExtensionTurnAgent",
+        "name": "ThinkExtensionTurnAgent"
+      },
+      {
+        "class_name": "ThinkExtensionTurnParent",
+        "name": "ThinkExtensionTurnParent"
+      },
+      {
+        "class_name": "ThinkPrefixChangedAgent",
+        "name": "ThinkPrefixChangedAgent"
+      },
+      {
+        "class_name": "ThinkHarnessActionsAgent",
+        "name": "ThinkHarnessActionsAgent"
+      },
+      {
+        "class_name": "ThinkActionsAgent",
+        "name": "ThinkActionsAgent"
       },
       {
         "class_name": "ThinkExtensionBeforeTurnModelAgent",
@@ -184,8 +236,16 @@
         "name": "ThinkExecuteHitlAgent"
       },
       {
+        "class_name": "ThinkExecuteDescribeAgent",
+        "name": "ThinkExecuteDescribeAgent"
+      },
+      {
         "class_name": "ThinkFetchToolsTestAgent",
         "name": "ThinkFetchToolsTestAgent"
+      },
+      {
+        "class_name": "ThinkSkillsToolsTestAgent",
+        "name": "ThinkSkillsToolsTestAgent"
       },
       {
         "class_name": "ThinkOnStartReconcileFailureAgent",
@@ -208,6 +268,44 @@
         "name": "ThinkPromptCacheTestAgent"
       },
       {
+        "class_name": "ThinkUpgradeTestAgent",
+        "name": "ThinkUpgradeTestAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeCustomStoreTestAgent",
+        "name": "ThinkUpgradeCustomStoreTestAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeResponseHookAgent",
+        "name": "ThinkUpgradeResponseHookAgent"
+      },
+      { "class_name": "ModelReplyPlacement", "name": "ModelReplyPlacement" },
+      { "class_name": "ModelAdmission", "name": "ModelAdmission" },
+      {
+        "class_name": "ThinkProgressChild",
+        "name": "ThinkProgressChild"
+      },
+      {
+        "class_name": "ThinkProgressParent",
+        "name": "ThinkProgressParent"
+      },
+      {
+        "class_name": "ThinkUpgradeChatTurnAgent",
+        "name": "ThinkUpgradeChatTurnAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeSubmissionsAgent",
+        "name": "ThinkUpgradeSubmissionsAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeFrozenPromptAgent",
+        "name": "ThinkUpgradeFrozenPromptAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeRecoveryIncidentAgent",
+        "name": "ThinkUpgradeRecoveryIncidentAgent"
+      },
+      {
         "class_name": "ThinkMediaEvictionAutoAgent",
         "name": "ThinkMediaEvictionAutoAgent"
       },
@@ -220,10 +318,14 @@
         "name": "ThinkLegacySessionApiAgent"
       },
       {
+        "class_name": "ThinkConfigStoreProbe",
+        "name": "ThinkConfigStoreProbe"
+      },
+      {
         "class_name": "BrowserToolsHost",
         "name": "BrowserToolsHost"
       },
-      // Facet-only class. vitest-pool-workers needs it listed as a binding so
+      // Facet-only class. The Vitest plugin needs it listed as a binding so
       // a facet-compatible class value resolves; it stays out of
       // new_sqlite_classes below (the host agent owns the SQLite store).
       {
@@ -249,6 +351,7 @@
         "LoopTestAgent",
         "LoopToolTestAgent",
         "OverflowRecoveryTestAgent",
+        "OverflowReminderTestAgent",
         "ThinkTestAgent",
         "ThinkContinueOverrideTestAgent",
         "ThinkPropsTestAgent",
@@ -273,27 +376,54 @@
         "ThinkScheduledTasksTestAgent",
         "ThinkAsyncHookTestAgent",
         "ThinkRecoveryTestAgent",
+        "ThinkStableToolsTestAgent",
+        "ThinkAdmissionTestAgent",
+        "ThinkLatestAdmissionTestAgent",
         "ThinkNonRecoveryTestAgent",
         "ThinkAgentToolParent",
         "ThinkNestedMiddleAgent",
         "StuckThinkAgentToolChild",
         "ThinkExtensionHookAgent",
+        "ThinkExtensionRuntimeAgent",
+        "ThinkExtensionRuntimeParent",
+        "ThinkExtensionNetworkAgent",
+        "ThinkExtensionTurnAgent",
+        "ThinkExtensionTurnParent",
+        "ThinkPrefixChangedAgent",
+        "ThinkHarnessActionsAgent",
+        "ThinkActionsAgent",
         "ThinkExtensionBeforeTurnModelAgent",
         "ThinkMessengerDeliveryTestAgent",
         "ThinkMessengerRouteTestAgent",
+        "ThinkThreadWithoutMessengersTestAgent",
         "ThinkMcpToolMaterializationAgent",
         "ThinkExecuteToolAgent",
         "ThinkExecuteHitlAgent",
+        "ThinkExecuteDescribeAgent",
         "ThinkFetchToolsTestAgent",
+        "ThinkSkillsToolsTestAgent",
         "ThinkOnStartReconcileFailureAgent",
         "ThinkOnStartHydrationFailureAgent",
         "ThinkWindowedHydrationAgent",
         "ThinkMediaEvictionAgent",
         "ThinkPromptCacheTestAgent",
+        "ThinkUpgradeTestAgent",
+        "ThinkUpgradeCustomStoreTestAgent",
+        "ThinkUpgradeResponseHookAgent",
+        "ModelReplyPlacement",
+        "ModelAdmission",
+        "ThinkProgressChild",
+        "ThinkProgressParent",
+        "ThinkUpgradeChatTurnAgent",
+        "ThinkUpgradeSubmissionsAgent",
+        "ThinkUpgradeFrozenPromptAgent",
+        "ThinkUpgradeRecoveryIncidentAgent",
         "ThinkMediaEvictionAutoAgent",
         "ThinkPointerHydrationAgent",
         "ThinkLegacySessionApiAgent",
-        "BrowserToolsHost"
+        "ThinkConfigStoreProbe",
+        "BrowserToolsHost",
+        "ThinkRewriteContextTestAgent"
       ],
       "tag": "v1"
     }

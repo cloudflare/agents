@@ -477,9 +477,15 @@ describe("OAuth2 MCP Client - addMcpServer connection states", () => {
     await agentStub.startTrackedAuthentication(serverId, authUrl);
     expect(await agentStub.testGetMcpServerState(serverId)).toBe("connecting");
 
-    expect(
-      await agentStub.testAddMcpServer("test-oauth-server", serverUrl)
-    ).toEqual({ id: serverId, state: "authenticating", authUrl });
+    // Added again while the connection is in flight: the answer waits for
+    // it, and the connection goes on only after the add was asked.
+    const added = agentStub.testAddMcpServer("test-oauth-server", serverUrl);
+    await agentStub.releaseTrackedAuthentication();
+    expect(await added).toEqual({
+      id: serverId,
+      state: "authenticating",
+      authUrl
+    });
   });
 
   it("reports a failed server added again without retrying it, and reconnects it on request", async () => {

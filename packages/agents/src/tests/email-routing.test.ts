@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { Agent, routeAgentEmail, getAgentByName } from "../index";
 import type { SendEmailOptions } from "../index";
 import {
@@ -477,22 +478,34 @@ describe("Email Resolver Case Sensitivity", () => {
     it("should route to correct agent regardless of case in resolver result", async () => {
       // Test resolver returning different case formats
       const testCases = [
-        { agentName: "EmailAgent", agentId: "test1" },
-        { agentName: "email-agent", agentId: "test2" },
-        { agentName: "CaseSensitiveAgent", agentId: "test3" },
-        { agentName: "case-sensitive-agent", agentId: "test4" }
-      ];
+        { agentName: "EmailAgent", agentId: "test1", binding: "EmailAgent" },
+        { agentName: "email-agent", agentId: "test2", binding: "EmailAgent" },
+        {
+          agentName: "CaseSensitiveAgent",
+          agentId: "test3",
+          binding: "CaseSensitiveAgent"
+        },
+        {
+          agentName: "case-sensitive-agent",
+          agentId: "test4",
+          binding: "CaseSensitiveAgent"
+        }
+      ] as const;
 
-      for (const { agentName, agentId } of testCases) {
+      for (const { agentName, agentId, binding } of testCases) {
         const resolver = async () => ({ agentName, agentId });
         const email = createMockEmail();
 
         // Route the email using the real DurableObject bindings from test env
         await routeAgentEmail(email, env, { resolver });
 
-        // Since we can't easily inspect the agent's state in the test,
-        // we trust that if no error is thrown, routing succeeded
-        // The agent should have received the email regardless of case
+        // The agent the name stands for, in either spelling, got the email.
+        const agent = await getAgentByName(env[binding], agentId);
+        const received = await runInDurableObject(
+          agent,
+          (instance) => instance.emailsReceived.length
+        );
+        expect(received, `${agentName}/${agentId}`).toBe(1);
       }
     });
 
@@ -580,6 +593,13 @@ describe("Email Resolver Case Sensitivity", () => {
 
       // This should route to EmailAgent with verified signature
       await routeAgentEmail(replyEmail, env, { resolver: secureResolver });
+
+      const agent = await getAgentByName(env.EmailAgent, "reply123");
+      const received = await runInDurableObject(
+        agent,
+        (instance) => instance.emailsReceived.length
+      );
+      expect(received).toBe(1);
     });
   });
 
@@ -783,5 +803,101 @@ describe("sendEmail", () => {
       to: "user@example.com",
       subject: "Object from"
     });
+  });
+});
+
+describe("replyToEmail", () => {
+  it("answers a reply without adding a second Re:", async () => {
+    const stub = await getAgentByName(env.EmailAgent, "reply-re-probe");
+    const sent = await runInDurableObject(stub, async (agent) => {
+      const replies: { raw: string }[] = [];
+      await agent.replyToEmail(
+        {
+          from: "user@example.com",
+          to: "agent@example.com",
+          headers: new Headers({
+            subject: "Re: Hello",
+            "Message-ID": "<second@example.com>"
+          }),
+          rawSize: 0,
+          getRaw: async () => new Uint8Array(),
+          setReject: () => {},
+          forward: async () => ({ messageId: "forward" }),
+          reply: async (message) => {
+            replies.push(message);
+            return { messageId: "reply" };
+          }
+        },
+        { fromName: "Probe", body: "pong", secret: null }
+      );
+      return replies;
+    });
+    expect(sent[0].raw).toContain(`Subject: =?utf-8?B?${btoa("Re: Hello")}?=`);
+  });
+
+  it("sends a signed MIME reply with the agent's routing headers", async () => {
+    const stub = await getAgentByName(env.EmailAgent, "reply-probe");
+    const sent = await runInDurableObject(stub, async (agent) => {
+      const replies: { from: string; to: string; raw: string }[] = [];
+      await agent.replyToEmail(
+        {
+          from: "user@example.com",
+          to: "agent@example.com",
+          headers: new Headers({
+            subject: "Hello",
+            "Message-ID": "<original@example.com>"
+          }),
+          rawSize: 0,
+          getRaw: async () => new Uint8Array(),
+          setReject: () => {},
+          forward: async () => ({ messageId: "forward" }),
+          reply: async (message) => {
+            replies.push(message);
+            return { messageId: "reply" };
+          }
+        },
+        { fromName: "Probe", body: "pong", secret: "s3cret" }
+      );
+      return replies;
+    });
+
+    expect(sent).toHaveLength(1);
+    const [reply] = sent;
+    expect(reply.from).toBe("agent@example.com");
+    expect(reply.to).toBe("user@example.com");
+    // mimetext encodes the subject as RFC 2047 base64.
+    expect(reply.raw).toContain(`Subject: =?utf-8?B?${btoa("Re: Hello")}?=`);
+    expect(reply.raw).toContain("In-Reply-To: <original@example.com>");
+    expect(reply.raw).toContain("X-Agent-Name: test-email-agent");
+    expect(reply.raw).toContain("X-Agent-ID: reply-probe");
+    expect(reply.raw).toMatch(/X-Agent-Sig: \S+/);
+    expect(reply.raw).toMatch(/X-Agent-Sig-Ts: \d+/);
+    expect(reply.raw).toContain("pong");
+  });
+
+  it("refuses an unsigned reply to a securely routed email", async () => {
+    const stub = await getAgentByName(env.EmailAgent, "reply-secure-probe");
+    const error = await runInDurableObject(stub, async (agent) => {
+      try {
+        await agent.replyToEmail(
+          {
+            from: "user@example.com",
+            to: "agent@example.com",
+            headers: new Headers({ subject: "Hello" }),
+            rawSize: 0,
+            _secureRouted: true,
+            getRaw: async () => new Uint8Array(),
+            setReject: () => {},
+            forward: async () => ({ messageId: "forward" }),
+            reply: async () => ({ messageId: "reply" })
+          },
+          { fromName: "Probe", body: "pong" }
+        );
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    });
+    expect(error).toMatch(/You must pass a secret to replyToEmail/);
   });
 });

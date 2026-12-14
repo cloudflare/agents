@@ -373,6 +373,15 @@ export function writeSpanAttributes(
 ): void {
   if (span instanceof ManagedSpan) {
     span.writeAttributes(attributes);
+    return;
+  }
+  // A span that stands for another (a wrapped call noting on its host's
+  // span) takes the write itself.
+  const standIn = span as { writeAttributes?: unknown };
+  if (typeof standIn.writeAttributes === "function") {
+    (standIn.writeAttributes as (attributes: TraceAttributes) => void)(
+      attributes
+    );
   }
 }
 

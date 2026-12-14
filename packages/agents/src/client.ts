@@ -12,7 +12,13 @@ import type {
   SerializableValue
 } from "./serializable";
 import { MessageType } from "./types";
-import { camelCaseToKebabCase, isInternalJsStubProp } from "./utils";
+import { reconnectDefaults, reconnectTimingFor } from "./reconnect-timing";
+import {
+  camelCaseToKebabCase,
+  isInternalJsStubProp,
+  normalizeBasePath,
+  normalizePrefix
+} from "./utils";
 import {
   boundCapnWebSocket,
   type CapnWebSocket
@@ -547,6 +553,8 @@ export class AgentClient<
       resolve: (value: unknown) => void;
       reject: (error: Error) => void;
       stream?: StreamOptions;
+      /** Serialized request, used to unbuffer it if it rejects unsent. */
+      payload?: string;
       /**
        * Whether the request was actually transmitted to the server.
        * Requests issued while disconnected sit in PartySocket's internal
@@ -651,11 +659,13 @@ export class AgentClient<
     const classifyReconnect = closeClassifier.shouldReconnectOnClose;
 
     // If basePath is provided, use it directly; otherwise construct from agent/name
+    const timingDefaults = reconnectDefaults();
     const socketOptions = options.basePath
       ? {
-          basePath: options.basePath,
           path: options.path,
           ...options,
+          basePath: normalizeBasePath(options.basePath),
+          ...reconnectTimingFor(options, timingDefaults),
           ...socketClass,
           shouldReconnectOnClose: classifyReconnect
         }
@@ -665,6 +675,10 @@ export class AgentClient<
           room: options.name || "default",
           path: options.path,
           ...options,
+          ...(typeof options.prefix === "string"
+            ? { prefix: normalizePrefix(options.prefix) }
+            : {}),
+          ...reconnectTimingFor(options, timingDefaults),
           ...socketClass,
           shouldReconnectOnClose: classifyReconnect
         };
@@ -818,9 +832,22 @@ export class AgentClient<
     for (const [id, pending] of this._pendingCalls) {
       if (onlyTransmitted && !pending.transmitted) continue;
       this._pendingCalls.delete(id);
+      if (!pending.transmitted) this.#unbuffer(pending.payload);
       pending.reject(error);
       pending.stream?.onError?.(reason);
     }
+  }
+
+  /**
+   * Remove a rejected, never-sent request from PartySocket's send buffer
+   * so it can't be flushed on a later connection and run twice.
+   */
+  #unbuffer(payload: string | undefined) {
+    if (payload === undefined) return;
+    const socket = this as unknown as { _messageQueue?: unknown[] };
+    const queue = socket._messageQueue;
+    const index = queue ? queue.indexOf(payload) : -1;
+    if (index !== -1) queue!.splice(index, 1);
   }
 
   setState(state: State) {
@@ -878,6 +905,12 @@ export class AgentClient<
 
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
+      const payload = JSON.stringify({
+        args,
+        id,
+        method,
+        type: MessageType.RPC
+      } satisfies RPCRequest);
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
       const { stream: streamOptions, timeout } = splitCallOptions(options);
@@ -896,6 +929,7 @@ export class AgentClient<
         timeoutId = setTimeout(() => {
           const pending = this._pendingCalls.get(id);
           this._pendingCalls.delete(id);
+          if (pending && !pending.transmitted) this.#unbuffer(pending.payload);
           const errorMessage = `RPC call to ${method} timed out after ${effectiveTimeout}ms`;
           pending?.stream?.onError?.(errorMessage);
           reject(new Error(errorMessage));
@@ -911,6 +945,7 @@ export class AgentClient<
           if (timeoutId) clearTimeout(timeoutId);
           resolve(value);
         },
+        payload,
         stream: streamOptions,
         // If the socket is open, send() below transmits synchronously;
         // otherwise the request is buffered until the next open event
@@ -918,14 +953,7 @@ export class AgentClient<
         transmitted: this.readyState === this.OPEN
       });
 
-      const request: RPCRequest = {
-        args,
-        id,
-        method,
-        type: MessageType.RPC
-      };
-
-      this.send(JSON.stringify(request));
+      this.send(payload);
     });
   }
 }
@@ -943,7 +971,10 @@ export function agentFetch(opts: AgentClientFetchOptions, init?: RequestInit) {
   // When basePath is set, room/party aren't used by PartySocket (basePath replaces the URL)
   if (opts.basePath) {
     return PartySocket.fetch(
-      { basePath: opts.basePath, ...opts } as unknown as PartyFetchOptions,
+      {
+        ...opts,
+        basePath: normalizeBasePath(opts.basePath)
+      } as unknown as PartyFetchOptions,
       init
     );
   }
@@ -953,7 +984,10 @@ export function agentFetch(opts: AgentClientFetchOptions, init?: RequestInit) {
       party: agentNamespace,
       prefix: "agents",
       room: opts.name || "default",
-      ...opts
+      ...opts,
+      ...(typeof opts.prefix === "string"
+        ? { prefix: normalizePrefix(opts.prefix) }
+        : {})
     },
     init
   );

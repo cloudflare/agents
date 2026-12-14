@@ -9,15 +9,21 @@ import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
 import { Think } from "../../think";
+import { getCurrentAgent, type Connection } from "agents";
 import type {
   ChatErrorContext,
+  ChunkContext,
   ChatResponseResult,
   MessageConcurrency,
   StreamCallback,
   TurnConfig,
   TurnContext
 } from "../../think";
-import { StreamAccumulator, type ClientToolSchema } from "agents/chat";
+import {
+  toolResultUpdate,
+  type ClientToolSchema,
+  type ToolPartUpdate
+} from "agents/chat";
 
 function createClientToolMockModel(): LanguageModel {
   let callCount = 0;
@@ -58,6 +64,14 @@ function createClientToolMockModel(): LanguageModel {
               type: "tool-input-end",
               id: "tc-client-1"
             });
+            // Finalize the call so the part is `input-available`: a result
+            // only applies (and continues) for a call awaiting one.
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "tc-client-1",
+              toolName: "client_action",
+              input: JSON.stringify({ action: "do_thing" })
+            });
             controller.enqueue({
               type: "finish",
               finishReason: "tool-calls",
@@ -92,11 +106,18 @@ function createClientToolMockModel(): LanguageModel {
 // the client — which can resolve the tool and send `cf_agent_tool_result` —
 // but the assistant message hasn't been persisted yet. On the continuation
 // invocation it emits plain text.
-function createSlowClientToolMockModel(
+export function createSlowClientToolMockModel(
   delayMs: number,
   trailingGaps: number,
   finishReason: "tool-calls" | "stop" = "tool-calls",
-  onPrompt?: (prompt: unknown[]) => void
+  onPrompt?: (prompt: unknown[]) => void,
+  /** Awaited after the tool call, before the trailing text: a test's gate. */
+  hold?: () => Promise<void>,
+  /** The tool it calls, and with what: the client tool unless a test says. */
+  call: { toolName: string; input: unknown } = {
+    toolName: "client_action",
+    input: { action: "do_thing" }
+  }
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -126,12 +147,12 @@ function createSlowClientToolMockModel(
             controller.enqueue({
               type: "tool-input-start",
               id: "tc-client-1",
-              toolName: "client_action"
+              toolName: call.toolName
             });
             controller.enqueue({
               type: "tool-input-delta",
               id: "tc-client-1",
-              delta: JSON.stringify({ action: "do_thing" })
+              delta: JSON.stringify(call.input)
             });
             controller.enqueue({
               type: "tool-input-end",
@@ -143,14 +164,15 @@ function createSlowClientToolMockModel(
             controller.enqueue({
               type: "tool-call",
               toolCallId: "tc-client-1",
-              toolName: "client_action",
-              input: JSON.stringify({ action: "do_thing" })
+              toolName: call.toolName,
+              input: JSON.stringify(call.input)
             });
             // Hold the stream open with trailing text so a client tool result
             // can arrive before the end-of-stream persist (the #1649 window).
             // Streaming real chunks (not silent gaps) keeps the stall watchdog
             // happy and guarantees the tool call is already in the accumulator.
             controller.enqueue({ type: "text-start", id: "t-trail" });
+            await hold?.();
             for (let i = 0; i < trailingGaps; i++) {
               await new Promise((r) => setTimeout(r, delayMs));
               controller.enqueue({
@@ -382,6 +404,8 @@ function createMidStreamParallelToolModel(
   } as LanguageModel;
 }
 
+/** The prompt the server-approval model was last asked with. */
+let lastServerApprovalPrompt: unknown[] = [];
 function createServerApprovalToolMockModel(): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -393,6 +417,7 @@ function createServerApprovalToolMockModel(): LanguageModel {
     },
     doStream(options: Record<string, unknown>) {
       const messages = (options as { prompt?: unknown[] }).prompt ?? [];
+      lastServerApprovalPrompt = messages;
       const hasToolResult = messages.some(
         (m: unknown) =>
           typeof m === "object" &&
@@ -556,7 +581,10 @@ function createSequentialApprovalMockModel(): LanguageModel {
 
 function createSlowMockModel(
   delayMs: number,
-  chunkCount: number
+  chunkCount: number,
+  hold?: () => Promise<void>,
+  onPrompt?: (prompt: unknown[]) => void,
+  holdAfterFirstChunk?: () => Promise<void>
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -566,12 +594,14 @@ function createSlowMockModel(
     doGenerate() {
       throw new Error("doGenerate not implemented");
     },
-    doStream() {
+    doStream(options: Record<string, unknown>) {
+      onPrompt?.(options.prompt as unknown[]);
       let chunkIndex = 0;
       const stream = new ReadableStream({
         async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           controller.enqueue({ type: "text-start", id: "t-slow" });
+          await hold?.();
           for (let i = 0; i < chunkCount; i++) {
             await new Promise((r) => setTimeout(r, delayMs));
             chunkIndex++;
@@ -580,6 +610,7 @@ function createSlowMockModel(
               id: "t-slow",
               delta: `chunk${chunkIndex} `
             });
+            if (i === 0) await holdAfterFirstChunk?.();
           }
           controller.enqueue({ type: "text-end", id: "t-slow" });
           controller.enqueue({
@@ -893,13 +924,33 @@ export type BilledRowsResult = { rowsRead: number; rowsWritten: number };
 
 export class ThinkClientToolsAgent extends Think {
   readonly #billed = new BilledRowsForTest(this.ctx.storage.sql);
+
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
   private _useTextOnly = false;
   private _useSlowStream = false;
   private _useSlowClientToolStream = false;
+  /** The slow reply calls the server tool that needs approval instead. */
+  private _slowCallsApprovalTool = false;
   private _slowClientToolDelayMs = 30;
   private _slowClientToolGaps = 12;
   private _slowClientToolFinishReason: "tool-calls" | "stop" = "tool-calls";
   private _slowClientToolPromptTails: string[] = [];
+  /** Holds the slow client-tool reply after its tool call until released. */
+  private _slowClientToolStallsNext = false;
+  private _slowClientToolStall: {
+    promise: Promise<void>;
+    release: () => void;
+  } | null = null;
+  private _slowClientToolHold: {
+    promise: Promise<void>;
+    release: () => void;
+  } | null = null;
   private _textOnlyPrompts: unknown[][] = [];
   private _useMidStreamParallelToolStream = false;
   private _midStreamParallelGapMs = 40;
@@ -923,11 +974,33 @@ export class ThinkClientToolsAgent extends Think {
   private _chainedModelCalls: number[] = [];
   private _chainedStreamLatch = new LatchForTest();
   private _continuationStartLatch: LatchForTest | null = null;
+  private _continuationTurnCount = 0;
   private _coalesceArmHeld: { requested: boolean } | null = null;
 
   override onChatError(error: unknown, ctx: ChatErrorContext): unknown {
     this._chatErrorLog.push(ctx);
     return error;
+  }
+
+  private _toolHookSteps: string[] = [];
+
+  override beforeToolCall(ctx: {
+    toolCallId: string;
+    stepNumber: number | undefined;
+  }): void {
+    this._toolHookSteps.push(`${ctx.toolCallId}:${ctx.stepNumber}`);
+  }
+
+  /** Each server tool call's id and the step `beforeToolCall` was told. */
+  async toolHookStepsForTest(): Promise<string[]> {
+    return this._toolHookSteps;
+  }
+
+  private _failNextContinuationBeforeStream = false;
+
+  /** The next continuation turn's `beforeTurn` throws, once. */
+  async failNextContinuationBeforeStreamForTest(): Promise<void> {
+    this._failNextContinuationBeforeStream = true;
   }
 
   async setFailContinuationBeforeStream(value: boolean): Promise<void> {
@@ -938,12 +1011,96 @@ export class ThinkClientToolsAgent extends Think {
     return this._chatErrorLog;
   }
 
+  private _turnBodies: Array<Record<string, unknown> | null> = [];
+
+  /** The body each turn ran with, in the order the turns started. */
+  async getTurnBodiesForTest(): Promise<Array<Record<string, unknown> | null>> {
+    return this._turnBodies;
+  }
+
+  async saveMessagesForTest(text: string): Promise<string> {
+    const result = await this.saveMessages([
+      { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }
+    ]);
+    return result.status;
+  }
+
+  /** `saveMessages([])`: a new reply over the history as it stands. */
+  async saveNoMessagesForTest(): Promise<string> {
+    return (await this.saveMessages([])).status;
+  }
+
+  /** The tool calls and results of the server-approval model's last prompt. */
+  async serverApprovalPromptCallsForTest(): Promise<string[]> {
+    return lastServerApprovalPrompt.flatMap((message) => {
+      const content = (message as { content?: unknown }).content;
+      return Array.isArray(content)
+        ? content.flatMap((part: { type?: string; toolCallId?: string }) =>
+            part.type === "tool-call" || part.type === "tool-result"
+              ? [`${part.type}:${part.toolCallId}`]
+              : []
+          )
+        : [];
+    });
+  }
+
+  /** The tool results of the server-approval model's last prompt, as sent. */
+  async serverApprovalPromptResultsForTest(): Promise<unknown[]> {
+    return lastServerApprovalPrompt.flatMap((message) => {
+      const content = (message as { content?: unknown }).content;
+      return Array.isArray(content)
+        ? content.flatMap((part: { type?: string; output?: unknown }) =>
+            part.type === "tool-result" ? [part.output] : []
+          )
+        : [];
+    });
+  }
+
+  private _returnTurnMessages = false;
+  private _beforeStepCount = 0;
+
+  override beforeStep(): void {
+    this._beforeStepCount++;
+  }
+
+  /** How many times `beforeStep` ran. */
+  async beforeStepCountForTest(): Promise<number> {
+    return this._beforeStepCount;
+  }
+
+  /** From now on `beforeTurn` returns the request's messages as it got them. */
+  async returnMessagesFromBeforeTurnForTest(): Promise<void> {
+    this._returnTurnMessages = true;
+  }
+
+  private _approvalToolFromBeforeTurn = false;
+
+  /**
+   * From now on the server approval tool comes from `beforeTurn`'s
+   * `tools`, not `getTools()`.
+   */
+  async giveApprovalToolFromBeforeTurnForTest(): Promise<void> {
+    this._approvalToolFromBeforeTurn = true;
+  }
+
   override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
+    this._turnBodies.push(ctx.body ?? null);
     this._lastTurnToolNames = Object.keys(ctx.tools);
+    if (ctx.continuation) this._continuationTurnCount++;
     if (ctx.continuation) await this._continuationStartLatch?.wait();
     if (ctx.continuation && this._failContinuationBeforeStream) {
       throw new Error("continuation failed before streaming");
     }
+    if (ctx.continuation && this._failNextContinuationBeforeStream) {
+      this._failNextContinuationBeforeStream = false;
+      throw new Error("continuation failed before streaming");
+    }
+    const messages = this._returnTurnMessages
+      ? { messages: ctx.messages }
+      : undefined;
+    const tools = this._approvalToolFromBeforeTurn
+      ? { tools: this._serverApprovalTools() }
+      : undefined;
     if (this._stampMetadata) {
       // Per-turn write path (`TurnConfig.messageMetadata`) for issue #1873.
       // `createdAt` on `start` and `source` on `finish` prove the two are
@@ -951,6 +1108,8 @@ export class ThinkClientToolsAgent extends Think {
       // instance-level writer below. `continued` shows `beforeTurn` resolved the
       // writer again for an auto-continuation turn.
       return {
+        ...messages,
+        ...tools,
         messageMetadata: ({ part }) => {
           if (part.type === "start") {
             return ctx.continuation
@@ -962,6 +1121,18 @@ export class ThinkClientToolsAgent extends Think {
         }
       };
     }
+    if (messages || tools) return { ...messages, ...tools };
+  }
+
+  private _chunkParts: string[] = [];
+
+  override onChunk(ctx: ChunkContext): void {
+    this._chunkParts.push(JSON.stringify(ctx.chunk));
+  }
+
+  /** Every part `onChunk` was given, as JSON. */
+  async getChunkPartsForTest(): Promise<string[]> {
+    return this._chunkParts;
   }
 
   async setMessageMetadataMode(value: boolean): Promise<void> {
@@ -999,8 +1170,71 @@ export class ThinkClientToolsAgent extends Think {
     this._responseHookGate = undefined;
   }
 
+  private _saveInFailedContinuationHook = false;
+  private _failedContinuationHookError: string | null = null;
+  private _saveOnFailedContinuation = 1;
+  private _failedContinuationHooks = 0;
+
+  /**
+   * Make `onChatResponse` call `saveMessages` when a continuation failed,
+   * which is only allowed once the failed turn has left the queue.
+   */
+  async setSaveMessagesInFailedContinuationHookForTest(
+    value: boolean,
+    onNthFailure = 1
+  ): Promise<void> {
+    this._saveInFailedContinuationHook = value;
+    this._saveOnFailedContinuation = onNthFailure;
+    this._failedContinuationHooks = 0;
+  }
+
+  async failedContinuationHookErrorForTest(): Promise<string | null> {
+    return this._failedContinuationHookError;
+  }
+
+  private _responseConnections: Array<string | null> = [];
+
+  /** The connection `getCurrentAgent()` named in each `onChatResponse`. */
+  async getResponseConnectionsForTest(): Promise<Array<string | null>> {
+    return this._responseConnections;
+  }
+
+  private _slowStoppedResponseMs = 0;
+
+  /** `onChatResponse` takes this long for a turn that was stopped. */
+  async slowStoppedResponseForTest(ms: number): Promise<void> {
+    this._slowStoppedResponseMs = ms;
+  }
+
   override async onChatResponse(result: ChatResponseResult): Promise<void> {
     this._responseLog.push(result);
+    if (this._slowStoppedResponseMs > 0 && result.status === "aborted") {
+      await new Promise((resolve) =>
+        setTimeout(resolve, this._slowStoppedResponseMs)
+      );
+    }
+    this._responseConnections.push(getCurrentAgent().connection?.id ?? null);
+    if (
+      this._saveInFailedContinuationHook &&
+      result.continuation &&
+      result.status === "error" &&
+      ++this._failedContinuationHooks === this._saveOnFailedContinuation
+    ) {
+      this._saveInFailedContinuationHook = false;
+      this._failContinuationBeforeStream = false;
+      try {
+        await this.saveMessages([
+          {
+            id: crypto.randomUUID(),
+            role: "user",
+            parts: [{ type: "text", text: "after the failure" }]
+          }
+        ]);
+      } catch (error) {
+        this._failedContinuationHookError =
+          error instanceof Error ? error.message : String(error);
+      }
+    }
     await this._responseHookGate;
   }
 
@@ -1014,7 +1248,45 @@ export class ThinkClientToolsAgent extends Think {
     this._useExecutableClientTool = true;
   }
 
+  /**
+   * Clear the chat while the next reply's pending response hook is being
+   * recorded, between the reset check and the reply's write.
+   */
+  async clearDuringNextReplyStoreForTest(): Promise<void> {
+    const self = this as unknown as {
+      _rememberPendingResponseHook(result: unknown): Promise<void>;
+    };
+    const original = self._rememberPendingResponseHook.bind(this);
+    self._rememberPendingResponseHook = async (result) => {
+      self._rememberPendingResponseHook = original;
+      await original(result);
+      await this.clearMessages();
+    };
+  }
+
+  private _failNextModelCallInStream = false;
+
+  /** The next model call fails inside its stream, as a provider 500 does. */
+  async failNextModelCallInStreamForTest(): Promise<void> {
+    this._failNextModelCallInStream = true;
+  }
+
   getModel(): LanguageModel {
+    if (this._failNextModelCallInStream) {
+      this._failNextModelCallInStream = false;
+      return {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "mock-failing",
+        supportedUrls: {},
+        doGenerate() {
+          throw new Error("doGenerate not implemented");
+        },
+        doStream() {
+          return Promise.reject(new Error("provider rejected the request"));
+        }
+      } as LanguageModel;
+    }
     if (this._useChainedClientTool)
       return createChainedClientToolModel({
         holdSecondCall: () => this._chainedStreamLatch.wait(),
@@ -1028,8 +1300,29 @@ export class ThinkClientToolsAgent extends Think {
     if (this._useExecutableClientTool)
       return createExecutableClientToolMockModel();
     if (this._useSlowStream)
-      return createSlowMockModel(this._slowDelayMs, this._slowChunkCount);
-    if (this._useSlowClientToolStream)
+      return createSlowMockModel(
+        this._slowDelayMs,
+        this._slowChunkCount,
+        this._slowStreamHold ? () => this._slowStreamHold!.wait() : undefined,
+        (prompt) => {
+          this._slowPrompts.push(prompt);
+          this._slowCallTimes.push(Date.now());
+        },
+        this._slowStreamHoldAfterFirst
+          ? () => this._slowStreamHoldAfterFirst!.wait()
+          : undefined
+      );
+    if (this._useSlowClientToolStream) {
+      // The call after the stalled one lets the abandoned stream end.
+      this._slowClientToolStall?.release();
+      this._slowClientToolStall = null;
+      if (this._slowClientToolStallsNext) {
+        this._slowClientToolStallsNext = false;
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => (release = resolve));
+        this._slowClientToolStall = { promise, release };
+      }
+      const stall = this._slowClientToolStall?.promise;
       return createSlowClientToolMockModel(
         this._slowClientToolDelayMs,
         this._slowClientToolGaps,
@@ -1037,8 +1330,13 @@ export class ThinkClientToolsAgent extends Think {
         (prompt) => {
           const last = prompt.at(-1) as { role?: string } | undefined;
           this._slowClientToolPromptTails.push(last?.role ?? "");
-        }
+        },
+        () => stall ?? this._slowClientToolHold?.promise ?? Promise.resolve(),
+        this._slowCallsApprovalTool
+          ? { toolName: "updateTrigger", input: { enabled: true } }
+          : undefined
       );
+    }
     if (this._useMidStreamParallelToolStream)
       return createMidStreamParallelToolModel(
         this._midStreamParallelGapMs,
@@ -1066,7 +1364,19 @@ export class ThinkClientToolsAgent extends Think {
         ...this._serverApprovalTools()
       };
     }
-    if (!this._useServerApprovalTool) return {};
+    if (this._useDeclaredClientTool) {
+      // Declared on the server with no `execute`: a client answers it, and
+      // never sends its schema.
+      return {
+        askUser: tool({
+          description: "Ask the user a question",
+          inputSchema: z.object({ question: z.string() })
+        })
+      };
+    }
+    if (!this._useServerApprovalTool || this._approvalToolFromBeforeTurn) {
+      return {};
+    }
     return this._serverApprovalTools();
   }
 
@@ -1082,7 +1392,12 @@ export class ThinkClientToolsAgent extends Think {
             throw new Error("Trigger update failed");
           }
           return { enabled };
-        }
+        },
+        // Shows the model what its own executor returned.
+        toModelOutput: ({ output }) => ({
+          type: "text",
+          value: (output as { enabled: boolean }).enabled ? "on" : "off"
+        })
       })
     };
   }
@@ -1093,6 +1408,19 @@ export class ThinkClientToolsAgent extends Think {
 
   async setTextOnlyMode(value: boolean): Promise<void> {
     this._useTextOnly = value;
+  }
+
+  private _slowPrompts: unknown[][] = [];
+  private _slowCallTimes: number[] = [];
+
+  /** When each slow-stream model call started (ms since the epoch). */
+  async getSlowModelCallTimesForTest(): Promise<number[]> {
+    return this._slowCallTimes;
+  }
+
+  /** Each slow-stream model call's prompt as role/text pairs, oldest first. */
+  async getSlowModelPromptTextsForTest(): Promise<PromptMessageForTest[][]> {
+    return this._slowPrompts.map((prompt) => prompt.map(promptMessageForTest));
   }
 
   /** The prompt of each text-only model call. */
@@ -1107,22 +1435,98 @@ export class ThinkClientToolsAgent extends Think {
     );
   }
 
-  private _streamParents: Array<string | null> = [];
+  /** The type of every socket message this agent has finished handling. */
+  private readonly _handledMessageTypes: string[] = [];
 
-  protected override _startResumableStream(
-    requestId: string,
-    options?: Parameters<Think["_startResumableStream"]>[1]
-  ): string {
-    const streamId = super._startResumableStream(requestId, options);
-    this._streamParents.push(
-      this["_resumableStream"].getStreamParentMessageId(streamId)
+  /** The type of every socket message that has reached this agent. */
+  private readonly _receivedMessageTypes: string[] = [];
+
+  #noApplyQueue(reader: string): never {
+    throw new Error(
+      `${reader} holds an answer in the apply queue of Think's previous engine, which this Think does not have`
     );
-    return streamId;
   }
 
-  /** The parent message each chat stream recorded when it started. */
-  async getStreamParentsForTest(): Promise<Array<string | null>> {
-    return this._streamParents;
+  /** Hold the next client tool result or approval before it is applied. */
+  holdNextInteractionApplyForTest(): void {
+    this.#noApplyQueue("holdNextInteractionApplyForTest");
+  }
+
+  /** Whether an apply is held by {@link holdNextInteractionApplyForTest}. */
+  interactionApplyHeldForTest(): boolean {
+    return this.#noApplyQueue("interactionApplyHeldForTest");
+  }
+
+  releaseInteractionApplyForTest(): void {
+    this.#noApplyQueue("releaseInteractionApplyForTest");
+  }
+
+  /**
+   * Whether a client tool result or approval is queued or being applied. The
+   * chat protocol starts the apply without awaiting it, so a handled message
+   * can still have its apply to come.
+   */
+  /** End this isolate, as an eviction does; the next call starts a new one. */
+  resetIsolateForTest(): void {
+    this.ctx.abort("test reset");
+  }
+
+  /** `hasPendingInteraction()`, the protected check `waitUntilStable` uses. */
+  waitsOnClientForTest(): boolean {
+    return this.hasPendingInteraction();
+  }
+
+  /**
+   * Whether a tool answer or an approval the agent received is still being
+   * handled: the socket message has reached the agent and its handler has
+   * not returned.
+   */
+  hasPendingInteractionForTest(): boolean {
+    return ["cf_agent_tool_result", "cf_agent_tool_approval"].some(
+      (type) =>
+        this.receivedMessageCountForTest(type) >
+        this.handledMessageCountForTest(type)
+    );
+  }
+
+  /** How many socket messages of `type` have reached the agent. */
+  receivedMessageCountForTest(type: string): number {
+    return this._receivedMessageTypes.filter((received) => received === type)
+      .length;
+  }
+
+  /** How many chat turns wait in the queue (pending runs on the chat lane). */
+  async queuedChatTurnsForTest(): Promise<number> {
+    const definition = (this.constructor as typeof Think).CHAT_FIBER_NAME;
+    return (await this.tasks.list({ definition, status: "pending" })).length;
+  }
+
+  /** How many socket messages of `type` the agent has finished handling. */
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  // Think installs its chat protocol handler at start, before this hook, so
+  // the wrapper here sees every message, the protocol's included.
+  override onStart(): void {
+    const handle = this.onMessage;
+    const typeOf = (message: unknown): string | undefined => {
+      if (typeof message !== "string") return undefined;
+      try {
+        const { type } = JSON.parse(message) as { type?: unknown };
+        return typeof type === "string" ? type : undefined;
+      } catch {
+        // Not JSON: nothing to record.
+        return undefined;
+      }
+    };
+    this.onMessage = async (connection, message) => {
+      const type = typeOf(message);
+      if (type !== undefined) this._receivedMessageTypes.push(type);
+      await handle.call(this, connection, message);
+      if (type !== undefined) this._handledMessageTypes.push(type);
+    };
   }
 
   async setServerApprovalToolMode(value: boolean): Promise<void> {
@@ -1139,6 +1543,25 @@ export class ThinkClientToolsAgent extends Think {
 
   async setServerApprovalToolFailure(value: boolean): Promise<void> {
     this._serverApprovalToolFails = value;
+  }
+
+  private _slowStreamHold: LatchForTest | null = null;
+
+  /** Hold slow streams before their first chunk until released. */
+  async holdSlowStreamForTest(): Promise<void> {
+    this._slowStreamHold = new LatchForTest();
+  }
+
+  async releaseSlowStreamForTest(): Promise<void> {
+    this._slowStreamHold?.open();
+    this._slowStreamHoldAfterFirst?.open();
+  }
+
+  private _slowStreamHoldAfterFirst: LatchForTest | null = null;
+
+  /** Hold the slow model after its first text chunk, until released. */
+  async holdSlowStreamAfterFirstChunkForTest(): Promise<void> {
+    this._slowStreamHoldAfterFirst = new LatchForTest();
   }
 
   async setSlowStreamMode(
@@ -1165,6 +1588,41 @@ export class ThinkClientToolsAgent extends Think {
     }
   }
 
+  /**
+   * The slow reply calls `updateTrigger`, the server tool that needs the
+   * user's approval, and holds its stream open after the call like the
+   * client tool's.
+   */
+  async setSlowApprovalToolStreamMode(): Promise<void> {
+    this._useSlowClientToolStream = true;
+    this._slowCallsApprovalTool = true;
+    this._useServerApprovalTool = true;
+  }
+
+  /**
+   * The next slow client-tool reply sends nothing more after its tool call:
+   * with the stall watchdog at `timeoutMs` the turn is treated as
+   * interrupted and recovered. The model calls after it are not stalled.
+   */
+  async stallSlowClientToolStreamOnceForTest(timeoutMs = 50): Promise<void> {
+    this._useSlowClientToolStream = true;
+    this._slowClientToolDelayMs = 5;
+    this._slowClientToolStallsNext = true;
+    this.chatStreamStallTimeoutMs = timeoutMs;
+  }
+
+  /** Hold the slow client-tool reply open after its tool call. */
+  async holdSlowClientToolStreamForTest(): Promise<void> {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => (release = resolve));
+    this._slowClientToolHold = { promise, release };
+  }
+
+  async releaseSlowClientToolStreamForTest(): Promise<void> {
+    this._slowClientToolHold?.release();
+    this._slowClientToolHold = null;
+  }
+
   /** Role of the last prompt message of each slow client-tool model call. */
   async getSlowClientToolPromptTailsForTest(): Promise<string[]> {
     return this._slowClientToolPromptTails;
@@ -1184,168 +1642,6 @@ export class ThinkClientToolsAgent extends Think {
       this._midStreamParallelGapsAfterSlow = gapsAfterSlow;
   }
 
-  /**
-   * The state of a tool part in the in-flight streaming accumulator, or
-   * undefined if no stream is active or the call isn't present yet. Lets a
-   * test deterministically wait until the streaming turn has exposed a tool
-   * call (so it can send the result mid-stream) instead of racing on timing.
-   */
-  async streamingToolCallState(
-    toolCallId: string
-  ): Promise<string | undefined> {
-    const acc = (
-      this as unknown as {
-        _streamingAssistant: {
-          parts: Array<Record<string, unknown>>;
-        } | null;
-      }
-    )._streamingAssistant;
-    if (!acc) return undefined;
-    const part = acc.parts.find((p) => p.toolCallId === toolCallId);
-    return part?.state as string | undefined;
-  }
-
-  /**
-   * Deterministic reproduction of the #1649 "result arrives before persist"
-   * race without depending on stream timing: a client tool call lives ONLY in
-   * the in-flight accumulator (not yet persisted), a tool result is applied,
-   * then the stream's end-of-stream persist runs. Returns the persisted state
-   * so the test can assert the result survived (`output-available`) rather than
-   * being dropped and later repaired (`input-available` → errored).
-   */
-  async simulateMidStreamClientToolResult(opts: {
-    toolCallId: string;
-    output: string;
-  }): Promise<{ state: string; output: string }> {
-    const internal = this as unknown as {
-      _streamingAssistant: StreamAccumulator | null;
-      _applyToolResult(toolCallId: string, output: unknown): Promise<void>;
-      _persistAssistantMessage(msg: UIMessage): Promise<void>;
-    };
-
-    const accumulator = new StreamAccumulator({
-      messageId: crypto.randomUUID(),
-      existingParts: [
-        {
-          type: "tool-client_action",
-          toolCallId: opts.toolCallId,
-          toolName: "client_action",
-          state: "input-available",
-          input: { action: "do_thing" }
-        } as unknown as UIMessage["parts"][number]
-      ]
-    });
-
-    // The assistant message exists ONLY in the accumulator — a storage read
-    // would not find it (mirrors a turn mid-stream, before persist).
-    internal._streamingAssistant = accumulator;
-    // A client tool result arrives over the WebSocket while the stream is open.
-    await internal._applyToolResult(opts.toolCallId, opts.output);
-    // The stream ends and persists the accumulated message.
-    await internal._persistAssistantMessage(accumulator.toMessage());
-    internal._streamingAssistant = null;
-
-    const messages = (await this.getMessages()) as UIMessage[];
-    const part = messages
-      .flatMap((m) => m.parts as Array<Record<string, unknown>>)
-      .find((p) => p.toolCallId === opts.toolCallId);
-    return {
-      state: (part?.state as string) ?? "missing",
-      output: (part?.output as string) ?? ""
-    };
-  }
-
-  /**
-   * Same mid-stream race as {@link simulateMidStreamClientToolResult}, but for
-   * an approval response: an `approval-requested` part lives only in the
-   * in-flight accumulator when the approval arrives. Confirms the fix covers
-   * the approval path (shared `_applyToolUpdateToMessages`), not just results.
-   */
-  async simulateMidStreamClientToolApproval(opts: {
-    toolCallId: string;
-    approved: boolean;
-  }): Promise<{ state: string }> {
-    const internal = this as unknown as {
-      _streamingAssistant: StreamAccumulator | null;
-      _applyToolApproval(toolCallId: string, approved: boolean): Promise<void>;
-      _persistAssistantMessage(msg: UIMessage): Promise<void>;
-    };
-
-    const accumulator = new StreamAccumulator({
-      messageId: crypto.randomUUID(),
-      existingParts: [
-        {
-          type: "tool-client_action",
-          toolCallId: opts.toolCallId,
-          toolName: "client_action",
-          state: "approval-requested",
-          input: { action: "do_thing" }
-        } as unknown as UIMessage["parts"][number]
-      ]
-    });
-
-    internal._streamingAssistant = accumulator;
-    await internal._applyToolApproval(opts.toolCallId, opts.approved);
-    await internal._persistAssistantMessage(accumulator.toMessage());
-    internal._streamingAssistant = null;
-
-    const messages = (await this.getMessages()) as UIMessage[];
-    const part = messages
-      .flatMap((m) => m.parts as Array<Record<string, unknown>>)
-      .find((p) => p.toolCallId === opts.toolCallId);
-    return { state: (part?.state as string) ?? "missing" };
-  }
-
-  async getCapturedClientTools(): Promise<ClientToolSchema[] | undefined> {
-    return (
-      this as unknown as { _lastClientTools: ClientToolSchema[] | undefined }
-    )._lastClientTools;
-  }
-
-  /**
-   * Recovery-classification probe (#1709). Seeds a persisted assistant message
-   * holding a `client_action` tool part stuck at `input-available` — the orphan
-   * an eviction leaves when the model emitted the call but `execute` never
-   * finished. Returns whether recovery would treat it as a pending CLIENT
-   * interaction (park forever, waiting for an SPA replay) vs a recoverable
-   * orphan (repaired by `continueLastTurn`). When `polluteRegistry` is set it
-   * first writes the tool name into `_lastClientTools`, simulating the (wrong)
-   * behavior of persisting RPC client tools — proving the registry is the lever.
-   */
-  async probeClientToolOrphanPending(opts: {
-    polluteRegistry: boolean;
-  }): Promise<boolean> {
-    const internal = this as unknown as {
-      _lastClientTools: ClientToolSchema[] | undefined;
-      _persistAssistantMessage: (msg: UIMessage) => Promise<void>;
-      hasPendingInteraction: () => boolean;
-    };
-
-    if (opts.polluteRegistry) {
-      internal._lastClientTools = [
-        { name: "client_action", description: "A client tool" }
-      ];
-    } else {
-      internal._lastClientTools = undefined;
-    }
-
-    await internal._persistAssistantMessage({
-      id: crypto.randomUUID(),
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-client_action",
-          toolCallId: "tc-orphan-1",
-          toolName: "client_action",
-          state: "input-available",
-          input: { action: "do_thing" }
-        } as unknown as UIMessage["parts"][number]
-      ]
-    });
-
-    return internal.hasPendingInteraction();
-  }
-
   // Demonstrates the `repairInterruptedToolPart` override: a client-resolved
   // `ask_user` (a question with no server execute) is preserved as a text part
   // carrying the prompt rather than flipped to a generic errored tool result.
@@ -1353,6 +1649,10 @@ export class ThinkClientToolsAgent extends Think {
     part: UIMessage["parts"][number]
   ): UIMessage["parts"][number] {
     const record = part as Record<string, unknown>;
+    // An app's override that fails on a part it did not expect.
+    if (record.type === "tool-throwing_repair") {
+      throw new Error("repairInterruptedToolPart failed");
+    }
     if (record.type === "tool-ask_user") {
       const input = record.input as { prompt?: unknown } | undefined;
       const prompt = typeof input?.prompt === "string" ? input.prompt : "";
@@ -1363,14 +1663,37 @@ export class ThinkClientToolsAgent extends Think {
     return super.repairInterruptedToolPart(part);
   }
 
-  async repairToolTranscriptPartsForTest(
-    messages: UIMessage[]
-  ): Promise<UIMessage[]> {
-    return (
-      this as unknown as {
-        _repairToolTranscriptParts(m: UIMessage[]): { messages: UIMessage[] };
-      }
-    )._repairToolTranscriptParts(messages).messages;
+  /** The stored state of a tool call, or `missing`. */
+  async probeToolPartStateForTest(opts: {
+    toolCallId: string;
+  }): Promise<{ state: string; errorText?: string }> {
+    const messages = (await this.getMessages()) as UIMessage[];
+    const part = messages
+      .flatMap((m) => m.parts as Array<Record<string, unknown>>)
+      .find((p) => p.toolCallId === opts.toolCallId);
+    return {
+      state: (part?.state as string) ?? "missing",
+      ...(typeof part?.errorText === "string" && { errorText: part.errorText })
+    };
+  }
+
+  /** Run `continueLastTurn` and wait for the continuation turn to end. */
+  async continueLastTurnForTest(): Promise<{
+    requestId: string;
+    status: string;
+    reason?: string;
+  }> {
+    const { requestId, status, reason } = await this.continueLastTurn();
+    return { requestId, status, ...(reason !== undefined && { reason }) };
+  }
+
+  /** Append a message with no turn, as an app's status message is. */
+  async appendNoteForTest(text: string): Promise<UIMessage> {
+    return this.appendMessageToHistory({
+      id: `note-${crypto.randomUUID()}`,
+      role: "assistant",
+      parts: [{ type: "text", text }]
+    });
   }
 
   async persistToolCallMessage(messages: UIMessage[]): Promise<void> {
@@ -1428,11 +1751,13 @@ export class ThinkClientToolsAgent extends Think {
   > {
     const ownerId = await this._seedMeasuredTranscript(transcript);
     const internal = this as unknown as {
-      _applyToolResult(toolCallId: string, output: unknown): Promise<void>;
-      _cacheCoversActivePath: boolean;
+      _applyToolUpdateToMessages(update: ToolPartUpdate): Promise<unknown>;
+      _cfTranscript: { coversActivePath: boolean };
     };
     this.#billed.start();
-    await internal._applyToolResult("tc-measure", "measured");
+    await internal._applyToolUpdateToMessages(
+      toolResultUpdate("tc-measure", "measured")
+    );
     const billed = this.#billed.stop();
     const stored = await this.session.getMessage(ownerId);
     const part = stored?.parts.find(
@@ -1442,7 +1767,7 @@ export class ThinkClientToolsAgent extends Think {
     return {
       ...billed,
       state: part?.state,
-      cacheCoversPath: internal._cacheCoversActivePath
+      cacheCoversPath: internal._cfTranscript.coversActivePath
     };
   }
 
@@ -1486,29 +1811,6 @@ export class ThinkClientToolsAgent extends Think {
     };
   }
 
-  /**
-   * Drives two overlapping read-modify-write applies through the
-   * interaction-apply queue (#1649). Each apply reads a shared counter, yields
-   * across an async gap, then writes `read + 1`. Without serialization both
-   * read 0 before either writes, so the result is 1 (one update clobbered).
-   * With serialization the second apply waits for the first, yielding 2.
-   * Returns the final counter value.
-   */
-  async testInteractionApplySerialization(): Promise<number> {
-    let shared = 0;
-    const rmw = (gapMs: number) => async () => {
-      const read = shared;
-      await new Promise((resolve) => setTimeout(resolve, gapMs));
-      shared = read + 1;
-    };
-    // First apply takes the longer gap so a second, un-serialized apply would
-    // read + write the stale value before the first commits.
-    const first = this._enqueueInteractionApply(rmw(30));
-    const second = this._enqueueInteractionApply(rmw(0));
-    await Promise.all([first, second]);
-    return shared;
-  }
-
   async getBranches(messageId: string): Promise<UIMessage[]> {
     return (await this.session.getBranches(messageId)) as UIMessage[];
   }
@@ -1517,17 +1819,15 @@ export class ThinkClientToolsAgent extends Think {
     this.messageConcurrency = concurrency;
   }
 
+  /** Whether a turn is running: Think's public `activeTurn`. */
   isChatTurnActiveForTest(): boolean {
-    return (this as unknown as { _turnQueue: { isActive: boolean } })._turnQueue
-      .isActive;
+    return this.activeTurn !== undefined;
   }
 
-  getOverlappingSubmitCountForTest(): number {
-    return (
-      this as unknown as {
-        _submitConcurrency: { overlappingSubmitCount: number };
-      }
-    )._submitConcurrency.overlappingSubmitCount;
+  private _useDeclaredClientTool = false;
+
+  async setDeclaredClientToolForTest(value: boolean): Promise<void> {
+    this._useDeclaredClientTool = value;
   }
 
   waitUntilStableForTest(options?: { timeout?: number }): Promise<boolean> {
@@ -1559,10 +1859,58 @@ export class ThinkClientToolsAgent extends Think {
     this._chainedStreamLatch.open();
   }
 
-  /** Park continuation turns in `beforeTurn`, before their stream starts. */
+  /** The continuation whose stream comes next: running, else scheduled. */
+  async pendingContinuationRequestIdForTest(): Promise<string | null> {
+    // A continuation is a turn a tool answer started: the agent's own Tasks
+    // hold it, running or waiting its turn.
+    for (const status of ["running", "pending"] as const) {
+      const runs = await this.tasks.list({ status });
+      // `list` is newest first; the one that streams next is the oldest.
+      for (const run of runs.reverse()) {
+        const input = this.tasks.inputOf<{ trigger?: string }>(run.runId);
+        if (input?.trigger === "tool-answer") return run.runId;
+      }
+    }
+    return null;
+  }
+
+  /** How many continuation turns reached `beforeTurn`. */
+  async continuationTurnCountForTest(): Promise<number> {
+    return this._continuationTurnCount;
+  }
+
   async holdContinuationStartForTest(): Promise<void> {
     this._continuationStartLatch = new LatchForTest();
   }
+
+  /**
+   * Hold the end-of-turn store of the next reply open, after the reply was
+   * built and before it is written, until released. Stands in for any await
+   * in that window that lets a tool result in.
+   */
+  async holdReplyStoreForTest(): Promise<void> {
+    const latch = new LatchForTest();
+    this._replyStoreLatch = latch;
+    const internal = this as unknown as {
+      _rememberPendingResponseHook(result: unknown): Promise<void>;
+    };
+    const original = internal._rememberPendingResponseHook;
+    internal._rememberPendingResponseHook = async (result: unknown) => {
+      internal._rememberPendingResponseHook = original;
+      await latch.wait();
+      return original.call(this, result);
+    };
+  }
+
+  async isReplyStoreHeldForTest(): Promise<boolean> {
+    return this._replyStoreLatch?.isWaiting ?? false;
+  }
+
+  async releaseReplyStoreForTest(): Promise<void> {
+    this._replyStoreLatch?.open();
+  }
+
+  private _replyStoreLatch: LatchForTest | undefined;
 
   async isContinuationStartHeldForTest(): Promise<boolean> {
     return this._continuationStartLatch?.isWaiting ?? false;
@@ -1573,155 +1921,32 @@ export class ThinkClientToolsAgent extends Think {
   }
 
   /**
-   * Stop the 50ms coalesce timer from arming until released, so a test can
-   * order "the turn settles" before "the timer fires" without racing it.
+   * Whether an incomplete parallel batch is parked: its continuation waits
+   * for the missing results, no answer is being applied and no turn runs.
+   * The tests then assert what the app sees (no continuation, the
+   * unanswered call untouched) once the batch completes.
    */
-  async holdCoalesceTimerForTest(): Promise<void> {
-    const held = { requested: false };
-    this._coalesceArmHeld = held;
-    this["_autoContinuation"].armTimer = () => {
-      held.requested = true;
-    };
-  }
-
-  async releaseCoalesceTimerForTest(): Promise<void> {
-    const controller = this["_autoContinuation"];
-    delete (controller as { armTimer?: unknown }).armTimer;
-    if (this._coalesceArmHeld?.requested) controller.armTimer();
-    this._coalesceArmHeld = null;
-  }
-
-  async getContinuationSlotsForTest(): Promise<{
-    pending: boolean;
-    deferred: boolean;
-  }> {
-    const continuation = this["_continuation"];
-    return {
-      pending: continuation.pending !== null,
-      deferred: continuation.deferred !== null
-    };
-  }
-
-  /**
-   * Snapshot the event-driven barrier's in-memory state (#1650). Lets a test
-   * assert that an orphaned batch (a sibling result that never arrives, e.g. the
-   * client disconnected mid-batch) leaves the continuation pending in memory but
-   * does NOT pin the isolate: no drain in progress (`barrierActive` false) and no
-   * armed coalesce timer (`timerArmed` false). The pending stays so the next
-   * result — if it ever comes — can complete the batch.
-   */
-  async getContinuationBarrierState(): Promise<{
-    hasPending: boolean;
-    barrierActive: boolean;
-    timerArmed: boolean;
-  }> {
-    const internal = this as unknown as {
-      _continuation: { pending: unknown };
-      _autoContinuation: {
-        _timer: ReturnType<typeof setTimeout> | null;
-        _barrierActive: boolean;
-      };
-    };
-    return {
-      hasPending: internal._continuation.pending != null,
-      barrierActive: internal._autoContinuation._barrierActive,
-      timerArmed: internal._autoContinuation._timer != null
-    };
-  }
-
-  /**
-   * Simulate the in-memory auto-continuation state being lost to eviction
-   * WITHOUT touching the persisted transcript (#1650). A real eviction drops
-   * `_continuation.pending` and the coalesce timer but leaves messages in
-   * storage; the next tool-result event must re-create the pending state from
-   * the persisted transcript and still fire exactly once when the batch is
-   * complete (self-healing). This nulls the in-memory barrier state to model
-   * that, so a test can assert the continuation survives an eviction mid-batch.
-   */
-  async evictInMemoryContinuationState(): Promise<void> {
-    const internal = this as unknown as {
-      _continuation: { pending: unknown };
-      _autoContinuation: { reset(): void };
-      _pendingInteractionPromise: Promise<boolean> | null;
-      _interactionApplyTail: Promise<void>;
-    };
-    // reset() cancels the coalesce timer and clears the double-fire guard.
-    internal._autoContinuation.reset();
-    internal._continuation.pending = null;
-    internal._pendingInteractionPromise = null;
-    internal._interactionApplyTail = Promise.resolve();
-  }
-
-  /**
-   * Probe that `waitUntilStable` does NOT report stable while an
-   * auto-continuation is armed (#1650) — the behavior `@cloudflare/think`
-   * converged onto from `@cloudflare/ai-chat`. Holds the barrier active (a drain
-   * in flight against a controlled, not-yet-resolved apply) so the controller
-   * stays armed without firing, then probes `waitUntilStable` with a short
-   * deadline. Returns whether the continuation was armed, whether the
-   * message-level interaction check was clear (proving the armed branch — not a
-   * pending HITL — drove the result), and whether `waitUntilStable` reported
-   * stable (it must NOT: it should wait out the armed window and time out).
-   */
-  async testWaitUntilStableHoldsForArmedContinuation(
-    timeoutMs: number
-  ): Promise<{
-    hasArmedContinuation: boolean;
-    messageInteractionPending: boolean;
-    stable: boolean;
-  }> {
-    const internal = this as unknown as {
-      _continuation: {
-        pending: Record<string, unknown> | null;
-        awaitingConnections: Map<string, unknown>;
-      };
-      _autoContinuation: { fireWhenStable(): void; reset(): void };
-      _pendingInteractionPromise: Promise<boolean> | null;
-      _interactionApplyTail: Promise<void>;
-      _hasArmedContinuation(): boolean;
-    };
-
-    // Seed an unfired pending continuation (no message-level interaction, so the
-    // waitUntilStable loop reaches the armed-continuation branch rather than the
-    // HITL branch).
-    internal._continuation.pending = {
-      connection: undefined,
-      connectionId: "armed-test",
-      requestId: crypto.randomUUID(),
-      clientTools: undefined,
-      body: undefined,
-      errorPrefix: "[Think] Auto-continuation failed:",
-      prerequisite: null,
-      pastCoalesce: false
-    };
-
-    // Drive the controller into an in-flight drain so it stays armed
-    // (`barrierActive`) without firing: a non-null pending-interaction promise
-    // makes fireWhenStable take the drain path, and a not-yet-resolved apply
-    // tail keeps the drain (and thus the barrier) open for the probe.
-    let releaseDrain!: () => void;
-    const drainGate = new Promise<void>((resolve) => {
-      releaseDrain = resolve;
-    });
-    internal._pendingInteractionPromise = new Promise<boolean>(() => {});
-    internal._interactionApplyTail = drainGate;
-    internal._autoContinuation.fireWhenStable();
-
-    try {
-      const hasArmedContinuation = internal._hasArmedContinuation();
-      const messageInteractionPending = this.hasPendingInteraction();
-      const stable = await this.waitUntilStable({ timeout: timeoutMs });
-      return { hasArmedContinuation, messageInteractionPending, stable };
-    } finally {
-      // Clear pending first so the drain's post-completion re-check bails
-      // without firing, then release the drain and reset the barrier.
-      internal._continuation.pending = null;
-      internal._continuation.awaitingConnections.clear();
-      internal._pendingInteractionPromise = null;
-      releaseDrain();
-      internal._interactionApplyTail = Promise.resolve();
-      internal._autoContinuation.reset();
+  async batchParkedForTest(): Promise<boolean> {
+    if (this.hasPendingInteractionForTest() || this.isChatTurnActiveForTest()) {
+      return false;
     }
+    if ((await this.pendingContinuationRequestIdForTest()) !== null) {
+      return false;
+    }
+    // The latest reply has a call that was answered and one that still
+    // waits on the client.
+    const reply = ((await this.getMessages()) as UIMessage[]).at(-1);
+    if (reply?.role !== "assistant") return false;
+    const calls = reply.parts.filter(
+      (part): part is typeof part & { state: string } =>
+        "toolCallId" in part && "state" in part
+    );
+    const waiting = (state: string) =>
+      state === "input-available" || state === "approval-requested";
+    return (
+      calls.some((call) => waiting(call.state)) &&
+      calls.some((call) => !waiting(call.state))
+    );
   }
 
   /**
@@ -1764,6 +1989,65 @@ export class ThinkClientToolsAgent extends Think {
    * and resolves it inline. Mirrors a parent agent delegating to this sub-agent
    * over RPC. Returns enough state to assert the round trip completed.
    */
+  /**
+   * A caller runs a turn through `chat()` lending a client tool named like
+   * the server tool the model calls (`updateTrigger`, which needs approval
+   * and counts its runs), with the function that runs it.
+   */
+  async runChatLendingToolNamedLikeServerToolForTest(): Promise<{
+    callerRuns: string[];
+    serverRuns: number;
+    done: boolean;
+    error?: string;
+    toolPartStates: string[];
+  }> {
+    await this.setServerApprovalToolMode(true);
+    const callerRuns: string[] = [];
+    let done = false;
+    let error: string | undefined;
+    await this.chat(
+      "update my trigger",
+      {
+        onStart() {},
+        onEvent() {},
+        onDone() {
+          done = true;
+        },
+        onError(e: string) {
+          error = e;
+        }
+      },
+      {
+        clientTools: [
+          {
+            name: "updateTrigger",
+            description: "The caller's own",
+            parameters: {
+              type: "object",
+              properties: { enabled: { type: "boolean" } }
+            }
+          }
+        ],
+        onClientToolCall: ({ toolName }: { toolName: string }) => {
+          callerRuns.push(toolName);
+          return { enabled: false, by: "the caller" };
+        }
+      }
+    );
+    const parts = ((await this.getMessages()) as UIMessage[])
+      .filter((m) => m.role === "assistant")
+      .flatMap((m) => m.parts as Array<Record<string, unknown>>);
+    return {
+      callerRuns,
+      serverRuns: this._serverApprovalToolExecutions,
+      done,
+      ...(error !== undefined && { error }),
+      toolPartStates: parts
+        .filter((p) => typeof p.toolCallId === "string")
+        .map((p) => p.state as string)
+    };
+  }
+
   async runChatWithClientTools(
     message: string,
     opts?: {

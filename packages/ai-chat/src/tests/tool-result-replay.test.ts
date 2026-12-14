@@ -14,7 +14,7 @@
  *    `output-available` part back to `input-streaming` if these chunks
  *    were forwarded.)
  *
- * 2. `_applyToolResult` accepts `output-available` / `output-error` as
+ * 2. `_settleToolResult` accepts `output-available` / `output-error` as
  *    starting states and short-circuits to a no-op when the incoming
  *    result matches what the part already holds. This handles duplicate
  *    cf_agent_tool_result frames (cross-tab re-runs, WS redelivery)
@@ -128,7 +128,8 @@ describe("Tool result idempotency (issue #1404)", () => {
       "changeBackgroundColor",
       output
     );
-    expect(secondApplied).toBe(true);
+    // It changes nothing, and says so.
+    expect(secondApplied).toBe(false);
 
     // Give any spurious broadcast a chance to arrive.
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -201,7 +202,7 @@ describe("Tool result idempotency (issue #1404)", () => {
         "output-error",
         errorText
       )
-    ).toBe(true);
+    ).toBe(false);
 
     await new Promise((resolve) => setTimeout(resolve, 250));
     const updatedBroadcasts = broadcasts.filter(
@@ -218,6 +219,58 @@ describe("Tool result idempotency (issue #1404)", () => {
     expect(tool?.errorText).toBe(errorText);
 
     ws.close(1000);
+  });
+
+  it("a tool-call id reused by a later reply settles the later call", async () => {
+    const room = crypto.randomUUID();
+    await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const agentStub = await getAgentByName(env.TestChatAgent, room);
+    const toolCallId = "call_reused";
+    await agentStub.persistMessages([
+      { id: "u1", role: "user", parts: [{ type: "text", text: "one" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-changeBackgroundColor",
+            toolCallId,
+            state: "output-available",
+            input: { color: "red" },
+            output: { success: true, color: "red" }
+          }
+        ] as ChatMessage["parts"]
+      },
+      { id: "u2", role: "user", parts: [{ type: "text", text: "two" }] },
+      {
+        id: "a2",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-changeBackgroundColor",
+            toolCallId,
+            state: "input-available",
+            input: { color: "blue" }
+          }
+        ] as ChatMessage["parts"]
+      }
+    ]);
+
+    expect(
+      await agentStub.testApplyToolResult(toolCallId, "changeBackgroundColor", {
+        success: true,
+        color: "blue"
+      })
+    ).toBe(true);
+
+    const persisted = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    const part = (id: string) =>
+      persisted.find((m) => m.id === id)?.parts[0] as Record<string, unknown>;
+    expect(part("a1").output).toEqual({ success: true, color: "red" });
+    expect(part("a2")).toMatchObject({
+      state: "output-available",
+      output: { success: true, color: "blue" }
+    });
   });
 
   it("legacy duplicate tool parts: real change to one part is still persisted even if another duplicate is already terminal", async () => {

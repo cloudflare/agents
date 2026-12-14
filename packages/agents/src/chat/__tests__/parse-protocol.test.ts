@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseProtocolMessage } from "../parse-protocol";
+import { parseChatRequest, parseProtocolMessage } from "../parse-protocol";
 import { CHAT_MESSAGE_TYPES } from "../protocol";
 
 describe("parseProtocolMessage", () => {
@@ -50,6 +50,16 @@ describe("parseProtocolMessage", () => {
     const msg = { type: CHAT_MESSAGE_TYPES.CHAT_CLEAR };
     const event = parseProtocolMessage(JSON.stringify(msg));
     expect(event).toEqual({ type: "clear" });
+  });
+
+  it("parses a stop from a tab that waits on a continuation", () => {
+    const event = parseProtocolMessage(
+      JSON.stringify({
+        type: CHAT_MESSAGE_TYPES.CHAT_REQUEST_CANCEL,
+        continuation: true
+      })
+    );
+    expect(event).toEqual({ type: "cancel-continuation" });
   });
 
   it("parses cancel", () => {
@@ -176,5 +186,52 @@ describe("parseProtocolMessage", () => {
         JSON.stringify({ type: CHAT_MESSAGE_TYPES.MESSAGE_UPDATED })
       )
     ).toBeNull();
+  });
+});
+
+describe("parseChatRequest", () => {
+  it("splits messages, client tools and trigger from the custom body", () => {
+    expect(
+      parseChatRequest(
+        "r1",
+        JSON.stringify({
+          messages: [{ id: "u1", role: "user", parts: [] }],
+          clientTools: [{ name: "pick" }],
+          trigger: "regenerate-message",
+          extra: 1
+        })
+      )
+    ).toEqual({
+      requestId: "r1",
+      trigger: "regenerate-message",
+      messages: [{ id: "u1", role: "user", parts: [] }],
+      clientTools: [{ name: "pick" }],
+      body: { extra: 1 }
+    });
+  });
+
+  it("defaults the trigger to submit-message", () => {
+    const parsed = parseChatRequest("r1", JSON.stringify({ messages: [] }));
+    expect(parsed).toMatchObject({
+      trigger: "submit-message",
+      clientTools: undefined
+    });
+  });
+
+  it("rejects a missing body, invalid JSON and a body without messages", () => {
+    expect(parseChatRequest("r1", undefined)).toEqual({
+      requestId: "r1",
+      reason: "empty-body"
+    });
+    expect(parseChatRequest("r1", "")).toMatchObject({ reason: "empty-body" });
+    const invalid = parseChatRequest("r1", "{nope");
+    expect(invalid).toMatchObject({ reason: "invalid-json" });
+    expect("error" in invalid && invalid.error).toBeInstanceOf(SyntaxError);
+    expect(parseChatRequest("r1", JSON.stringify({ a: 1 }))).toMatchObject({
+      reason: "invalid-messages"
+    });
+    expect(parseChatRequest("r1", "null")).toMatchObject({
+      reason: "invalid-messages"
+    });
   });
 });

@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
-import type { UIMessage } from "ai";
+import { convertToModelMessages, type UIMessage } from "ai";
 import {
   repairInterruptedToolParts,
+  replyIsEmpty,
+  settleInterruptedReply,
+  streamChunksFinished,
+  stripTrailingReasoning,
   toolPartHasSettledResult
 } from "../repair-transcript";
 
@@ -50,6 +54,33 @@ describe("toolPartHasSettledResult", () => {
 });
 
 describe("repairInterruptedToolParts", () => {
+  it("drops an interrupted tool call when repairPart returns null", () => {
+    const messages = [
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Looking." },
+          {
+            type: "tool-search",
+            toolCallId: "tc1",
+            state: "input-streaming",
+            input: undefined
+          }
+        ]
+      } as unknown as ChatMessage
+    ];
+    const result = repairInterruptedToolParts(messages, {
+      repairPart: () => null
+    });
+    // The call is gone from the message and still counted as handled.
+    expect(result.messages[0].parts).toEqual([
+      { type: "text", text: "Looking." }
+    ]);
+    expect(result.removedToolCalls).toBe(1);
+    expect(result.toolCallIds).toEqual(["tc1"]);
+  });
+
   it("flips an interrupted (input-available) tool call to the repaired shape", () => {
     const messages = [
       toolMsg("a1", {
@@ -339,5 +370,435 @@ describe("repairInterruptedToolParts", () => {
     expect(result.toolCallIds).toEqual(["tc1", "tc3"]);
     // The settled one keeps identity; repaired ones are new objects.
     expect(result.messages[1]).toBe(messages[1]);
+  });
+});
+
+describe("settleInterruptedReply", () => {
+  const repairPart = (part: UIMessage["parts"][number]) =>
+    ({
+      ...part,
+      state: "output-error",
+      errorText: "interrupted"
+    }) as UIMessage["parts"][number];
+  const reply = (parts: unknown[]): UIMessage =>
+    ({ id: "a1", role: "assistant", parts }) as UIMessage;
+  const call = (name: string, state: string, extra: object = {}) => ({
+    type: `tool-${name}`,
+    toolCallId: `call-${name}`,
+    state,
+    input: {},
+    ...extra
+  });
+
+  it("errors a call no client is known to own", () => {
+    const settled = settleInterruptedReply(
+      reply([
+        { type: "text", text: "working" },
+        call("search", "input-available")
+      ]),
+      { repairPart, clientToolNames: new Set() }
+    );
+    expect(settled.parts[1]).toMatchObject({
+      state: "output-error",
+      errorText: "interrupted"
+    });
+  });
+
+  it("keeps a known client tool's call, approvals and settled results", () => {
+    const message = reply([
+      call("pick", "input-available"),
+      call("pay", "approval-requested"),
+      call("send", "approval-responded", { approval: { approved: true } }),
+      call("done", "output-available", { output: 1 })
+    ]);
+    expect(
+      settleInterruptedReply(message, {
+        repairPart,
+        clientToolNames: new Set(["pick"])
+      })
+    ).toBe(message);
+  });
+
+  it("errors a call whose input never finished streaming", () => {
+    const settled = settleInterruptedReply(
+      reply([call("search", "input-streaming")]),
+      { repairPart, clientToolNames: new Set(["search"]) }
+    );
+    expect(settled.parts[0]).toMatchObject({ state: "output-error" });
+  });
+});
+
+describe("streamChunksFinished", () => {
+  it("finds the finish chunk of a stream that ended", () => {
+    expect(
+      streamChunksFinished([
+        { body: JSON.stringify({ type: "start" }) },
+        { body: JSON.stringify({ type: "finish" }) }
+      ])
+    ).toBe(true);
+    expect(
+      streamChunksFinished([
+        { body: JSON.stringify({ type: "start" }) },
+        { body: "not json" }
+      ])
+    ).toBe(false);
+  });
+});
+
+const textMsg = (id: string, role: "assistant" | "user" = "user") =>
+  ({ id, role, parts: [{ type: "text", text: id }] }) as ChatMessage;
+
+describe("settleInterruptedReply, parts left streaming", () => {
+  it("closes the text and reasoning parts the cut left streaming", () => {
+    const message = {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: "Hm", state: "streaming" },
+        { type: "text", text: "Partial", state: "streaming" }
+      ]
+    } as ChatMessage;
+
+    const settled = settleInterruptedReply(message, {
+      repairPart: flipToError,
+      clientToolNames: new Set()
+    });
+
+    expect(settled.parts).toEqual([
+      { type: "reasoning", text: "Hm", state: "done" },
+      { type: "text", text: "Partial", state: "done" }
+    ]);
+  });
+
+  it("returns the same message when no part is streaming", () => {
+    const message = textMsg("a1", "assistant");
+    expect(
+      settleInterruptedReply(message, {
+        repairPart: flipToError,
+        clientToolNames: new Set()
+      })
+    ).toBe(message);
+  });
+});
+
+describe("replyIsEmpty", () => {
+  const assistant = (...parts: Array<Record<string, unknown>>) => ({
+    role: "assistant",
+    parts
+  });
+
+  it("is true for a reply with nothing to show and nothing to send", () => {
+    expect(replyIsEmpty(assistant())).toBe(true);
+    expect(replyIsEmpty(assistant({ type: "step-start" }))).toBe(true);
+    expect(
+      replyIsEmpty(
+        assistant({ type: "step-start" }, { type: "text", text: "" })
+      )
+    ).toBe(true);
+    expect(replyIsEmpty(assistant({ type: "reasoning", text: "" }))).toBe(true);
+  });
+
+  it("is false for anything a client shows or a request carries", () => {
+    expect(replyIsEmpty(assistant({ type: "text", text: "a" }))).toBe(false);
+    expect(replyIsEmpty(assistant({ type: "reasoning", text: "hm" }))).toBe(
+      false
+    );
+    expect(
+      replyIsEmpty(
+        assistant({
+          type: "tool-pick",
+          toolCallId: "c",
+          state: "input-available"
+        })
+      )
+    ).toBe(false);
+    expect(replyIsEmpty(assistant({ type: "data-progress", data: 1 }))).toBe(
+      false
+    );
+    expect(replyIsEmpty(assistant({ type: "source-url", url: "x" }))).toBe(
+      false
+    );
+    expect(replyIsEmpty(assistant({ type: "file", url: "x" }))).toBe(false);
+  });
+
+  it("is false for a user message", () => {
+    expect(replyIsEmpty({ role: "user", parts: [] })).toBe(false);
+  });
+});
+
+describe("stripTrailingReasoning", () => {
+  const step = { type: "step-start" };
+  const reasoning = (text = "Let me think") => ({
+    type: "reasoning",
+    text,
+    state: "done",
+    providerMetadata: { anthropic: { signature: "sig" } }
+  });
+  const text = (value = "Answer") => ({ type: "text", text: value });
+  const tool = {
+    type: "tool-pick",
+    toolCallId: "call-1",
+    state: "output-available",
+    input: {},
+    output: 1
+  };
+  const assistant = (...parts: Array<Record<string, unknown>>) =>
+    ({
+      id: "a1",
+      role: "assistant",
+      parts: parts as unknown as ChatMessage["parts"]
+    }) as ChatMessage;
+  const types = (message: ChatMessage) => message.parts.map((p) => p.type);
+
+  /**
+   * The last block the provider is sent for this reply. The Anthropic
+   * provider joins consecutive assistant messages, so this is the last part
+   * of the last assistant message `convertToModelMessages` makes.
+   */
+  async function finalAssistantBlock(message: ChatMessage) {
+    const model = await convertToModelMessages([
+      { id: "u1", role: "user", parts: [{ type: "text", text: "q" }] },
+      message,
+      { id: "u2", role: "user", parts: [{ type: "text", text: "next" }] }
+    ]);
+    const last = model.filter((m) => m.role === "assistant").at(-1);
+    return Array.isArray(last?.content) ? last.content.at(-1)?.type : undefined;
+  }
+
+  it("removes an empty text part with the reasoning in front of it", () => {
+    // Cut off between `text-start` and the first delta. A continuation
+    // would write its answer into the empty part, in front of its own
+    // reasoning.
+    const emptyText = { type: "text", text: "", state: "streaming" };
+    expect(
+      types(stripTrailingReasoning(assistant(step, reasoning(), emptyText)))
+    ).toEqual([]);
+    expect(
+      types(
+        stripTrailingReasoning(
+          assistant(step, tool, step, reasoning(), emptyText)
+        )
+      )
+    ).toEqual(["step-start", "tool-pick"]);
+  });
+
+  it("leaves a reply cut off in its reasoning with no parts", () => {
+    const stripped = stripTrailingReasoning(assistant(step, reasoning()));
+    expect(stripped.parts).toEqual([]);
+    expect(replyIsEmpty(stripped)).toBe(true);
+  });
+
+  it("removes a last step that holds only reasoning", async () => {
+    const message = assistant(step, tool, step, reasoning());
+    // As stored, the request's last assistant block is the reasoning.
+    expect(await finalAssistantBlock(message)).toBe("reasoning");
+
+    const stripped = stripTrailingReasoning(message);
+    expect(types(stripped)).toEqual(["step-start", "tool-pick"]);
+    expect(await finalAssistantBlock(stripped)).toBe("tool-call");
+  });
+
+  it("leaves a reply of reasoning alone with no parts, which sends nothing", async () => {
+    const stripped = stripTrailingReasoning(assistant(step, reasoning()));
+    expect(stripped.parts).toEqual([]);
+    expect(await finalAssistantBlock(stripped)).toBeUndefined();
+  });
+
+  it("removes reasoning that follows the text of the last step", async () => {
+    const message = assistant(step, text(), reasoning());
+    expect(await finalAssistantBlock(message)).toBe("reasoning");
+    const stripped = stripTrailingReasoning(message);
+    expect(types(stripped)).toEqual(["step-start", "text"]);
+  });
+
+  it("removes several trailing reasoning-only steps", () => {
+    expect(
+      types(
+        stripTrailingReasoning(
+          assistant(step, text(), step, reasoning("a"), step, reasoning("b"))
+        )
+      )
+    ).toEqual(["step-start", "text"]);
+  });
+
+  it("keeps reasoning that content follows, in the same step or a later one", async () => {
+    const sameStep = assistant(step, reasoning(), tool);
+    const laterStep = assistant(step, tool, step, reasoning(), step, text());
+    const before = assistant(step, reasoning(), text());
+    for (const message of [sameStep, laterStep, before]) {
+      expect(stripTrailingReasoning(message)).toBe(message);
+      expect(await finalAssistantBlock(message)).not.toBe("reasoning");
+    }
+  });
+
+  it("keeps parts a client shows, and removes empty text with the reasoning", () => {
+    const source = { type: "source-url", sourceId: "s", url: "https://x.y" };
+    expect(
+      types(
+        stripTrailingReasoning(
+          assistant(step, text(), step, reasoning(), text(""), source)
+        )
+      )
+    ).toEqual(["step-start", "text", "step-start", "source-url"]);
+  });
+
+  it("leaves user messages and replies without trailing reasoning alone", () => {
+    const user = {
+      id: "u1",
+      role: "user",
+      parts: [{ type: "text", text: "hi" }]
+    } as ChatMessage;
+    const reply = assistant(step, text());
+    expect(stripTrailingReasoning(user)).toBe(user);
+    expect(stripTrailingReasoning(reply)).toBe(reply);
+  });
+
+  it("is applied when a cut-off reply is settled", () => {
+    const settled = settleInterruptedReply(
+      assistant(
+        step,
+        {
+          type: "tool-search",
+          toolCallId: "dead",
+          state: "input-available",
+          input: {}
+        },
+        step,
+        reasoning()
+      ),
+      { repairPart: flipToError, clientToolNames: new Set() }
+    );
+    expect(types(settled)).toEqual(["step-start", "tool-search"]);
+    expect(settled.parts[1]).toMatchObject({ state: "output-error" });
+  });
+});
+
+describe("what counts as a tool call", () => {
+  const dead = (part: Record<string, unknown>) =>
+    repair([toolMsg("a1", { state: "input-available", input: {}, ...part })]);
+
+  it("repairs a static and a dynamic tool part", () => {
+    expect(dead({ type: "tool-search", toolCallId: "c1" }).toolCallIds).toEqual(
+      ["c1"]
+    );
+    expect(
+      dead({ type: "dynamic-tool", toolName: "search", toolCallId: "c2" })
+        .toolCallIds
+    ).toEqual(["c2"]);
+  });
+
+  it("leaves a part that is not a tool part, whatever fields it has", () => {
+    // A data part that carries a tool call id is not a call.
+    const data = dead({ type: "data-progress", toolCallId: "c1" });
+    expect(data.removedToolCalls).toBe(0);
+    expect(data.messages[0].parts[0]).toMatchObject({ type: "data-progress" });
+    // Nor is a part with no type at all.
+    expect(dead({ toolCallId: "c1" }).removedToolCalls).toBe(0);
+    expect(dead({ type: 7, toolCallId: "c1" }).removedToolCalls).toBe(0);
+  });
+
+  it("leaves a tool part with no usable call id", () => {
+    expect(dead({ type: "tool-search" }).removedToolCalls).toBe(0);
+    expect(dead({ type: "tool-search", toolCallId: "" }).removedToolCalls).toBe(
+      0
+    );
+    expect(dead({ type: "tool-search", toolCallId: 7 }).removedToolCalls).toBe(
+      0
+    );
+  });
+});
+
+describe("stripTrailingReasoning, edges", () => {
+  const assistant = (...parts: Array<Record<string, unknown>>) =>
+    ({
+      id: "a1",
+      role: "assistant",
+      parts: parts as unknown as ChatMessage["parts"]
+    }) as ChatMessage;
+  const reasoning = { type: "reasoning", text: "Hm", state: "done" };
+  const text = { type: "text", text: "Answer" };
+  const types = (message: ChatMessage) => message.parts.map((p) => p.type);
+
+  it("leaves a user message alone, even one that ends in a reasoning part", () => {
+    const user = {
+      id: "u1",
+      role: "user",
+      parts: [text, reasoning]
+    } as unknown as ChatMessage;
+    expect(stripTrailingReasoning(user)).toBe(user);
+  });
+
+  it("returns the same message when what follows the content is not reasoning", () => {
+    const withSource = assistant(text, { type: "source-url", url: "x" });
+    const withStep = assistant(text, { type: "step-start" });
+    expect(stripTrailingReasoning(withSource)).toBe(withSource);
+    expect(stripTrailingReasoning(withStep)).toBe(withStep);
+  });
+
+  it("counts a file as content: reasoning in front of it stays", () => {
+    const message = assistant(reasoning, {
+      type: "file",
+      mediaType: "image/png",
+      url: "data:x"
+    });
+    expect(stripTrailingReasoning(message)).toBe(message);
+    // And reasoning after a file is trailing.
+    expect(
+      types(
+        stripTrailingReasoning(
+          assistant(
+            { type: "file", mediaType: "image/png", url: "x" },
+            reasoning
+          )
+        )
+      )
+    ).toEqual(["file"]);
+  });
+
+  it("treats a text part with no text field as empty, without throwing", () => {
+    expect(
+      types(stripTrailingReasoning(assistant(reasoning, { type: "text" })))
+    ).toEqual([]);
+    expect(replyIsEmpty(assistant({ type: "text" }))).toBe(true);
+    expect(replyIsEmpty(assistant({ type: "reasoning" }))).toBe(true);
+  });
+
+  it("counts the reasoning parts it removed, not the ones it kept", () => {
+    const messages = [
+      textMsg("u1"),
+      assistant(reasoning, text, { type: "step-start" }, reasoning, reasoning)
+    ];
+    const result = repair(messages);
+    // The reasoning in front of the text stays.
+    expect(types(result.messages[1])).toEqual(["reasoning", "text"]);
+    expect(result.removedReasoningParts).toBe(2);
+  });
+});
+
+describe("settleInterruptedReply, an approved call that has not run", () => {
+  it("keeps it: the continuation or the next turn still runs it", () => {
+    const message = toolMsg("a1", {
+      type: "tool-deploy",
+      toolCallId: "c1",
+      state: "approval-responded",
+      input: {},
+      approval: { id: "ap1", approved: true }
+    });
+
+    expect(
+      settleInterruptedReply(message, {
+        repairPart: flipToError,
+        clientToolNames: new Set()
+      })
+    ).toBe(message);
+  });
+});
+
+describe("streamChunksFinished, a log of one chunk", () => {
+  it("finds a finish chunk that is the first and only chunk", () => {
+    expect(
+      streamChunksFinished([{ body: JSON.stringify({ type: "finish" }) }])
+    ).toBe(true);
+    expect(streamChunksFinished([])).toBe(false);
   });
 });

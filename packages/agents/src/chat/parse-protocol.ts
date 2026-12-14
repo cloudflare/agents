@@ -5,6 +5,8 @@
  * Both AIChatAgent and Think can use this instead of manual JSON.parse + type checking.
  */
 
+import type { UIMessage } from "ai";
+import type { ClientToolSchema } from "./client-tools";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 
 /**
@@ -21,6 +23,12 @@ export type ChatProtocolEvent =
     }
   | { type: "clear" }
   | { type: "cancel"; id: string }
+  /**
+   * A stop from a tab that waits for a tool continuation to start. It has
+   * no request id yet, so the server stops the continuation the sending
+   * connection waits on.
+   */
+  | { type: "cancel-continuation" }
   | {
       type: "tool-result";
       toolCallId: string;
@@ -39,9 +47,15 @@ export type ChatProtocolEvent =
       type: "tool-approval";
       toolCallId: string;
       approved: boolean;
+      approvalId?: string;
       autoContinue?: boolean;
     }
-  | { type: "stream-resume-request"; probeId?: string }
+  | {
+      type: "stream-resume-request";
+      probeId?: string;
+      /** The request ids the tab still waits on, newest last. */
+      requestIds?: string[];
+    }
   | { type: "stream-resume-ack"; id: string }
   | { type: "messages"; messages: unknown[] };
 
@@ -87,6 +101,9 @@ export function parseProtocolMessage(raw: string): ChatProtocolEvent | null {
       return { type: "clear" };
 
     case CHAT_MESSAGE_TYPES.CHAT_REQUEST_CANCEL:
+      if (typeof data.id !== "string" && data.continuation === true) {
+        return { type: "cancel-continuation" };
+      }
       return { type: "cancel", id: data.id as string };
 
     case CHAT_MESSAGE_TYPES.TOOL_RESULT:
@@ -112,13 +129,21 @@ export function parseProtocolMessage(raw: string): ChatProtocolEvent | null {
         type: "tool-approval",
         toolCallId: data.toolCallId as string,
         approved: data.approved as boolean,
+        ...(typeof data.approvalId === "string" && {
+          approvalId: data.approvalId
+        }),
         autoContinue: data.autoContinue as boolean | undefined
       };
 
     case CHAT_MESSAGE_TYPES.STREAM_RESUME_REQUEST:
       return {
         type: "stream-resume-request",
-        ...(typeof data.probeId === "string" ? { probeId: data.probeId } : {})
+        ...(typeof data.probeId === "string" ? { probeId: data.probeId } : {}),
+        ...(Array.isArray(data.requestIds) && {
+          requestIds: data.requestIds
+            .filter((id): id is string => typeof id === "string")
+            .slice(-8)
+        })
       };
 
     case CHAT_MESSAGE_TYPES.STREAM_RESUME_ACK:
@@ -137,3 +162,73 @@ export function parseProtocolMessage(raw: string): ChatProtocolEvent | null {
       return null;
   }
 }
+
+/**
+ * Parse a chat request's body. A body that is missing, is not JSON, or has
+ * no `messages` array is rejected.
+ *
+ * @internal
+ */
+export function parseChatRequest(
+  requestId: string,
+  body: unknown
+): ParsedChatRequest | RejectedChatRequest {
+  if (typeof body !== "string" || body === "") {
+    return { requestId, reason: "empty-body" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch (error) {
+    return { requestId, reason: "invalid-json", error };
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    return { requestId, reason: "invalid-messages" };
+  }
+  const { messages, clientTools, trigger, ...rest } = parsed as Record<
+    string,
+    unknown
+  >;
+  if (!Array.isArray(messages)) {
+    return { requestId, reason: "invalid-messages" };
+  }
+  return {
+    requestId,
+    trigger:
+      trigger === "regenerate-message"
+        ? "regenerate-message"
+        : "submit-message",
+    messages: messages as UIMessage[],
+    clientTools: Array.isArray(clientTools)
+      ? (clientTools as ClientToolSchema[])
+      : undefined,
+    body: rest
+  };
+}
+
+/**
+ * A client's chat request, its body parsed.
+ *
+ * @internal
+ */
+export type ParsedChatRequest = {
+  readonly requestId: string;
+  readonly trigger: "submit-message" | "regenerate-message";
+  /** The messages the tab sent, as sent. */
+  readonly messages: UIMessage[];
+  readonly clientTools: ClientToolSchema[] | undefined;
+  /** Every other field of the body: the app's custom body. */
+  readonly body: Record<string, unknown>;
+};
+
+/**
+ * A chat request whose body could not be used.
+ *
+ * @internal
+ */
+export type RejectedChatRequest = {
+  readonly requestId: string;
+  readonly reason: "empty-body" | "invalid-json" | "invalid-messages";
+  /** The parse error, for `invalid-json`. */
+  readonly error?: unknown;
+};

@@ -61,8 +61,8 @@ runs out of turns or context before it opens anything. So:
   search many (`git grep -n`), or chain steps with `&&`. Prefer one command that answers a question
   over several that each answer part of it.
 - **Keep output small.** Read only the lines you need (`sed -n '40,120p'`, `git grep -n -C3`). Pipe
-  install, build, typecheck and test output through `tail -n 80` or a `grep -E` for errors and
-  summaries, and rerun narrower if you need more. Commands run with `pipefail`, so a piped check
+  install, build, typecheck and test output through `tail -n 80`, not `grep` (which exits 1 when
+  nothing matches, failing a passing command), and rerun narrower if you need more. Commands run with `pipefail`, so a piped check
   still exits non-zero when it fails: the exit status, not the shortened output, says whether it
   passed. When it failed and the output doesn't show why, rerun it narrower until it does.
 - **Set `timeoutMs`.** A command is killed after 30 seconds unless you pass `timeoutMs`. Give every
@@ -81,7 +81,18 @@ runs out of turns or context before it opens anything. So:
 - **Latest:** `npm view <package> dist-tags.latest` for each package. Ignore prereleases and other
   dist-tags unless this run's extra instructions ask for one. All pi packages must share the version; if they don't, use the highest version all of them have.
 
-If they match, call `finish_task` without adding steps. It is a **range change** when the minor or major moved (`~1.4.0` no longer covers it).
+If they match, close what `main` has made obsolete, then call `finish_task`. Do this only when the
+checkout is the default branch's current tip (`git rev-parse HEAD` equals the SHA from
+`git ls-remote origin refs/heads/main`): a manual run can check out another branch, whose versions
+aren't `main`'s. List open pull requests with one GraphQL query,
+`repository(owner: "cloudflare", name: "agents") { pullRequests(states: OPEN, first: 100) { nodes { number headRefName } } }`,
+and keep those whose head starts with `gardener/upstream/pi-`. For each whose version is the one
+`main` resolves or older, and that only `github-actions[bot]` has committed to
+(`GET /repos/cloudflare/agents/pulls/<number>/commits`), add one `pull_request.comment.create`
+saying "`main` already resolves <version>; closing." and a `pull_request.update` closing it. With
+none, call `finish_task` without adding steps.
+
+It is a **range change** when the minor or major moved (`~1.4.0` no longer covers it).
 Otherwise it is **in range**: a newer patch users already get, so the job is to prove we work with
 it and move our pins and lockfile.
 
@@ -151,7 +162,8 @@ make it obsolete, or need it updated, or does it already handle it?
 ## 4. Upgrade
 
 The runner ships Node 22 without pnpm and the repository needs Node 24, and each command runs in a
-fresh shell: run every Node and pnpm command through `npx -y -p node@24 -p pnpm@11.19.0 -- <command>`.
+fresh shell: run every Node and pnpm command through `npx -y -p node@24 -p pnpm@<version> -- <command>`,
+where `<version>` is the pnpm version in the root `package.json` `packageManager` field.
 Run the tests you'll use as evidence once before changing anything, so you can tell a failure the
 upgrade caused from one that was already there.
 
@@ -275,6 +287,7 @@ Use this shape:
 
 - **Before:** <only if something broke: what failed with the new version and the old code>
 - **After:** <pass counts per test project>. Build, typecheck, lint, format and the exports check pass.
+- **Deployed:** Not run. The deployed harness suite needs a Cloudflare account this task doesn't have.
 <For a draft: "## What's left" with each remaining failure, its cause as far as you know, and the
 fix you'd try.>
 
@@ -283,6 +296,12 @@ fix you'd try.>
 **Door:** <one-way | two-way>
 
 **Blast Radius:** <Pi users | none: dev dependencies only>
+
+<Unless the upgrade touches only dev dependencies that never reach a deployed Worker, this line,
+as written:> Before merging, run the deployed Pi suite on a real Durable Object (`cd nightly && pnpm
+run harnesses --project pi`, or `gh workflow run nightly.yml --ref <this branch> -f
+run_deployed=true`). Local workerd doesn't enforce production limits such as the 128 MB memory
+limit.
 
 <Who gets a peer-dependency warning, what they must do, and for one-way doors what can't be rolled
 back.>

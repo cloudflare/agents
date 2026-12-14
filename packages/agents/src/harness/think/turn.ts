@@ -44,13 +44,29 @@ export function toolNameOf(part: ToolCallPart): string {
     : part.type.slice("tool-".length);
 }
 
+/** Where a message's last model step starts: its last `step-start`, or -1. */
+function lastStepStart(message: UIMessage): number {
+  let start = -1;
+  message.parts.forEach((part, index) => {
+    if (part.type === "step-start") start = index;
+  });
+  return start;
+}
+
 /** The parts of a message's last model step. */
 export function lastStep(message: UIMessage): UIPart[] {
-  let start = 0;
-  message.parts.forEach((part, index) => {
-    if (part.type === "step-start") start = index + 1;
-  });
-  return message.parts.slice(start);
+  return message.parts.slice(lastStepStart(message) + 1);
+}
+
+/**
+ * A reply as the model call that made its last step was sent it: the
+ * steps before that one. Undefined when it has no earlier step.
+ */
+export function beforeLastStep(message: UIMessage): UIMessage | undefined {
+  const start = lastStepStart(message);
+  return start > 0
+    ? { ...message, parts: message.parts.slice(0, start) }
+    : undefined;
 }
 
 /** Whether a tool call has its result, error or denial. */
@@ -69,13 +85,17 @@ export function isSettled(part: ToolCallPart): boolean {
  * @param message - The turn's assistant message, once it has one.
  * @param isServerTool - Whether the harness runs a tool of this name.
  * @param maxSteps - Most model calls one operation makes.
+ * @param approvedWaits - Whether an approved call the harness does not run
+ *   holds the turn. Not inside a running turn: the approval was the
+ *   answer, and the model is called with the call left as it is.
  * @returns What to do next.
  */
 export function nextAction(
   progress: TurnProgress,
   message: UIMessage | undefined,
-  isServerTool: (name: string) => boolean,
-  maxSteps: number
+  isServerTool: (name: string, part: ToolCallPart) => boolean,
+  maxSteps: number,
+  approvedWaits = true
 ): TurnAction {
   if (progress.streamId !== undefined) return { _tag: "recover-model" };
   if (message === undefined) {
@@ -87,7 +107,7 @@ export function nextAction(
     if (!isToolCallPart(part) || isSettled(part) || part.providerExecuted) {
       continue;
     }
-    const server = isServerTool(toolNameOf(part));
+    const server = isServerTool(toolNameOf(part), part);
     switch (part.state) {
       case "input-available":
         if (server) runnable.push(part);
@@ -95,7 +115,7 @@ export function nextAction(
         break;
       case "approval-responded":
         if (server && part.approval.approved) runnable.push(part);
-        else awaiting = true;
+        else if (approvedWaits) awaiting = true;
         break;
       case "approval-requested":
         awaiting = true;

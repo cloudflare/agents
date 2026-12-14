@@ -1,27 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
+import { KV_DELETE_MAX_KEYS } from "../../internal/platform-limits";
 import type { ResolvedChatRecoveryConfig } from "../lifecycle";
 import {
   AGENT_TOOL_STREAM_PROGRESS_BUMP_THROTTLE_MS,
   AgentToolStreamProgressThrottle,
-  bumpChatRecoveryProgress,
   CHAT_RECOVERY_ALARM_DEBOUNCE_MS,
-  classifyAgentToolChildRecovery,
   CHAT_RECOVERY_INCIDENT_KEY_PREFIX,
   CHAT_RECOVERY_INCIDENT_TTL_MS,
-  CHAT_RECOVERY_PROGRESS_KEY,
   chatRecoveryIncidentId,
-  chatRecoveryIncidentKey,
   DEFAULT_CHAT_RECOVERY_MAX_ATTEMPTS,
   DEFAULT_CHAT_RECOVERY_MAX_INTERRUPTED_ATTEMPTS,
   DEFAULT_CHAT_RECOVERY_MAX_WORK,
   DEFAULT_CHAT_RECOVERY_NO_PROGRESS_TIMEOUT_MS,
   DEFAULT_CHAT_RECOVERY_TERMINAL_MESSAGE,
-  admitChatRecoveryAttempt,
   evaluateChatRecoveryIncident,
-  finishChatRecoveryAttempt,
-  KV_DELETE_MAX_KEYS,
-  listActiveChatRecoveryIncidents,
-  readChatRecoveryProgress,
   resolveChatRecoveryConfig,
   selectStaleIncidentKeys,
   sweepStaleChatRecoveryIncidents,
@@ -112,14 +104,6 @@ describe("chatRecoveryIncidentId", () => {
     expect(
       chatRecoveryIncidentId({ requestId: "req-3", recoveryKind: "retry" })
     ).toBe("req-3:");
-  });
-});
-
-describe("chatRecoveryIncidentKey", () => {
-  it("uses the cutover key prefix and URL-encodes the id", () => {
-    expect(chatRecoveryIncidentKey("root-1:user-1")).toBe(
-      `${CHAT_RECOVERY_INCIDENT_KEY_PREFIX}root-1%3Auser-1`
-    );
   });
 });
 
@@ -364,138 +348,6 @@ describe("sweepStaleChatRecoveryIncidents", () => {
       5
     ]);
     expect(storage.data.size).toBe(0);
-  });
-});
-
-describe("listActiveChatRecoveryIncidents", () => {
-  function seed(
-    storage: FakeStorage,
-    incidents: { id: string; status: ChatRecoveryIncident["status"] }[]
-  ): void {
-    for (const { id, status } of incidents) {
-      storage.data.set(`${CHAT_RECOVERY_INCIDENT_KEY_PREFIX}${id}`, {
-        ...staleIncident(id, T0),
-        status
-      });
-    }
-  }
-
-  it("returns only live incidents (detected/scheduled/attempting), not terminalized ones", async () => {
-    const storage = new FakeStorage();
-    seed(storage, [
-      { id: "detected", status: "detected" },
-      { id: "scheduled", status: "scheduled" },
-      { id: "attempting", status: "attempting" },
-      { id: "exhausted", status: "exhausted" },
-      { id: "failed", status: "failed" }
-    ]);
-    // An unrelated key outside the prefix must never be returned.
-    storage.data.set("cf:chat:last-terminal", { foo: 1 });
-
-    const active = await listActiveChatRecoveryIncidents(
-      storage as unknown as Pick<DurableObjectStorage, "list">
-    );
-
-    expect(storage.listPrefixes).toEqual([CHAT_RECOVERY_INCIDENT_KEY_PREFIX]);
-    expect(active.map((a) => a.incident.incidentId).sort()).toEqual([
-      "attempting",
-      "detected",
-      "scheduled"
-    ]);
-  });
-
-  it("returns an empty list when nothing is live", async () => {
-    const storage = new FakeStorage();
-    seed(storage, [
-      { id: "exhausted", status: "exhausted" },
-      { id: "failed", status: "failed" }
-    ]);
-
-    const active = await listActiveChatRecoveryIncidents(
-      storage as unknown as Pick<DurableObjectStorage, "list">
-    );
-
-    expect(active).toEqual([]);
-  });
-});
-
-describe("classifyAgentToolChildRecovery", () => {
-  function seed(
-    storage: FakeStorage,
-    statuses: ChatRecoveryIncident["status"][]
-  ): void {
-    statuses.forEach((status, i) => {
-      storage.data.set(`${CHAT_RECOVERY_INCIDENT_KEY_PREFIX}${i}`, {
-        ...staleIncident(String(i), T0),
-        status
-      });
-    });
-  }
-
-  const classify = (storage: FakeStorage) =>
-    classifyAgentToolChildRecovery(
-      storage as unknown as Pick<DurableObjectStorage, "list">
-    );
-
-  it("returns 'none' when there are no incidents", async () => {
-    expect(await classify(new FakeStorage())).toBe("none");
-  });
-
-  it("returns 'none' when all incidents are completed/non-terminal-failure", async () => {
-    const storage = new FakeStorage();
-    seed(storage, ["completed", "completed"]);
-    expect(await classify(storage)).toBe("none");
-  });
-
-  it("returns 'failed' when any incident is exhausted or failed (and none live)", async () => {
-    const storage = new FakeStorage();
-    seed(storage, ["completed", "exhausted", "failed"]);
-    expect(await classify(storage)).toBe("failed");
-  });
-
-  it("returns 'in-progress' for a detected/scheduled/attempting incident", async () => {
-    for (const live of ["detected", "scheduled", "attempting"] as const) {
-      const storage = new FakeStorage();
-      seed(storage, [live]);
-      expect(await classify(storage)).toBe("in-progress");
-    }
-  });
-
-  it("prioritizes 'in-progress' over 'failed' regardless of order", async () => {
-    const storage = new FakeStorage();
-    seed(storage, ["failed", "attempting", "exhausted"]);
-    expect(await classify(storage)).toBe("in-progress");
-  });
-
-  it("lists by the incident prefix only", async () => {
-    const storage = new FakeStorage();
-    seed(storage, ["attempting"]);
-    storage.data.set("cf:chat:last-terminal", { foo: 1 });
-    await classify(storage);
-    expect(storage.listPrefixes).toEqual([CHAT_RECOVERY_INCIDENT_KEY_PREFIX]);
-  });
-});
-
-describe("readChatRecoveryProgress / bumpChatRecoveryProgress", () => {
-  it("reads 0 when the counter is unset", async () => {
-    const storage = new FakeStorage();
-    expect(
-      await readChatRecoveryProgress(
-        storage as unknown as Pick<DurableObjectStorage, "get">
-      )
-    ).toBe(0);
-  });
-
-  it("monotonically increments the durable counter", async () => {
-    const storage = new FakeStorage();
-    const typed = storage as unknown as Pick<
-      DurableObjectStorage,
-      "get" | "put"
-    >;
-    await bumpChatRecoveryProgress(typed);
-    await bumpChatRecoveryProgress(typed);
-    expect(await readChatRecoveryProgress(typed)).toBe(2);
-    expect(storage.data.get(CHAT_RECOVERY_PROGRESS_KEY)).toBe(2);
   });
 });
 
@@ -964,140 +816,5 @@ describe("evaluateChatRecoveryIncident", () => {
     expect(incident.interruptedAttempts).toBe(
       DEFAULT_CHAT_RECOVERY_MAX_INTERRUPTED_ATTEMPTS + 6
     );
-  });
-});
-
-describe("admitChatRecoveryAttempt / finishChatRecoveryAttempt (#2613)", () => {
-  async function openedIncident() {
-    return (
-      await evaluateChatRecoveryIncident({
-        identity,
-        trigger: {
-          kind: "interrupted",
-          attempt: { isolate: "a", token: "t0" }
-        },
-        config: config(),
-        existing: null,
-        currentProgress: 0,
-        awaitingClientInteraction: false,
-        now: T0
-      })
-    ).incident;
-  }
-
-  it("counts an attempt left by another isolate and records the new one", async () => {
-    const existing = await openedIncident();
-    const { incident, exhausted } = admitChatRecoveryAttempt({
-      existing,
-      attempt: { isolate: "b", token: "t1" },
-      config: config(),
-      awaitingClientInteraction: false
-    });
-    expect(exhausted).toBe(false);
-    expect(incident.interruptedAttempts).toBe(2);
-    expect(incident.attemptsInFlight).toEqual([{ isolate: "b", token: "t1" }]);
-  });
-
-  it("does not count an attempt still running in this isolate", async () => {
-    // The replay that scheduled this callback in the same isolate.
-    const existing = await openedIncident();
-    const { incident } = admitChatRecoveryAttempt({
-      existing,
-      attempt: { isolate: "a", token: "t1" },
-      config: config(),
-      awaitingClientInteraction: false
-    });
-    expect(incident.interruptedAttempts).toBe(1);
-    expect(incident.attemptsInFlight).toEqual([
-      { isolate: "a", token: "t0" },
-      { isolate: "a", token: "t1" }
-    ]);
-  });
-
-  it("seals instead of recording when the death spends the budget", async () => {
-    const existing = {
-      ...(await openedIncident()),
-      interruptedAttempts: 4
-    };
-    const { incident, exhausted } = admitChatRecoveryAttempt({
-      existing,
-      attempt: { isolate: "b", token: "t1" },
-      config: config(),
-      awaitingClientInteraction: false
-    });
-    expect(exhausted).toBe(true);
-    expect(incident.interruptedAttempts).toBe(5);
-    expect(incident.attemptsInFlight).toBeUndefined();
-  });
-
-  it("does not seal a parked turn", async () => {
-    const existing = {
-      ...(await openedIncident()),
-      interruptedAttempts: 4
-    };
-    const { exhausted } = admitChatRecoveryAttempt({
-      existing,
-      attempt: { isolate: "b", token: "t1" },
-      config: config(),
-      awaitingClientInteraction: true
-    });
-    expect(exhausted).toBe(false);
-  });
-
-  it("removes only the attempt that finished", async () => {
-    const existing = await openedIncident();
-    expect(
-      finishChatRecoveryAttempt(existing, { isolate: "a", token: "t0" })
-        ?.attemptsInFlight
-    ).toBeUndefined();
-    expect(
-      finishChatRecoveryAttempt(existing, { isolate: "a", token: "unknown" })
-    ).toBeNull();
-  });
-
-  it("tracks overlapping attempts apart, so a replay that dies after its callback finished still counts", () => {
-    return openedIncident().then((opened) => {
-      // The replay (t0) scheduled a callback that started in the same isolate.
-      const withCallback = admitChatRecoveryAttempt({
-        existing: opened,
-        attempt: { isolate: "a", token: "t1" },
-        config: config(),
-        awaitingClientInteraction: false
-      }).incident;
-      // The callback finishes first; the replay is still running.
-      const finished = finishChatRecoveryAttempt(withCallback, {
-        isolate: "a",
-        token: "t1"
-      });
-      expect(finished?.attemptsInFlight).toEqual([
-        { isolate: "a", token: "t0" }
-      ]);
-      // Then the replay's isolate dies, and the next isolate counts it.
-      const next = admitChatRecoveryAttempt({
-        existing: finished ?? opened,
-        attempt: { isolate: "b", token: "t2" },
-        config: config(),
-        awaitingClientInteraction: false
-      });
-      expect(next.incident.interruptedAttempts).toBe(2);
-    });
-  });
-
-  it("counts one interruption for an isolate that died running two attempts", async () => {
-    const existing = {
-      ...(await openedIncident()),
-      attemptsInFlight: [
-        { isolate: "x", token: "t1" },
-        { isolate: "x", token: "t2" }
-      ]
-    };
-    const { incident } = admitChatRecoveryAttempt({
-      existing,
-      attempt: { isolate: "y", token: "t3" },
-      config: config(),
-      awaitingClientInteraction: false
-    });
-    expect(incident.interruptedAttempts).toBe(2);
-    expect(incident.attemptsInFlight).toEqual([{ isolate: "y", token: "t3" }]);
   });
 });

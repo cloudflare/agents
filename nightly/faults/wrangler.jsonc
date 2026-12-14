@@ -1,0 +1,30 @@
+{
+  // The fault suite's Worker. The suite deploys it under a unique name
+  // (`nightly-faults-<id>`) and deletes it when it ends.
+  "name": "nightly-faults",
+  "main": "worker.ts",
+  "compatibility_date": "2026-06-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  // Kept after the Worker is deleted: what a red run's requests got back.
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    }
+  },
+  "durable_objects": {
+    // A deploy resets a busy object at once instead of after up to 300 s.
+    "code_update_strategy": { "mode": "immediate" },
+    "bindings": [
+      { "class_name": "ProbeChat", "name": "ProbeChat" },
+      { "class_name": "ProbeThink", "name": "ProbeThink" },
+      { "class_name": "ProbeHub", "name": "ProbeHub" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ProbeChat", "ProbeThink"] },
+    { "tag": "v2", "new_sqlite_classes": ["ProbeHub"] }
+  ]
+}
