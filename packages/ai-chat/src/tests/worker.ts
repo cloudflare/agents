@@ -659,6 +659,7 @@ function makeFailingSSEResponse(
 
 export type Env = {
   TestChatAgent: DurableObjectNamespace<TestChatAgent>;
+  ReadonlyChatRequestAgent: DurableObjectNamespace<ReadonlyChatRequestAgent>;
   CustomSanitizeAgent: DurableObjectNamespace<CustomSanitizeAgent>;
   AgentWithSuperCall: DurableObjectNamespace<AgentWithSuperCall>;
   AgentWithoutSuperCall: DurableObjectNamespace<AgentWithoutSuperCall>;
@@ -826,6 +827,167 @@ function ensureReleasedAgentToolTable(sql: SqlStorage): void {
       detached_on_milestones TEXT, event_delivery TEXT
     )
   `);
+}
+
+/**
+ * A chat with viewers (`?role=viewer`, readonly) and the documented
+ * `onChatMessage`: `streamText` over `convertToModelMessages(this.messages)`
+ * with two server tools. `processPayment` asks for approval above 100;
+ * `lookup` runs at once. The scripted model calls
+ * `processPayment(500, "acme")` when the last user message asks it to
+ * pay, says "ok" to any other question, and "done" after a tool result.
+ * Each tool run is recorded. `holdRepliesForTest` keeps each reply's last
+ * chunk until `releaseRepliesForTest`, so a reply can be held streaming.
+ */
+export class ReadonlyChatRequestAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _prompts: unknown[] = [];
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+  private _held: Promise<void> | undefined;
+  private _release: (() => void) | undefined;
+
+  holdRepliesForTest(): void {
+    this._held = new Promise((resolve) => {
+      this._release = resolve;
+    });
+  }
+
+  releaseRepliesForTest(): void {
+    this._release?.();
+    this._held = undefined;
+  }
+
+  setMessageConcurrencyForTest(mode: "queue" | "latest" | "merge"): void {
+    this.messageConcurrency = mode;
+  }
+
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const prompts = this._prompts;
+    const held = this._held;
+    const text = (delta: string) => [
+      { type: "stream-start", warnings: [] },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta },
+      { type: "text-end", id: "t" },
+      { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage }
+    ];
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: {
+        prompt: Array<{ role: string; content: unknown }>;
+      }) {
+        prompts.push(options.prompt);
+        const last = options.prompt.at(-1);
+        const asksToPay =
+          last?.role === "user" && JSON.stringify(last.content).includes("pay");
+        const chunks =
+          last?.role === "tool"
+            ? text("done")
+            : asksToPay
+              ? [
+                  { type: "stream-start", warnings: [] },
+                  {
+                    type: "tool-call",
+                    toolCallId: `call_model_${prompts.length}`,
+                    toolName: "processPayment",
+                    input: JSON.stringify({
+                      amount: 500,
+                      recipient: "acme"
+                    })
+                  },
+                  {
+                    type: "finish",
+                    finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                    usage
+                  }
+                ]
+              : text("ok");
+        return {
+          stream: new ReadableStream({
+            async start(controller) {
+              for (const [i, chunk] of chunks.entries()) {
+                if (i === chunks.length - 1) await held;
+                controller.enqueue(chunk);
+              }
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        processPayment: tool({
+          inputSchema: jsonSchema<{ amount: number; recipient: string }>({
+            type: "object",
+            properties: {
+              amount: { type: "number" },
+              recipient: { type: "string" }
+            },
+            required: ["amount", "recipient"]
+          }),
+          needsApproval: async ({ amount }) => amount > 100,
+          execute: async ({ amount, recipient }) => {
+            this._runs.push(`processPayment:${amount}->${recipient}`);
+            return { paid: amount, to: recipient };
+          }
+        }),
+        lookup: tool({
+          inputSchema: jsonSchema<{ q: string }>({
+            type: "object",
+            properties: { q: { type: "string" } },
+            required: ["q"]
+          }),
+          execute: async ({ q }) => {
+            this._runs.push(`lookup:${q}`);
+            return { q };
+          }
+        })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  toolRunsForTest(): string[] {
+    return this._runs;
+  }
+
+  promptsForTest(): unknown[] {
+    return this._prompts;
+  }
+
+  getPersistedMessages(): Promise<ChatMessage[]> {
+    return persistedMessages(this);
+  }
+
+  setMaxPersistedMessages(max: number | null): void {
+    this.maxPersistedMessages = max ?? undefined;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
 }
 
 export class TestChatAgent extends AIChatAgent<Env> {

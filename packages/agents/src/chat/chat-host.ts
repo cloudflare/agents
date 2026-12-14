@@ -972,6 +972,25 @@ export function chatOriginIn(
 }
 
 /**
+ * @internal Whether a run's message `id` came from a readonly connection:
+ * the run's input lists those ids (`addOnly`: its own, or carried from a
+ * waiting turn it replaced), each stored only under an id the chat does not
+ * hold when the turn starts. A readonly run recorded before the list
+ * existed: all of its messages.
+ */
+export function isAddOnly(
+  input: unknown,
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  id: string
+): boolean {
+  const addOnly = (input as { readonly addOnly?: unknown } | null | undefined)
+    ?.addOnly;
+  return Array.isArray(addOnly)
+    ? addOnly.includes(id)
+    : chatOriginIn(metadata)?.originReadonly === true;
+}
+
+/**
  * @internal The agent context for work a run does for the connection that
  * started it: that socket while it is open, never another that has its id,
  * and still readonly for `setState()` once it has gone when it was. None
@@ -1417,6 +1436,14 @@ export interface ChatTurnInput {
    */
   readonly questionEdited?: boolean;
   readonly replyId?: string;
+  /**
+   * @internal The ids of `messages` a readonly connection brought (its own,
+   * or carried from a waiting turn this one replaced): the turn stores each
+   * only under an id the chat does not hold then, and rewrites no stored
+   * message from it. Kept beside the messages it names, so it is no larger
+   * than they are.
+   */
+  readonly addOnly?: readonly string[];
   /** A host turn that stores its tools and body as the request context. */
   readonly storeContext?: true;
 }
@@ -2842,8 +2869,11 @@ export function chatTurnDefinition(
         if (stopped && (message.role !== "user" || run.trigger === "server")) {
           continue;
         }
+        // A message a readonly connection brought is stored only under an
+        // id the chat does not hold, whatever was stored after it arrived.
         if (
-          message.role === "assistant" &&
+          (message.role === "assistant" ||
+            isAddOnly(run, metadata, message.id)) &&
           (await session.getMessage(message.id)) !== null
         ) {
           continue;

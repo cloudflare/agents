@@ -17,6 +17,10 @@
         "name": "TestChatAgent"
       },
       {
+        "class_name": "ReadonlyChatRequestAgent",
+        "name": "ReadonlyChatRequestAgent"
+      },
+      {
         "class_name": "CustomSanitizeAgent",
         "name": "CustomSanitizeAgent"
       },
@@ -141,7 +145,7 @@
   "main": "worker.ts",
   "migrations": [
     {
-      "new_sqlite_classes": ["TestChatAgent"],
+      "new_sqlite_classes": ["TestChatAgent", "ReadonlyChatRequestAgent"],
       "tag": "v1"
     },
     {

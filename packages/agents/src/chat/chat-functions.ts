@@ -56,6 +56,8 @@ import {
 import { mergeUserMessages } from "./merge-user-messages";
 import { originMessageIds } from "./origin-message-ids";
 import {
+  chatOriginIn,
+  isAddOnly,
   chatOriginOf,
   endedDeliveriesIn,
   forgetToldEnd,
@@ -138,6 +140,61 @@ const COMPARED_BATCH_MESSAGES = 64;
 const COMPARED_BATCH_BYTES = 1_000_000;
 
 /**
+ * The stored copy of each message in a tab's list, in the list's order, or
+ * `null` for one the transcript does not hold.
+ */
+async function storedCopiesOf(
+  deps: ChatDeps,
+  session: ReturnType<ChatDeps["sessions"]["session"]>,
+  sent: readonly UIMessage[]
+): Promise<Array<UIMessage | null>> {
+  const held: Array<UIMessage | null> = [];
+  // A tab sends its whole list with every request. A message equal to the
+  // one the host holds in memory is stored as it is: only the others are
+  // read, so a long chat's request does not read every message again.
+  const inMemory = new Map(
+    (
+      (heldTrustIn(deps.streams).trusted ? deps.heldMessages?.() : undefined) ??
+      (await deps.transcript?.(false)) ??
+      []
+    ).map((message) => [message.id, message])
+  );
+  // The others are compared with what is stored, read a batch at a time:
+  // a long list costs a statement a batch, never one a message.
+  let batch: number[] = [];
+  let batchBytes = 0;
+  const readBatch = async (): Promise<void> => {
+    if (batch.length === 0) return;
+    const stored = await session.internal_messagesById(
+      batch.map((i) => sent[i].id)
+    );
+    for (const i of batch) {
+      held[i] = (stored.get(sent[i].id) as UIMessage | undefined) ?? null;
+    }
+    batch = [];
+    batchBytes = 0;
+  };
+  for (let i = 0; i < sent.length; i++) {
+    const text = JSON.stringify(sent[i]);
+    const own = inMemory.get(sent[i].id);
+    if (own !== undefined && JSON.stringify(own) === text) {
+      held[i] = own;
+      continue;
+    }
+    batch.push(i);
+    batchBytes += text.length;
+    if (
+      batch.length >= COMPARED_BATCH_MESSAGES ||
+      batchBytes >= COMPARED_BATCH_BYTES
+    ) {
+      await readBatch();
+    }
+  }
+  await readBatch();
+  return held;
+}
+
+/**
  * Start a chat turn: store the messages it brings, then start its run on the
  * lane. Returns the run id, which is the turn's request id.
  */
@@ -171,6 +228,14 @@ export async function submitTurn(
   }> = [];
   // A turn that replaces the waiting ones answers their questions too: it
   // carries their messages, which they would have stored when they started.
+  // A readonly connection's turn does not displace one: the waiting
+  // message is carried, and the request's message of that id left out.
+  const readonlyRequest =
+    chatOriginIn(options.metadata)?.originReadonly === true;
+  const carried = new Set<string>();
+  // The messages a readonly connection brought, carried ones included: the
+  // turn stores each only under an id the chat does not hold then.
+  const addOnly = new Set<string>();
   if (arrival !== "queue" && arrival !== "drop") {
     for (const waiting of deps.tasks.peekList({
       definition: lane.definition,
@@ -185,14 +250,19 @@ export async function submitTurn(
       ) {
         continue;
       }
-      replaced.push({
-        id: waiting.runId,
-        metadata: deps.tasks.peek(waiting.runId)?.metadata
-      });
-      for (const message of deps.tasks.inputOf<ChatTurnInput>(waiting.runId)
-        ?.messages ?? []) {
-        if (!(input.messages ?? []).some((m) => m.id === message.id)) {
+      const waitingMetadata = deps.tasks.peek(waiting.runId)?.metadata;
+      replaced.push({ id: waiting.runId, metadata: waitingMetadata });
+      const waitingInput = deps.tasks.inputOf<ChatTurnInput>(waiting.runId);
+      for (const message of waitingInput?.messages ?? []) {
+        if (
+          readonlyRequest ||
+          !(input.messages ?? []).some((m) => m.id === message.id)
+        ) {
           fresh.push(message);
+          carried.add(message.id);
+          if (isAddOnly(waitingInput, waitingMetadata, message.id)) {
+            addOnly.add(message.id);
+          }
         }
       }
     }
@@ -205,49 +275,11 @@ export async function submitTurn(
   // removed by the limit: a tab that still shows it sends it back, and it
   // is not stored again. Stored again it would land after the newer
   // messages, and the next trim would keep it and drop those.
-  const sent = input.messages ?? [];
-  const held: Array<unknown> = [];
+  const sent = readonlyRequest
+    ? (input.messages ?? []).filter((message) => !carried.has(message.id))
+    : (input.messages ?? []);
+  const held = await storedCopiesOf(deps, session, sent);
   let lastHeld = -1;
-  // A tab sends its whole list with every request. A message equal to the
-  // one the host holds in memory is stored as it is: only the others are
-  // read, so a long chat's request does not read every message again.
-  const inMemory = new Map(
-    (
-      (heldTrustIn(deps.streams).trusted ? deps.heldMessages?.() : undefined) ??
-      (await deps.transcript?.(false)) ??
-      []
-    ).map((message) => [message.id, message])
-  );
-  // The others are compared with what is stored, read a batch at a time:
-  // a long list costs a statement a batch, never one a message.
-  let batch: number[] = [];
-  let batchBytes = 0;
-  const readBatch = async (): Promise<void> => {
-    if (batch.length === 0) return;
-    const stored = await session.internal_messagesById(
-      batch.map((i) => sent[i].id)
-    );
-    for (const i of batch) held[i] = stored.get(sent[i].id) ?? null;
-    batch = [];
-    batchBytes = 0;
-  };
-  for (let i = 0; i < sent.length; i++) {
-    const text = JSON.stringify(sent[i]);
-    const own = inMemory.get(sent[i].id);
-    if (own !== undefined && JSON.stringify(own) === text) {
-      held[i] = own;
-      continue;
-    }
-    batch.push(i);
-    batchBytes += text.length;
-    if (
-      batch.length >= COMPARED_BATCH_MESSAGES ||
-      batchBytes >= COMPARED_BATCH_BYTES
-    ) {
-      await readBatch();
-    }
-  }
-  await readBatch();
   for (let i = 0; i < sent.length; i++) if (held[i]) lastHeld = i;
   const removed = new Set<string>();
   for (let i = 0; i < sent.length; i++) {
@@ -260,12 +292,15 @@ export async function submitTurn(
     if (!stored || JSON.stringify(stored) !== JSON.stringify(message)) {
       fresh.push(message);
       if (stored) edited.add(message);
+      if (readonlyRequest) addOnly.add(message.id);
     }
   }
   // `merge` joins the queued questions into one message, which keeps the
-  // newest one's id (as the hosts' merge does). Only questions the
-  // transcript does not hold yet are joined: one it holds was asked, and
-  // perhaps answered, before.
+  // newest one's id (as the hosts' merge does), or the newest one a readonly
+  // connection did not bring, so that question is not lost with it. Only
+  // questions the transcript does not hold yet are joined: one it holds was
+  // asked, and perhaps answered, before.
+  const joinedAway = new Set<string>();
   const asked = (m: (typeof fresh)[number]) =>
     m.role === "user" && !edited.has(m);
   if (
@@ -283,7 +318,12 @@ export async function submitTurn(
         "cloudflare.agents.turn.admission": "queue"
       },
       () => {
-        const merged = mergeUserMessages(fresh.filter(asked));
+        const joined = fresh.filter(asked);
+        const kept =
+          [...joined].reverse().find((m) => !addOnly.has(m.id)) ??
+          joined[joined.length - 1];
+        for (const m of joined) if (m.id !== kept.id) joinedAway.add(m.id);
+        const merged = { ...kept, parts: mergeUserMessages(joined).parts };
         fresh.splice(
           0,
           fresh.length,
@@ -293,11 +333,18 @@ export async function submitTurn(
       }
     );
   }
-  const { messages: _messages, questionId: named, ...unanchored } = input;
-  // The question the request names was removed with the rest: the turn
+  const {
+    messages: _messages,
+    questionId: named,
+    addOnly: _addOnly,
+    ...unanchored
+  } = input;
+  // The question the request names was removed with the rest, left out for
+  // a waiting turn's message of its id, or joined into another: the turn
   // reads the transcript the chat holds, not from a message it does not.
   const rest: Omit<ChatTurnInput, "messages"> =
-    named !== undefined && removed.has(named)
+    named !== undefined &&
+    (removed.has(named) || carried.has(named) || joinedAway.has(named))
       ? unanchored
       : { ...unanchored, ...(named !== undefined && { questionId: named }) };
   // A host that serves a session other than its default one: the run
@@ -315,6 +362,9 @@ export async function submitTurn(
   const given: ChatTurnInput = {
     ...placed,
     ...(fresh.length > 0 && { messages: fresh }),
+    ...((readonlyRequest || addOnly.size > 0) && {
+      addOnly: fresh.filter((m) => addOnly.has(m.id)).map((m) => m.id)
+    }),
     ...(editedQuestion && { questionEdited: true })
   };
   // The tools and body: a client's request stores them as the chat's
@@ -1844,6 +1894,45 @@ export async function replayTurn(
   if (text !== undefined) sendIfOpen(connection, text);
 }
 
+/** A tool call's part of a message (`tool-*` or `dynamic-tool`). */
+function isToolPart(part: unknown): boolean {
+  const type = (part as { readonly type?: unknown } | null)?.type;
+  return (
+    typeof type === "string" &&
+    (type.startsWith("tool-") || type === "dynamic-tool")
+  );
+}
+
+/**
+ * A readonly connection adds new user messages only: a message its list
+ * shares with the stored chat stands as stored, and of the others only its
+ * user messages are kept, without tool parts (one left with no parts is
+ * left out). Its request cannot add a reply, a tool call or a tool's
+ * result, nor change a stored message. A message stored after this ran is
+ * not changed either: its turn stores only ids the chat does not hold
+ * (`incoming` in `chatTurnDefinition`).
+ */
+async function readonlyRequestMessages(
+  deps: ChatDeps,
+  sent: readonly UIMessage[]
+): Promise<UIMessage[]> {
+  const stored = await storedCopiesOf(
+    deps,
+    deps.sessions.session(deps.session ?? ""),
+    sent
+  );
+  return sent.flatMap((message, i) => {
+    const copy = stored[i];
+    if (copy) return [copy];
+    if (message.role !== "user") return [];
+    if (!Array.isArray(message.parts) || !message.parts.some(isToolPart)) {
+      return [message];
+    }
+    const parts = message.parts.filter((part) => !isToolPart(part));
+    return parts.length > 0 ? [{ ...message, parts }] : [];
+  });
+}
+
 /**
  * @internal A tab's chat request: accepted as a turn (stored as a run,
  * queued, merged or refused with a reason), then waited for.
@@ -1883,20 +1972,21 @@ async function acceptChatRequest(
     if (text !== undefined) sendIfOpen(connection, text);
     return true;
   }
-  const question = [...request.messages]
-    .reverse()
-    .find((m) => m.role === "user");
   let accepted: string | undefined;
   // The request's turn runs in this handler's context, whenever it starts.
   const contexts = requestContextsOf(deps.streams);
   contexts.set(event.id, AsyncLocalStorage.snapshot());
   try {
+    const messages = isConnectionReadonly(connection)
+      ? await readonlyRequestMessages(deps, request.messages)
+      : request.messages;
+    const question = [...messages].reverse().find((m) => m.role === "user");
     ({ requestId: accepted } = await submitTurn(
       deps,
       lane,
       {
         trigger: request.trigger,
-        messages: request.messages,
+        messages,
         ...(question && { questionId: question.id }),
         // Messages follow the question in the tab's list: it was not
         // sent again with its replies taken off.
@@ -1904,7 +1994,7 @@ async function acceptChatRequest(
         // whatever the tab's list still shows after it.
         ...(question &&
           request.trigger === "submit-message" &&
-          request.messages.at(-1)?.id !== question.id && {
+          messages.at(-1)?.id !== question.id && {
             questionIsLast: false
           }),
         ...(request.clientTools && { clientTools: request.clientTools }),
