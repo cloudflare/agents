@@ -572,7 +572,7 @@ export class JobDriver {
       const dispatch = await this.#options.resolveDispatch(row.capability);
       if (!dispatch) {
         // Keep it, and do not claim it: the owner may be installed again (a
-        // rollback, a library constructed conditionally), and its job may be
+        // library constructed conditionally), and its job may be
         // its only record of the work. Its row is left as it is (time,
         // attempts, hold), so its owner's order and history survive; the
         // owner is held back in memory, longer the older the job.

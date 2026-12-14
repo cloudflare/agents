@@ -1,4 +1,6 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
+import { evictDurableObject } from "cloudflare:test";
+import { getAgentByName } from "../index";
 import { describe, it, expect } from "vitest";
 import { MessageType } from "../types";
 
@@ -515,5 +517,32 @@ describe("Readonly Connections", () => {
 
       ws.close();
     }, 15000);
+  });
+});
+
+// A chat run keeps a key for the socket that started it. The key lives in
+// the socket's attachment, so the run finds that socket after the object
+// wakes from hibernation, and a new socket under the same id does not get it.
+describe("a chat run's origin socket", () => {
+  it("is the same socket after the object hibernates, and not a new one with its id", async () => {
+    const room = crypto.randomUUID();
+    const path = `/agents/test-readonly-agent/${room}?_pk=tab`;
+    const { ws } = await connectWS(path);
+    const agent = await getAgentByName(env.TestReadonlyAgent, room);
+    await agent.recordChatOriginForTest("tab");
+
+    await evictDurableObject(agent);
+    const afterWake = await agent.chatOriginConnectionForTest();
+
+    ws.close(1000);
+    await expect
+      .poll(async () => (await agent.chatOriginConnectionForTest()).id)
+      .toBeNull();
+    const { ws: replacement } = await connectWS(path);
+    const afterReplacement = await agent.chatOriginConnectionForTest();
+    replacement.close(1000);
+
+    expect(afterWake).toEqual({ id: "tab", state: "null" });
+    expect(afterReplacement).toEqual({ id: null, state: null });
   });
 });

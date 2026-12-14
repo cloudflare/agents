@@ -684,7 +684,7 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
   });
 
   describe("an OpenRouter stop with no visible output", () => {
-    // OpenRouter reports an upstream failure it does not recognize as "stop";
+    // OpenRouter reports Gemini's MALFORMED_RESPONSE after reasoning as "stop";
     // pi-ai retries such a stop when nothing visible came before it.
     async function openRouterStop(
       deltas: Record<string, unknown>[],
@@ -731,17 +731,19 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
       expect(isRetryableAssistantError(message)).toBe(true);
     });
 
-    it("counts whitespace as no output, and Gemini's OTHER as a failure", async () => {
+    it("counts whitespace as no output, and reads the native reason in any case", async () => {
       const message = await openRouterStop(
         [{ content: "  ", role: "assistant" }],
-        "OTHER"
+        "malformed_response"
       );
       expect(message.stopReason).toBe("error");
       expect(isRetryableAssistantError(message)).toBe(true);
     });
 
-    it("stays a stop when the native reason is a clean stop, in any case", async () => {
-      for (const native of ["end_turn", "End_Turn"]) {
+    it("stays a stop for any other native reason, recorded but not retried", async () => {
+      // A clean stop, and failures a retry would not fix (SAFETY), or that
+      // OpenRouter's own mapping may treat as clean (Gemini's OTHER).
+      for (const native of ["end_turn", "End_Turn", "OTHER", "SAFETY"]) {
         const message = await openRouterStop([], native);
         expect(message.stopReason).toBe("stop");
         expect(message.rawStopReason).toBe(`stop.${native}`);

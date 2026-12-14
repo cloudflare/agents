@@ -4,7 +4,7 @@
  * and abort race, and the hand-off to the action ledger or a durable pause.
  */
 
-import type { ModelMessage, ToolSet, UIMessage } from "ai";
+import type { ModelMessage, ToolSet } from "ai";
 import { tool } from "ai";
 import {
   isAction,
@@ -228,35 +228,6 @@ export function normalizeActionAuthorization(
       grantedPermissions: [...decision.grantedPermissions]
     })
   };
-}
-
-/** @internal */
-export function approvedActionInputs(
-  messages: readonly UIMessage[]
-): Map<string, unknown> {
-  const approved = new Map<string, unknown>();
-  for (const message of messages) {
-    for (const part of message.parts ?? []) {
-      if (typeof part !== "object" || part === null) continue;
-      const record = part as Record<string, unknown>;
-      const toolCallId =
-        typeof record.toolCallId === "string" ? record.toolCallId : undefined;
-      if (!toolCallId) continue;
-      const approval = record.approval as
-        | { approved?: unknown; descriptor?: unknown }
-        | undefined;
-      if (approval?.approved !== true) continue;
-      const descriptor = approval.descriptor as
-        | { input?: unknown; action?: unknown }
-        | undefined;
-      if (typeof descriptor?.action !== "string") continue;
-      approved.set(
-        toolCallId,
-        "input" in descriptor ? descriptor.input : record.input
-      );
-    }
-  }
-  return approved;
 }
 
 /** @internal */

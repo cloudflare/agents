@@ -158,6 +158,7 @@ export class ThinkExtensionHookAgent extends Think {
   }
 
   override getExtensions() {
+    this.#startStep("getExtensions");
     return [
       {
         manifest: {
@@ -181,6 +182,47 @@ export class ThinkExtensionHookAgent extends Think {
     const cb = new TestCollectingCallback();
     await this.chat(message, cb);
     return { done: cb.doneCalled, error: cb.errorMessage };
+  }
+
+  /**
+   * The app's start overrides this isolate ran, in order, each with how
+   * many messages `this.messages` held when it ran.
+   */
+  #startSteps: Array<{ step: string; messages: number }> = [];
+
+  #startStep(step: string): void {
+    this.#startSteps.push({ step, messages: this.messages.length });
+  }
+
+  async startStepsForTest(): Promise<
+    Array<{ step: string; messages: number }>
+  > {
+    return this.#startSteps;
+  }
+
+  override getSkills() {
+    this.#startStep("getSkills");
+    return super.getSkills();
+  }
+
+  override configureChannels() {
+    this.#startStep("configureChannels");
+    return super.configureChannels();
+  }
+
+  override getMessengers() {
+    this.#startStep("getMessengers");
+    return super.getMessengers();
+  }
+
+  override onStart(): void {
+    this.#startStep("onStart");
+  }
+
+  /** End this isolate, as an eviction or a deploy does. */
+  async resetIsolateForTest(): Promise<void> {
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: reset");
   }
 
   async listExtLogFiles(): Promise<string[]> {
@@ -256,6 +298,36 @@ export class ThinkExtensionBeforeTurnModelAgent extends Think {
     const cb = new TestCollectingCallback();
     await this.chat(message, cb);
     return { done: cb.doneCalled, error: cb.errorMessage };
+  }
+
+  /**
+   * Set this agent's `hookTimeout`, load an extension whose `beforeTurn`
+   * hook takes six seconds, and run a turn. Reports how long the turn took.
+   */
+  async testChatUnderHookTimeoutForTest(
+    hookTimeout: number
+  ): Promise<{ done: boolean; error?: string; tookMs: number }> {
+    this.hookTimeout = hookTimeout;
+    await this.extensionManager?.load(
+      {
+        name: "slowturn",
+        version: "1.0.0",
+        description: "a beforeTurn hook that outlasts the hook timeout",
+        permissions: {},
+        hooks: ["beforeTurn"]
+      },
+      `{
+        hooks: {
+          beforeTurn: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 6000));
+            return {};
+          }
+        }
+      }`
+    );
+    const started = Date.now();
+    const result = await this.testChat("hello");
+    return { ...result, tookMs: Date.now() - started };
   }
 
   async readBeforeTurnSnapshot(): Promise<{ modelId: string } | null> {

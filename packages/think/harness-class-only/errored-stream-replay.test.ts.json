@@ -1,8 +1,0 @@
-[
-  {
-    "file": "errored-stream-replay.test.ts",
-    "test": "Think errored stream replay (#1575) > replays pre-error partial content before the terminal error on resume-ACK",
-    "reason": "pumps a reply by hand through the class's private `_pumpReply` and calls its resume handshake's `_replayTerminalOnAck` with a fake connection, then asserts the reply's chunks come as replay frames before the error end. What a tab is shown (the partial, then the error, once) is held on both Thinks by 'Think errored stream replay (#1575), through a real turn > shows a tab that comes back after the error ended the reply what it had streamed, then tells it the error'",
-    "ruledOut": "#1575/G11 = (a) (the lead, 1 Dec 19:25, LEAD-QUESTIONS.md): a tab that comes back after a reply ended in an in-band error is sent the stored messages, which hold the partial, then the error end, on both hosts; the chunks are not replayed (one changeset line for custom clients). The class's chunk replay goes with the class at the flip"
-  }
-]

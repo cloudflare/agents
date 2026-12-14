@@ -32,7 +32,8 @@ const RESUME_PROBE_TIMEOUT_MS = 5000;
  */
 const RESUME_PENDING_TIMEOUT_MS = 60000;
 
-const SOCKET_CLOSED_MID_STREAM = "WebSocket closed mid-stream";
+/** @internal The error a stream ends with when its socket closes before its end. */
+export const SOCKET_CLOSED_MID_STREAM = "WebSocket closed mid-stream";
 
 /**
  * Ends a stream whose socket closed before the terminal `done` frame, so the
@@ -885,6 +886,8 @@ export class WebSocketChatTransport<
         transport._retryResumeProbe = retryResumeProbe;
 
         const onMessage = (event: MessageEvent) => {
+          // As for a resumed stream: once ended, it reads nothing more.
+          if (completed) return;
           try {
             const data = JSON.parse(
               event.data as string
@@ -1026,6 +1029,10 @@ export class WebSocketChatTransport<
         >(transport.appliedChunks, requestId);
 
         const onMessage = (event: MessageEvent) => {
+          // A stream that has ended reads nothing more: a later stream for
+          // the same request shares the record of applied chunks, and a
+          // frame this one counted would be dropped from that one.
+          if (completed) return;
           try {
             const data = JSON.parse(
               event.data as string

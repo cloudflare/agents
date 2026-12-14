@@ -10,6 +10,10 @@
 export const TraceAttribute = {
   Cloudflare: {
     AIGatewayLogID: "cloudflare.ai_gateway.log.id",
+    /** How many input messages were left out to fit a span's size limit. */
+    InputMessagesOmittedCount: "cloudflare.agents.input.messages.omitted_count",
+    /** Where in `gen_ai.input.messages` the omitted messages were. */
+    InputMessagesOmittedIndex: "cloudflare.agents.input.messages.omitted_index",
     IntegrationName: "cloudflare.agents.integration.name",
     MetadataPrefix: "cloudflare.agents.metadata.",
     OperationName: "cloudflare.agents.operation.name",
@@ -17,15 +21,19 @@ export const TraceAttribute = {
     RuntimeContextPrefix: "cloudflare.agents.runtime_context.",
     ToolApprovalState: "cloudflare.agents.tool.approval.state",
     ToolCount: "cloudflare.agents.tool.count",
+    /** Tool definitions were cut to `type` and `name` to fit a span's size limit. */
+    ToolDefinitionsNamesOnly: "cloudflare.agents.tool.definitions.names_only",
     TurnAdmission: "cloudflare.agents.turn.admission",
     TurnChannel: "cloudflare.agents.turn.channel",
     TurnContinuation: "cloudflare.agents.turn.continuation",
     TurnGeneration: "cloudflare.agents.turn.generation",
     TurnRequestID: "cloudflare.agents.turn.request_id",
     TurnTrigger: "cloudflare.agents.turn.trigger",
+    UsageCost: "cloudflare.agents.usage.cost",
     UsageTotalTokens: "cloudflare.agents.usage.total_tokens"
   },
   General: {
+    ErrorType: "error.type",
     UserID: "user.id"
   },
   GenAI: {
@@ -51,11 +59,14 @@ export const TraceAttribute = {
     RequestTopK: "gen_ai.request.top_k",
     RequestTopP: "gen_ai.request.top_p",
     ResponseID: "gen_ai.response.id",
+    ResponseFinishReasons: "gen_ai.response.finish_reasons",
     ResponseModel: "gen_ai.response.model",
     ResponseTimeToFirstChunk: "gen_ai.response.time_to_first_chunk",
+    SystemInstructions: "gen_ai.system_instructions",
     ToolCallArguments: "gen_ai.tool.call.arguments",
     ToolCallID: "gen_ai.tool.call.id",
     ToolCallResult: "gen_ai.tool.call.result",
+    ToolDefinitions: "gen_ai.tool.definitions",
     ToolName: "gen_ai.tool.name",
     ToolType: "gen_ai.tool.type",
     UsageCacheCreationInputTokens: "gen_ai.usage.cache_creation.input_tokens",

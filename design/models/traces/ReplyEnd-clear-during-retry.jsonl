@@ -1,0 +1,4 @@
+{"action":"Start","state":{"phase":"streaming","seq":0,"term":"none","offered":[],"replayed":[],"parked":[],"toAck":[],"ends":{"a":0,"b":0}}}
+{"action":"Chunk","state":{"phase":"streaming","seq":1,"term":"none","offered":[],"replayed":[],"parked":[],"toAck":[],"ends":{"a":0,"b":0}}}
+{"action":"RetryFail","state":{"phase":"retrying","seq":1,"term":"none","offered":[],"replayed":[],"parked":[],"toAck":[],"ends":{"a":0,"b":0}}}
+{"action":"ClearStart","state":{"phase":"ended","seq":1,"term":"none","offered":[],"replayed":[],"parked":[],"toAck":[],"ends":{"a":1,"b":1}}}

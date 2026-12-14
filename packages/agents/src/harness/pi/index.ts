@@ -11,6 +11,7 @@ export {
   type PiHarnessContext,
   type PiHarnessFactory,
   type PiHarnessOptions,
+  type PiHarnessTracing,
   type PiModel,
   type PiRootResult,
   type PiSessionDefaults

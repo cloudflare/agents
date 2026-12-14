@@ -41,7 +41,11 @@ let calls = 0;
 const failed = new Set<string>();
 
 /** Text deltas the fake model has streamed in this isolate, for scenarios that act mid-reply. */
-export const streamed = { deltas: 0 };
+export const streamed = {
+  deltas: 0,
+  /** Replies the fake model is streaming right now. */
+  open: 0
+};
 
 export function fakeModel(): LanguageModel {
   return {
@@ -111,15 +115,20 @@ export function fakeModel(): LanguageModel {
           const n = m ? Number(m[1]) : 1;
           const delay = m?.[2] ? Number(m[2]) : 0;
           controller.enqueue({ type: "text-start", id });
-          for (let i = 0; i < n; i++) {
-            if (signal?.aborted) break;
-            if (delay) await new Promise((r) => setTimeout(r, delay));
-            controller.enqueue({
-              type: "text-delta",
-              id,
-              delta: m ? `w${i} ` : "ok"
-            });
-            streamed.deltas++;
+          streamed.open++;
+          try {
+            for (let i = 0; i < n; i++) {
+              if (signal?.aborted) break;
+              if (delay) await new Promise((r) => setTimeout(r, delay));
+              controller.enqueue({
+                type: "text-delta",
+                id,
+                delta: m ? `w${i} ` : "ok"
+              });
+              streamed.deltas++;
+            }
+          } finally {
+            streamed.open--;
           }
           controller.enqueue({ type: "text-end", id });
           controller.enqueue({

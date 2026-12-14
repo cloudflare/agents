@@ -1,7 +1,7 @@
 /**
  * What an approval card shows for a paused `execute` call: Think's default
  * description from the first pending call, or what the agent's
- * `describePausedExecution` sets, through a real turn on both Thinks.
+ * `describePausedExecution` sets, through a real turn.
  */
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";

@@ -19,7 +19,7 @@
     "lint": "oxlint .",
     "typecheck": "tsx scripts/typecheck.ts",
     "check:exports": "tsx scripts/check-exports.ts",
-    "check": "sherif && pnpm run check:exports && pnpm run check:public-api && pnpm run check:instance-names && oxfmt --check . && oxlint . && pnpm run typecheck",
+    "check": "sherif && pnpm run check:exports && pnpm run check:public-api && pnpm run check:instance-names && pnpm run check:optional-peers && oxfmt --check . && oxlint . && pnpm run typecheck",
     "test": "nx run-many -t test",
     "ci": "oxfmt --write . && nx run-many -t build test && pnpm run check",
     "test:e2e": "nx run-many -t test:e2e --parallel=1",
@@ -27,7 +27,8 @@
     "test:react": "pnpm --filter agents run test:react",
     "prepare:playwright": "playwright install --with-deps chromium",
     "check:public-api": "tsx scripts/public-api.ts",
-    "check:instance-names": "tsx scripts/instance-names.ts"
+    "check:instance-names": "tsx scripts/instance-names.ts",
+    "check:optional-peers": "tsx scripts/optional-peers.ts"
   },
   "license": "MIT",
   "version": "0.0.0",

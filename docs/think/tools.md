@@ -13,6 +13,7 @@ On every turn, Think merges tools from multiple sources. Later sources override 
 5. **Skill tools** — `activate_skill`, `read_skill_resource`, `run_skill_script` (from `getSkills()`)
 6. **MCP tools** — from connected MCP servers (when `includeMcpTools` is enabled)
 7. **Client tools** — from the browser (see [Client Tools](./client-tools.md))
+8. **`beforeTurn` tools** — `tools` returned from `beforeTurn` for that turn (not advised; see [Per-turn Tool Overrides](#per-turn-tool-overrides))
 
 Tools belong to the agent running the turn. For parent-child orchestration,
 use [Agent Tools](https://github.com/cloudflare/agents/blob/main/docs/agents/agent-tools.md) instead of passing one-off tools through
@@ -194,6 +195,8 @@ beforeTurn(ctx: TurnContext) {
 ```
 
 `activeTools` limits which tools the model can call. `tools` adds extra tools for this turn only (merged on top of existing tools).
+
+> **Not advised.** Returning `tools` from `beforeTurn` is supported for backward compatibility, but keep the model's tools the same on every turn. Providers cache a prompt by its prefix, and the tool definitions are part of that prefix, so when the tool list changes between turns the next request misses the cache ([Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache), [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching)). To reach tools that change, give the model one fixed tool-search tool and have `beforeTurn` supply the catalog it searches ([`examples/think-tool-search`](https://github.com/cloudflare/agents/tree/main/examples/think-tool-search) does this), or let the model call the tools from code with [`exec` on a codemode backend](#calling-the-agents-tools-from-code).
 
 ## MCP Tools
 
@@ -489,7 +492,7 @@ export class MyAgent extends Think<Env> {
         manifest: {
           name: "math",
           version: "1.0.0",
-          permissions: { network: false }
+          permissions: { network: [] }
         },
         source: `({
           tools: {
@@ -510,6 +513,8 @@ export class MyAgent extends Think<Env> {
 ```
 
 Extension tools are namespaced — `math` extension with `add` tool becomes `math_add` in the model's tool set.
+
+`permissions.network` lists the hosts an extension may fetch: `api.example.com` matches that host only, `*.example.com` its subdomains. An empty list, or none, means no network at all. To enforce the list, re-export `HostBridgeLoopback` from your Worker entry (`export { HostBridgeLoopback } from "@cloudflare/think/extensions";`). Every request the extension makes then goes through it, and a request to an unlisted host or to a private or local address gets a `403`. Without the re-export the list is not enforced: an extension with any host listed can reach every host, and Think logs a warning.
 
 ### LLM-Driven Extensions
 
@@ -551,7 +556,7 @@ getExtensions() {
     manifest: {
       name: "notes",
       version: "1.0.0",
-      permissions: { network: false },
+      permissions: { network: [] },
       context: [
         { label: "scratchpad", description: "Extension scratch space", maxTokens: 500 }
       ]
@@ -561,4 +566,30 @@ getExtensions() {
 }
 ```
 
-The context block is registered as `notes_scratchpad` (namespaced by extension name).
+The context block is registered as `notes_scratchpad` (namespaced by extension name). The extension writes it with `host.setContext()`, which needs the `context.write` permission. A block's `type` is ignored, with a warning.
+
+### Upgrading extensions from Think 0.24
+
+Extensions installed under Think 0.24 load as before; their source, manifest and context blocks do not change. Two kinds of host code do:
+
+- `ExtensionManager.getHookSubscribers()` throws. Think calls each loaded extension's hooks on every turn, so delete the call and the code that called the hooks it returned:
+
+  ```typescript
+  // Before (Think 0.24)
+  for (const { entrypoint } of manager.getHookSubscribers("beforeTurn")) {
+    await entrypoint.hook("beforeTurn", snapshot);
+  }
+
+  // After: nothing. Think runs the extension's beforeTurn hook itself.
+  ```
+
+- `createBridgeProvider`, `ExtensionContextBridge` and `ExtensionWritableBridge` are no longer exported from `@cloudflare/think/extensions`. Think registers an extension's context blocks itself, and the extension's Worker no longer has a method to read a block through. If your code built a context provider over an extension with them, delete it:
+
+  ```typescript
+  // Before (Think 0.24)
+  import { createBridgeProvider } from "@cloudflare/think/extensions";
+  const provider = createBridgeProvider("notes", "readonly", entrypoint);
+
+  // After: nothing. Declare the block in the extension's manifest
+  // (`context`, as above) and Think registers it when the extension loads.
+  ```

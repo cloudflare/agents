@@ -1,4 +1,9 @@
 import { env } from "cloudflare:workers";
+import {
+  agentToolEventDedupeKey,
+  applyAgentToolEvent,
+  createAgentToolEventState
+} from "../../../agents/src/chat/agent-tools";
 import { evictDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import type {
   AgentToolEventMessage,
@@ -320,12 +325,14 @@ function getParent(name = crypto.randomUUID()) {
 }
 
 describe("AIChatAgent as an agent-tool child", () => {
-  it("a chat sub-agent empties the old request-context table at its next start instead of dropping it", async () => {
+  it("a chat sub-agent moves the old request context at its next start and empties the table, without dropping it", async () => {
     const parent = await getParent();
     const childName = `legacy-context-${crypto.randomUUID()}`;
     await parent.seedChildLegacyRequestContextForTest(childName);
     await parent.resetChildForTest(childName);
     const state = await parent.childLegacyRequestContextForTest(childName);
+    // A sub-agent does not drop a table at its first start after an
+    // upgrade: it empties it.
     expect(state.tableLeft).toBe(true);
     expect(state.rowsLeft).toBe(0);
     expect(JSON.parse(state.stored ?? "null")).toEqual({
@@ -401,14 +408,102 @@ describe("AIChatAgent as an agent-tool child", () => {
       }
     ).runChildRecoveredOnAShorterStreamForTest();
     expect(outcome.status).toBe("completed");
-    // Five chunks before the break, two after. A client keys a chunk by its
-    // sequence, so each of the seven needs its own.
-    expect(outcome.sequences).toHaveLength(7);
-    expect(new Set(outcome.sequences).size).toBe(7);
+    // Five chunks before the break, the two the recovered turn had stored
+    // when the parent asked again, and two after. A client keys a chunk by
+    // its sequence, so each of the nine needs its own.
+    expect(outcome.sequences).toHaveLength(9);
+    expect(new Set(outcome.sequences).size).toBe(9);
     expect(outcome.sequences).toEqual(
       [...outcome.sequences].sort((a, b) => a - b)
     );
   });
+
+  it("shows a tab every chunk of a child's recovered reply once, when the reply was recovered into a new stream", async () => {
+    const parent = await getAgentByName(
+      env.AIChatAgentToolParent,
+      crypto.randomUUID()
+    );
+    const { status, runId, live, replay } = await (
+      parent as unknown as {
+        runChildRecoveredOnANewStreamThenReplayForTest(): Promise<{
+          status: string;
+          runId: string;
+          live: AgentToolEventMessage[];
+          replay: AgentToolEventMessage[];
+        }>;
+      }
+    ).runChildRecoveredOnANewStreamThenReplayForTest();
+    expect(status).toBe("completed");
+
+    /** Reduce frames as `useAgentToolEvents` does. */
+    const shown = (frames: AgentToolEventMessage[]) => {
+      const seen = new Set<string>();
+      let state = createAgentToolEventState();
+      for (const frame of frames) {
+        const key = agentToolEventDedupeKey(frame);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        state = applyAgentToolEvent(state, frame);
+      }
+      return (state.runsById[runId]?.parts ?? [])
+        .map((part) => ("text" in part ? String(part.text) : ""))
+        .join("");
+    };
+    // Live, a tab is sent the recovered reply whole: also the two chunks
+    // the child stored before the parent asked again.
+    expect(shown(live)).toBe("a0a1a2a3a4r0r1r2r3");
+    // A tab that saw it all and reconnects shows nothing twice.
+    expect(shown([...live, ...replay])).toBe("a0a1a2a3a4r0r1r2r3");
+    // A tab that left after a2 and reconnects has the recovered reply
+    // whole, after what it had seen.
+    const left = live.findIndex(
+      (frame) =>
+        frame.event.kind === "chunk" && frame.event.body.includes('"a2"')
+    );
+    expect(left).toBeGreaterThan(0);
+    expect(shown([...live.slice(0, left + 1), ...replay])).toBe(
+      "a0a1a2r0r1r2r3"
+    );
+  });
+
+  // With a name for its stream the child's names decide; with none, only
+  // the store's length against the last STORED chunk delivered does, and a
+  // progress frame must not count as one.
+  it.each([
+    ["names its stream", true],
+    ["gives its stream no name", false]
+  ] as const)(
+    "does not send a child's stored chunks again when its tail broke right after a progress frame (the child %s)",
+    async (_label, named) => {
+      const parent = await getAgentByName(
+        env.AIChatAgentToolParent,
+        crypto.randomUUID()
+      );
+      const { status, live } = await (
+        parent as unknown as {
+          runChildCutAfterAProgressFrameForTest(named: boolean): Promise<{
+            status: string;
+            runId: string;
+            live: AgentToolEventMessage[];
+          }>;
+        }
+      ).runChildCutAfterAProgressFrameForTest(named);
+      expect(status).toBe("completed");
+      // A progress frame has a place in the stream and is not stored: it must
+      // not make the store look like another stream's, whose chunks would
+      // all be sent again under new numbers.
+      const deltas = live.flatMap((frame) =>
+        frame.event.kind === "chunk" && frame.event.body.includes("text-delta")
+          ? [
+              `${frame.sequence}:${(JSON.parse(frame.event.body) as { delta: string }).delta}`
+            ]
+          : []
+      );
+      // By place: a0 and a1 at 0 and 1, the progress frame at 2, a2 and a3
+      // at 3 and 4 (`started` is event 0).
+      expect(deltas).toEqual(["1:a0", "2:a1", "4:a2", "5:a3"]);
+    }
+  );
 
   it("does not wait for good on a tail the child never closes: it asks the child, and returns the run's status", async () => {
     const parent = await getAgentByName(

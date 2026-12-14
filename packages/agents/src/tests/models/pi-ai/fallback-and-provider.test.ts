@@ -75,7 +75,7 @@ describe("pi-ai: fallback", () => {
     const { message } = await collectEvents(
       ai.stream(
         ai(openaiModel("gpt-5-mini"), {
-          fallback: [anthropicModel("claude-sonnet-4-5")]
+          fallback: [anthropicModel("claude-haiku-4-5")]
         }),
         userContext("hi")
       )
@@ -85,7 +85,7 @@ describe("pi-ai: fallback", () => {
       "anthropic"
     ]);
     expect(binding.native[1]?.endpoint).toBe("v1/messages");
-    expect(message.model).toBe("claude-sonnet-4-5");
+    expect(message.model).toBe("claude-haiku-4-5");
     expect(message.content).toContainEqual({ text: "Hi there!", type: "text" });
   });
 

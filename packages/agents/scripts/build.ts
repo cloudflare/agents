@@ -36,6 +36,7 @@ const entries = [
   "src/models/opencode/index.ts",
   "src/models/pi-ai/index.ts",
   "src/observability/ai/index.ts",
+  "src/observability/pi/index.ts",
   "src/queue/index.ts",
   "src/internal/index.ts",
   "src/schedules/index.ts",

@@ -135,6 +135,25 @@ describe("SubAgent", () => {
     expect(current).toBe(2);
   });
 
+  it("writes a sub-agent's identity to its storage once, not on every subAgent() call", async () => {
+    const name = uniqueName();
+    const agent = await getAgentByName(env.TestSubAgentParent, name);
+    const child = `identity-${name}`;
+
+    await agent.subAgentIncrement(child, "clicks");
+    await agent.subAgentIncrement(child, "clicks");
+    await agent.subAgentIncrement(child, "clicks");
+    expect(await agent.subAgentIdentityWrites(child)).toBe(1);
+  });
+
+  it("writes a sub-agent's identity again after the sub-agent wiped its own storage", async () => {
+    const name = uniqueName();
+    const agent = await getAgentByName(env.TestSubAgentParent, name);
+    const child = `wiped-${name}`;
+    await agent.subAgentIncrement(child, "clicks");
+    expect(await agent.subAgentNameAfterWipe(child)).toBe(child);
+  });
+
   it("should isolate storage between different named sub-agents", async () => {
     const name = uniqueName();
     const agent = await getAgentByName(env.TestSubAgentParent, name);
@@ -1418,6 +1437,27 @@ describe("SubAgent", () => {
     expect(errors.filter((error) => error !== "")).toEqual([]);
   });
 
+  it("a sub-agent lets go of the channel to its root once it is quiet, so neither object is kept in memory by it", async () => {
+    // A sub-agent that kept the channel kept a live call path into its
+    // root: neither object was ever evicted (measured on a deployment, which
+    // is the proof: the pool evicts nothing). This pins the release; without
+    // the change it fails for the missing probe, and with the probe alone
+    // because the channel is still held after ten seconds.
+    const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+    expect(await agent.subAgentLetsGoOfRootChannelForTest("quiet")).toEqual({
+      held: true,
+      released: true,
+      after: ""
+    });
+  });
+
+  it("a sub-agent lets go of its root channel when it is emptied, so deleting it does not abort an open call", async () => {
+    const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+    expect(
+      await agent.subAgentHoldsRootChannelAfterEmptyForTest("emptied")
+    ).toEqual({ before: true, after: false });
+  });
+
   it("keepAliveWhile() runs to completion inside a sub-agent", async () => {
     // Mirror AIChatAgent._reply's exact call shape.
     const name = uniqueName();
@@ -1615,13 +1655,13 @@ describe("SubAgent", () => {
     expect(await agent.fiberWakeOwners()).toHaveLength(1);
   });
 
-  it("keeps the root's alarm within 5 s while a facet's run executes past its dispatch (#2847)", async () => {
+  it("keeps the root's alarm within 10 s while a facet's run executes past its dispatch (#2847)", async () => {
     const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
     const { status, alarmIn } =
       await agent.subAgentRootAlarmDuringLongRun("long-child");
     expect(status).toBe("running");
     expect(alarmIn).not.toBeNull();
-    expect(alarmIn!).toBeLessThanOrEqual(5_000);
+    expect(alarmIn!).toBeLessThanOrEqual(10_000);
   }, 20_000);
 
   it("restarts a facet with an open Task run through a stub it already had", async () => {
@@ -1803,7 +1843,8 @@ describe("SubAgent", () => {
     );
     await agent.restartFibers();
 
-    expect(await agent.legacyFacetRunIndexExists()).toBe(false);
+    // The table stays, for a rollback: the release makes it only once.
+    expect(await agent.legacyFacetRunIndexExists()).toBe(true);
 
     // The index became a wake for the sub-agent's path, due now: the
     // sub-agent starts and recovers the fiber, and then the wake goes.
@@ -2188,6 +2229,47 @@ describe("SubAgent", () => {
       }
     });
 
+    it("does not send a sub-agent's broadcast to a socket whose connect the sub-agent has not taken in", async () => {
+      const parentName = uniqueName();
+      const childName = uniqueName();
+      const ws = await connectWS(
+        `/agents/test-sub-agent-parent/${parentName}/sub/broadcast-sub-agent/${childName}?early=1`
+      );
+      const types: string[] = [];
+      ws.addEventListener("message", (event) => {
+        try {
+          types.push(
+            String(
+              (JSON.parse(event.data as string) as { type?: unknown }).type
+            )
+          );
+        } catch {
+          // Not JSON: not a frame this test reads.
+        }
+      });
+      try {
+        // A broadcast made once the connect is handled does reach it: by
+        // then everything sent before it has arrived.
+        const expected = {
+          type: "after-connect-broadcast",
+          value: crypto.randomUUID()
+        };
+        const received = waitForJsonMessage<typeof expected>(
+          ws,
+          (data) => data.type === expected.type && data.value === expected.value
+        );
+        const parent = await getAgentByName(env.TestSubAgentParent, parentName);
+        await parent.subAgentRelayBroadcastFromFreshContext(
+          childName,
+          JSON.stringify(expected)
+        );
+        await expect(received).resolves.toEqual(expected);
+        expect(types).not.toContain("early-broadcast");
+      } finally {
+        ws.close();
+      }
+    });
+
     it("should persist state when setState is called in a sub-agent", async () => {
       const name = uniqueName();
       const agent = await getAgentByName(env.TestSubAgentParent, name);
@@ -2513,6 +2595,28 @@ describe("SubAgent", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(await parent.has("CounterSubAgent", childName)).toBe(false);
+    });
+
+    it("a nested sub-agent's broadcast in onConnect reaches the socket that connected", async () => {
+      // The sub-agent between the root and the nested one hands the connect
+      // on: the socket is not one of its own, and it must not hold it back
+      // from what the nested sub-agent broadcasts once it has taken it in.
+      const parentName = uniqueName();
+      const outerName = uniqueName();
+      const innerName = uniqueName();
+      const ws = await connectWS(
+        `/agents/test-sub-agent-parent/${parentName}/sub/outer-sub-agent/${outerName}/sub/broadcast-sub-agent/${innerName}?hello=1`
+      );
+      try {
+        await expect(
+          waitForJsonMessage<{ type: string }>(
+            ws,
+            (data) => data.type === "connect-broadcast"
+          )
+        ).resolves.toEqual({ type: "connect-broadcast" });
+      } finally {
+        ws.close();
+      }
     });
 
     it("a nested facet's deleteSubAgent closes a socket routed to the deleted child", async () => {

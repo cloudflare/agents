@@ -1,8 +1,7 @@
 /**
  * Chat recovery as an app sees it: a model stream that stalls, the app's
  * `chatRecovery` and `onChatRecovery`, and what the conversation holds once
- * the agent is stable. Public API only, so it runs on Think and on the
- * harness-backed Think alike.
+ * the agent is stable. Public API only.
  */
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
@@ -201,13 +200,14 @@ describe("chat recovery, through public behaviour", () => {
     });
 
     expect(result.first.error).toBeUndefined();
-    // The stalled call did begin the internal call, on either Think.
+    // The stalled call did begin the internal call.
     expect(await agent.finalAnswerCallsStalledForTest()).toBe(1);
     // Nothing an app keeps had streamed: the hook is handed no partial.
+    // And it is told what follows: the question is asked again.
     expect(result.recoveryCalls).toMatchObject([
-      { attempt: 1, partialText: "" }
+      { attempt: 1, partialText: "", recoveryKind: "retry" }
     ]);
-    // Whatever kind the hook was told, the question is asked again: the
+    // The question is asked again: the
     // model's next request ends in it and holds no reply to continue.
     const prompts = await agent.getModelPromptsForTest();
     expect(prompts.length).toBeGreaterThanOrEqual(2);
@@ -1763,15 +1763,21 @@ describe("chat recovery, through public behaviour", () => {
       id: string;
     }>;
 
+    // The regeneration stops after "one " and "two ", so the reset below
+    // cuts it off there however slowly it gets to it.
     await (
       await agent()
-    ).useSlowModelForTest(
+    ).useSlowModelHeldAfterForTest(
       ["one ", "two ", "three ", "four ", "five ", "six "],
-      150
+      150,
+      2
     );
     send(first.ws, { messages: [user], trigger: "regenerate-message" });
     await vi.waitFor(
-      () => expect(first.seen.chunks).toBeGreaterThanOrEqual(2),
+      async () => {
+        expect(first.seen.chunks).toBeGreaterThanOrEqual(2);
+        expect(await (await agent()).slowModelHeldForTest()).toBe(true);
+      },
       {
         timeout: 10_000,
         interval: 20

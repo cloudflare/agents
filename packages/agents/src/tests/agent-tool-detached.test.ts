@@ -564,11 +564,20 @@ describe("detached agent-tool runs a released version left", () => {
     expect(await agent.replayClearedRunForTest("run-cleared")).toBe(false);
   });
 
-  it("in a facet carries the rows and empties the table instead of dropping it", async () => {
+  it("in a facet carries the rows and empties the table, which stays", async () => {
     const agent = await parent("facet-carry");
+    // A facet never drops a table: a drop reset its tree's storage on a
+    // deployment.
     expect(
       await agent.carryForwardReleasedInFacetForTest("facet-carry-child")
-    ).toEqual({ tableRows: 0, status: "completed" });
+    ).toEqual({
+      tableRows: 0,
+      status: "completed",
+      // An emptied table is nothing left: the start clears the release's
+      // key. The step run again makes no second run.
+      nothingLeft: true,
+      runsAfterSecond: 1
+    });
   });
 
   it("carries every ledger state into task runs, drops the table, and cancels the backbone's schedule", async () => {

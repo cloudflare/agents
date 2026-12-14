@@ -8,12 +8,20 @@
 import { SqlName } from "../sql-name";
 import { splitPieces } from "../internal/platform-limits";
 import { SqlError } from "../sql-error";
-import { deserializeTaskValue, INLINE_INPUT_UNITS } from "./serialization";
+import {
+  deserializeTaskValue,
+  INLINE_INPUT_UNITS,
+  MAX_FRAMEWORK_METADATA_BYTES,
+  MAX_PARTED_INPUT_BYTES,
+  serializeTaskValue
+} from "./serialization";
+import { capabilityStore } from "../lifecycle/capability";
 import type {
   TaskJson,
   TaskRecord,
   TaskRunRow,
   TaskRunSnapshot,
+  TaskStatus,
   TaskValue
 } from "./types";
 
@@ -75,6 +83,94 @@ export type TaskTables = {
     readonly lane: SqlName;
   };
 };
+
+/**
+ * @internal The tables of the Tasks instance `instanceName` (the default
+ * one when undefined), by the names the capability's store gives them.
+ */
+export function taskTables(instanceName?: string): TaskTables {
+  const store = capabilityStore("tasks", instanceName);
+  const table = (name: string) => new SqlName(store.table(name));
+  const runs = "task_runs";
+  return {
+    runs: table(runs),
+    steps: table("task_steps"),
+    parts: table("task_parts"),
+    // Tasks' index names predate `store.index()`; kept as they are.
+    runsIndex: {
+      definition: table(`${runs}_definition`),
+      idempotencyKey: table(`${runs}_idempotency_key`),
+      lane: table(`${runs}_lane`)
+    }
+  };
+}
+
+/**
+ * @internal The step of an upgrade from agents 0.34 that makes the default
+ * Tasks instance's runs table this version's (see
+ * {@link TaskStore.rebuildReleasedRuns}) and makes the instance's other
+ * tables and indexes, so the steps after it can import runs. First of the
+ * steps: every step that writes a run comes after it.
+ */
+export function migrateReleasedTaskRuns(storage: {
+  readonly sql: SqlStorage;
+}): void {
+  // SAFETY: the store reads `sql` only on the paths used here.
+  const store = new TaskStore(
+    { sql: storage.sql } as unknown as DurableObjectStorage,
+    taskTables()
+  );
+  store.rebuildReleasedRuns();
+  store.ensureTables();
+}
+
+/**
+ * @internal A run an adopter carries forward from its own older storage.
+ * A `running` one comes back as interrupted (its next attempt re-runs it);
+ * terminal ones count as reported.
+ */
+export type ImportedTaskRun = {
+  runId: string;
+  definition: string;
+  status: TaskStatus;
+  attempt: number;
+  input?: TaskJson;
+  metadata?: Record<string, TaskJson>;
+  idempotencyKey?: string;
+  lane?: string;
+  error?: string;
+  /** A completed run's result. */
+  result?: TaskJson;
+  retain?: boolean;
+  checkpoint?: Record<string, TaskJson>;
+  createdAt: number;
+  startedAt?: number;
+  settledAt?: number;
+};
+
+/**
+ * @internal Write a run carried forward from older storage into the Tasks
+ * instance `instanceName` (the default one when undefined), once: a run
+ * already under its id is left alone. For an upgrade's migration step: it
+ * needs no Tasks instance, makes the instance's tables if they are not
+ * there, and arms no wake (the Tasks start that follows arms it from the
+ * row; an open run not queued behind its lane is due at once).
+ *
+ * @returns False when a run with this id exists.
+ */
+export function importTaskRun(
+  sql: SqlStorage,
+  record: ImportedTaskRun,
+  instanceName?: string
+): boolean {
+  // SAFETY: the store reads `sql` only on the paths used here.
+  const store = new TaskStore(
+    { sql } as unknown as DurableObjectStorage,
+    taskTables(instanceName)
+  );
+  store.ensureTables();
+  return store.importRun(record, Date.now()).inserted;
+}
 
 /** @internal SQL-backed store for one Tasks capability instance. */
 export class TaskStore {
@@ -139,6 +235,69 @@ export class TaskStore {
     } catch (cause) {
       throw new SqlError(query, cause);
     }
+  }
+
+  /**
+   * Write an imported run's row (and its input pieces).
+   *
+   * @returns Whether it was written (false: its id is held), and whether
+   * it is due now (open and not queued behind its lane's head).
+   */
+  importRun(
+    record: ImportedTaskRun,
+    now: number
+  ): { inserted: boolean; wake: boolean } {
+    if (this.getRun(record.runId)) return { inserted: false, wake: false };
+    const open = record.status === "pending" || record.status === "running";
+    const lane = record.lane ?? null;
+    const queued = open && lane !== null && this.laneHead(lane) !== undefined;
+    // Every value that can be refused is serialised before anything is
+    // written, so a refused import leaves no piece of its input behind.
+    const input = serializeTaskValue(
+      record.input,
+      `input of imported run "${record.runId}"`,
+      MAX_PARTED_INPUT_BYTES
+    );
+    const metadata = serializeTaskValue(
+      record.metadata,
+      `metadata of imported run "${record.runId}"`,
+      MAX_FRAMEWORK_METADATA_BYTES
+    );
+    const result =
+      record.status === "completed"
+        ? serializeTaskValue(
+            record.result,
+            `result of imported run "${record.runId}"`
+          )
+        : null;
+    const importedInput = this.placeInput(record.runId, input);
+    this.sql`
+      INSERT INTO ${this.tables.runs}
+        (run_id, definition, input, status, metadata, idempotency_key, retain,
+         attempt, generation, next_at, error_name, error_message,
+         cancel_requested, cancel_reason, created_at, started_at, updated_at,
+         settled_at, lane, seq, notified, input_parts, result, checkpoint)
+      VALUES
+        (${record.runId}, ${record.definition},
+         ${importedInput.input},
+         ${record.status},
+         ${metadata},
+         ${record.idempotencyKey ?? null}, ${record.retain === false ? 0 : 1},
+         ${record.attempt},
+         ${record.status === "running" ? "imported" : null},
+         ${open && !queued ? now : null},
+         ${record.status === "error" ? "Error" : null},
+         ${record.status === "error" ? (record.error ?? null) : null},
+         0,
+         ${record.status === "aborted" || record.status === "skipped" ? (record.error ?? null) : null},
+         ${record.createdAt}, ${record.startedAt ?? null}, ${now},
+         ${open ? null : (record.settledAt ?? now)}, ${lane},
+         ${lane === null ? null : this.nextLaneSeq(lane)},
+         ${open ? null : record.status}, ${importedInput.parts},
+         ${result},
+         ${record.checkpoint && Object.keys(record.checkpoint).length > 0 ? JSON.stringify(record.checkpoint) : null})
+    `;
+    return { inserted: true, wake: open && !queued };
   }
 
   getRun(runId: string): TaskRunRow | undefined {
@@ -233,6 +392,17 @@ export class TaskStore {
     this.sql`DELETE FROM ${this.tables.runs} WHERE run_id = ${runId}`;
   }
 
+  /** The recorded result of a run's completed step, or `undefined`. */
+  getStepResult(runId: string, stepName: string): TaskJson | undefined {
+    const rows = this.sql<{ result: string | null }>`
+      SELECT result FROM ${this.tables.steps}
+      WHERE run_id = ${runId} AND step_name = ${stepName}
+        AND state = 'completed'
+    `;
+    const result = rows[0]?.result;
+    return result == null ? undefined : (JSON.parse(result) as TaskJson);
+  }
+
   /** A checkpoint entry of a run, or `undefined`. */
   getCheckpoint(runId: string, key: string): TaskJson | undefined {
     const rows = this.sql<{ checkpoint: string | null }>`
@@ -266,20 +436,6 @@ export class TaskStore {
   }
 
   /**
-   * Schema 3 to 4: the run row gains its checkpoint column. A start that
-   * added it and then failed before the version was written added it
-   * already.
-   */
-  addCheckpointColumn(): void {
-    const [present] = this.sql<{ name: string }>`
-      SELECT name FROM pragma_table_info('${this.tables.runs}')
-      WHERE name = 'checkpoint'
-    `;
-    if (present) return;
-    this.sql`ALTER TABLE ${this.tables.runs} ADD COLUMN checkpoint TEXT`;
-  }
-
-  /**
    * Schema 2 or 3 to 4: move `cf_agents_task_checkpoint` rows into their
    * run's `checkpoint` column, then drop the table.
    */
@@ -297,63 +453,52 @@ export class TaskStore {
   }
 
   /**
-   * Rebuild `cf_agents_task_runs` in the current shape (inside the migration's transaction),
-   * keeping every run. From schema 1 the `state` column becomes `status`,
-   * with `waiting` folded into `pending` (its `wait_reason` says why),
-   * `failed` renamed `error` and `cancelled` renamed `aborted`. From 1 or 2
-   * the table gains lanes (`lane`, `seq`) and the `skipped` status, and
-   * the idempotency key's index becomes partial (keyless runs write none).
+   * The runs table agents 0.34 left, made this version's, once: the same
+   * table name, this version's columns and status words. 0.34's table
+   * cannot be altered into it (its `state` column has a CHECK of its own
+   * words and its key column a UNIQUE of its own), so its rows are copied
+   * into a table of this version's shape, which then takes its name. The
+   * steps table is the same in both versions and is left as it is.
+   *
+   * Inside the caller's transaction. Does nothing when the table is not
+   * there or is already this version's.
    */
-  rebuildRuns(): void {
-    const columns = new Set(
-      this.sql<{ name: string }>`
-        SELECT name FROM pragma_table_info('${this.tables.runs}')
-      `.map((row) => row.name)
-    );
-    if (columns.size === 0) return;
-    const status = columns.has("state")
-      ? `CASE state
+  rebuildReleasedRuns(): void {
+    const runs = this.tables.runs.name;
+    const exec = (query: string) => {
+      try {
+        this.#storage.sql.exec(query);
+      } catch (cause) {
+        throw new SqlError(query, cause);
+      }
+    };
+    const released = [
+      ...this.#storage.sql.exec<{ name: string }>(
+        `SELECT name FROM pragma_table_info('${runs}')`
+      )
+    ].some((column) => column.name === "state");
+    if (!released) return;
+    const next = `${runs}_next`;
+    const shared = `run_id, definition, input, STATUS, result, error_name,
+          error_message, status_message, metadata, idempotency_key, retain,
+          attempt, generation, next_at, wait_reason, cancel_requested,
+          cancel_reason, created_at, started_at, updated_at, settled_at`;
+    exec(`DROP TABLE IF EXISTS ${next}`);
+    exec(`CREATE TABLE ${next} (${RUNS_COLUMNS}) WITHOUT ROWID`);
+    exec(`
+      INSERT INTO ${next} (${shared.replace("STATUS", "status")})
+      SELECT ${shared.replace(
+        "STATUS",
+        `CASE state
            WHEN 'waiting' THEN 'pending'
            WHEN 'failed' THEN 'error'
            WHEN 'cancelled' THEN 'aborted'
            ELSE state
          END`
-      : "status";
-    const lane = columns.has("lane") ? "lane, seq" : "NULL, NULL";
-    const notified = columns.has("notified") ? "notified" : "NULL";
-    const parts = columns.has("input_parts") ? "input_parts" : "NULL";
-    const checkpoint = columns.has("checkpoint") ? "checkpoint" : "NULL";
-    {
-      const exec = (query: string) => {
-        try {
-          this.#storage.sql.exec(query);
-        } catch (cause) {
-          throw new SqlError(query, cause);
-        }
-      };
-      exec(
-        `CREATE TABLE ${this.tables.runs}_next (${RUNS_COLUMNS}) WITHOUT ROWID`
-      );
-      exec(`
-        INSERT INTO ${this.tables.runs}_next (
-          run_id, definition, input, status, result, error_name,
-          error_message, status_message, metadata, idempotency_key, retain,
-          attempt, generation, next_at, wait_reason, cancel_requested,
-          cancel_reason, created_at, started_at, updated_at, settled_at,
-          lane, seq, notified, input_parts, checkpoint
-        )
-        SELECT
-          run_id, definition, input, ${status},
-          result, error_name, error_message, status_message, metadata,
-          idempotency_key, retain, attempt, generation, next_at, wait_reason,
-          cancel_requested, cancel_reason, created_at, started_at, updated_at,
-          settled_at, ${lane}, ${notified}, ${parts}, ${checkpoint}
-        FROM ${this.tables.runs}`);
-      exec(`DROP TABLE ${this.tables.runs}`);
-      exec(
-        `ALTER TABLE ${this.tables.runs}_next RENAME TO ${this.tables.runs}`
-      );
-    }
+      )}
+      FROM ${runs}`);
+    exec(`DROP TABLE ${runs}`);
+    exec(`ALTER TABLE ${next} RENAME TO ${runs}`);
   }
 
   ensureTables(): void {

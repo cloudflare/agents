@@ -1,7 +1,0 @@
-{
-  "total": 11,
-  "passed": 1,
-  "passing": [
-    "run-turn-recovery.test.ts > recovery × runTurn > wraps a runTurn turn in a recovery fiber and cleans it up"
-  ]
-}

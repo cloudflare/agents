@@ -244,6 +244,65 @@ describe("chat turn races", () => {
     tabB.close(1000);
   });
 
+  it("a regenerate queued behind a regenerate of an EARLIER question still runs: the earlier question did not overtake it", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const quick = { format: "plaintext", chunkCount: 1, chunkDelayMs: 0 };
+
+    // Two exchanges: question, reply, question, reply.
+    sendChatRequest(ws, "req-1", [user1], quick);
+    await waitUntil(() => responses(seen, "req-1").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    const first = (await agent.getPersistedMessages()) as ChatMessage[];
+    sendChatRequest(ws, "req-2", [...first, user2], quick);
+    await waitUntil(() => responses(seen, "req-2").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    const both = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(both.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+
+    // The first reply is regenerated and waits on the model; the second
+    // reply's regenerate is sent meanwhile and waits behind it.
+    await agent.holdNextResponseForTest();
+    onTestFinished(() => agent.releaseResponseForTest());
+    sendChatRequest(ws, "regen-1", [both[0]], {
+      ...quick,
+      trigger: "regenerate-message"
+    });
+    await waitUntil(async () => await agent.isResponseHeldForTest());
+    sendChatRequest(ws, "regen-2", both.slice(0, 3), {
+      ...quick,
+      trigger: "regenerate-message"
+    });
+    await agent.releaseResponseForTest();
+    await waitUntil(() => responses(seen, "regen-2").some((m) => m.done), 6000);
+    await agent.waitForIdleForTest();
+
+    // The first regenerate moved the chat onto the branch that ends at the
+    // first question's new reply. That question is OLDER than the one the
+    // second regenerate answers: the second still runs, and answers.
+    for (const id of ["regen-1", "regen-2"]) {
+      expect(
+        responses(seen, id)
+          .filter((m) => m.done)
+          .map((m) => (m as { outcome?: string }).outcome)
+      ).not.toContain("skipped");
+    }
+    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((m) => m.id).slice(0, 3)).toEqual(
+      both.slice(0, 3).map((m) => m.id)
+    );
+    expect(stored).toHaveLength(4);
+    expect(stored[3].id).not.toBe(both[3].id);
+    ws.close(1000);
+  });
+
   it("a regenerate waiting behind a reply never deletes a question sent after it", async () => {
     const room = crypto.randomUUID();
     const { ws: tabA } = await connectChatWS(
@@ -450,6 +509,210 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("ends a request id delivered again on the same socket: an AIChatAgent's tab is not left streaming (INT-1)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+
+    sendChatRequest(ws, "req-again", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-again").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+
+    // The hook sends the request again: it runs again, and this delivery is
+    // told its end on the socket that was told the first one.
+    sendChatRequest(ws, "req-again", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-again").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    const all = responses(seen, "req-again");
+    const ended = all.filter((m) => m.done);
+    expect(ended).toHaveLength(2);
+    // Neither end is an error, and the second delivery streamed a reply of
+    // its own after the first end.
+    expect(ended.filter((m) => m.error)).toEqual([]);
+    expect(
+      all.slice(all.indexOf(ended[0]) + 1).some(
+        (m) =>
+          !m.done &&
+          typeof m.body === "string" &&
+          m.body.length > 0 &&
+          // Text of the reply, not only the chunks that frame it.
+          !/"type":"(start|finish|start-step|finish-step)"/.test(m.body)
+      )
+    ).toBe(true);
+    ws.close(1000);
+  });
+
+  it("keeps the reply of a request id delivered again in the agent's messages, as 0.12 did (INT-1 b)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+
+    sendChatRequest(ws, "req-twice", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-twice").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual([user1.id, "req-twice-reply"]);
+
+    // The hook sends the request again with the list as it has it: the
+    // question alone.
+    sendChatRequest(ws, "req-twice", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-twice").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    // What the app reads, the tabs are sent and the next turn's model is
+    // given: the question and its reply, not the question alone.
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.role)
+    ).toEqual(["user", "assistant"]);
+    // Stored: the question and the second delivery's reply, a message of
+    // its own (the first delivery's reply had the request's id).
+    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(stored[1].id).not.toBe("req-twice-reply");
+    expect(stored[1].id.startsWith("req-twice-reply-")).toBe(true);
+    ws.close(1000);
+  });
+
+  it("keeps the reply of a regenerate delivered under a request id that was answered before (INT-1 b)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+
+    sendChatRequest(ws, "req-regen", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-regen").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+
+    // The same id again, as a regenerate of that question.
+    sendChatRequest(ws, "req-regen", [user1], {
+      trigger: "regenerate-message"
+    });
+    await waitUntil(
+      () => responses(seen, "req-regen").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    const held = (await agent.getMessagesForTest()) as ChatMessage[];
+    expect(held.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(held[1].id).not.toBe("req-regen-reply");
+    ws.close(1000);
+  });
+
+  it("keeps the reply of a request delivered again after retention removed its question (INT-1 b)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+    // Only the newest message is kept: the reply stays, its question goes.
+    await agent.setMaxPersistedMessages(1);
+
+    sendChatRequest(ws, "req-kept", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-kept").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+    expect(
+      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual(["req-kept-reply"]);
+
+    // The tab sends the request again: its question is carried again, and
+    // the reply's id is taken by the first delivery's reply.
+    sendChatRequest(ws, "req-kept", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-kept").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    const held = (await agent.getMessagesForTest()) as ChatMessage[];
+    expect(held.at(-1)?.role).toBe("assistant");
+    expect(held.at(-1)?.id).not.toBe("req-kept-reply");
+    ws.close(1000);
+  });
+
+  it("adds a reply at the end when the first request is delivered again with the tab's whole list (INT-1 b2)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+    const user = (n: number): ChatMessage => ({
+      id: `late-user-${n}`,
+      role: "user",
+      parts: [{ type: "text", text: `question ${n}` }]
+    });
+    const ask = async (id: string, list: ChatMessage[], ends: number) => {
+      sendChatRequest(ws, id, list);
+      await waitUntil(
+        () => responses(seen, id).filter((m) => m.done).length === ends
+      );
+      await agent.waitForIdleForTest();
+      return (await agent.getMessagesForTest()) as ChatMessage[];
+    };
+    let held = await ask("late-1", [user(1)], 1);
+    held = await ask("late-2", [...held, user(2)], 1);
+    held = await ask("late-3", [...held, user(3)], 1);
+    expect(held.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+    const before = JSON.stringify(held);
+
+    // The first request's id again, with the list as the tab has it.
+    const after = await ask("late-1", held, 2);
+    // As in 0.12: one more reply at the end, nothing else touched.
+    expect(after).toHaveLength(7);
+    expect(JSON.stringify(after.slice(0, 6))).toBe(before);
+    expect(after[6].role).toBe("assistant");
+    expect(after[6].id).not.toBe(held[1].id);
+    ws.close(1000);
+  });
+
+  it("answers an edited message anew: the old reply leaves the transcript, as in 0.12 (P45-1)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+    const question = (text: string): ChatMessage => ({
+      id: "edited-user-1",
+      role: "user",
+      parts: [{ type: "text", text }]
+    });
+
+    sendChatRequest(ws, "edit-1", [question("first wording")]);
+    await waitUntil(() => responses(seen, "edit-1").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual(["edited-user-1", "edit-1-reply"]);
+
+    // The tab edits the message: the same id, new text, the list ending
+    // at it.
+    sendChatRequest(ws, "edit-2", [question("second wording")]);
+    await waitUntil(() => responses(seen, "edit-2").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    const held = (await agent.getMessagesForTest()) as ChatMessage[];
+    // The edited question and its new reply only.
+    expect(held.map((m) => m.id)).toEqual(["edited-user-1", "edit-2-reply"]);
+    expect(JSON.stringify(held[0])).toContain("second wording");
+    expect(
+      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual(["edited-user-1", "edit-2-reply"]);
+    ws.close(1000);
+  });
+
   it("a request whose onChatMessage throws gets an error frame", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(
@@ -470,6 +733,32 @@ describe("chat turn races", () => {
         body: "Simulated onChatMessage error"
       })
     ]);
+    ws.close(1000);
+  });
+
+  it("does not try again a provider's rate limit thrown out of onChatMessage: the host cannot know what the app's call did first", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(
+      `/agents/recovery-throwing-agent/${room}`
+    );
+    const seen = record(ws);
+    const agent = await getAgentByName(env.RecoveryThrowingAgent, room);
+    await agent.setRateLimited(true);
+
+    sendChatRequest(ws, "req-1", [user1]);
+    await waitUntil(() => responses(seen, "req-1").some((m) => m.done));
+    await agent.waitForIdleForTest();
+
+    // The turn ends with the error, as it did in 0.12: the app's reply was
+    // asked for once, and nothing is scheduled to ask again.
+    expect(responses(seen, "req-1")).toEqual([
+      expect.objectContaining({
+        done: true,
+        error: true,
+        body: "Too Many Requests"
+      })
+    ]);
+    expect(await agent.callCount()).toBe(1);
     ws.close(1000);
   });
 
@@ -649,6 +938,24 @@ describe("chat turn races", () => {
     );
     send(ws, { type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "req-away" });
     await waitUntil(() => responses(seen, "req-away").some((m) => m.done));
+    // One more question of the tab's own, answered: every frame sent before
+    // that answer has arrived, so a second end would be counted.
+    send(ws, {
+      type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+      probeId: "p2"
+    });
+    await waitUntil(() =>
+      seen.some(
+        (m) =>
+          m.type === MessageType.CF_AGENT_STREAM_RESUME_NONE &&
+          "probeId" in m &&
+          m.probeId === "p2"
+      )
+    );
+    // One end for the request, and it is not an error.
+    const ends = responses(seen, "req-away").filter((m) => m.done);
+    expect(ends).toHaveLength(1);
+    expect(ends[0]?.error).toBeUndefined();
     ws.close(1000);
   });
 
@@ -729,6 +1036,63 @@ describe("chat turn races", () => {
       back.ws.close(1000);
     },
     30_000
+  );
+
+  it.each(["root", "sub-agent"] as const)(
+    "a tab that comes back after a reset and stops its request at once is told one end, whichever of the stop and the recovery is first (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const room =
+        where === "root"
+          ? parent
+          : `${parent}/sub/slow-stream-agent/${crypto.randomUUID()}`;
+      const asker = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+      const asked = record(asker.ws);
+      sendChatRequest(asker.ws, "req-cold-stop", [user1], {
+        format: "plaintext",
+        chunkCount: 50,
+        chunkDelayMs: 30
+      });
+      await waitUntil(() =>
+        responses(asked, "req-cold-stop").some((m) => m.body)
+      );
+      const root = await getAgentByName(env.SlowStreamAgent, parent);
+      await root.resetIsolateForTest().catch(() => {});
+
+      // The tab is back: it asks what streams (naming no request) and stops
+      // the request it still shows, at once. The stop may reach the agent
+      // before the cut turn's recovery has begun, while it runs, or after
+      // the recovered reply has ended: the request ends on this tab, once.
+      const back = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+      const seen = record(back.ws);
+      send(back.ws, { type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST });
+      send(back.ws, {
+        type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+        id: "req-cold-stop"
+      });
+      const ends = () =>
+        responses(seen, "req-cold-stop").filter(
+          (m) => m.done && m.outcome !== "recovering"
+        );
+      await waitUntil(() => ends().length > 0, 15_000);
+      // A barrier: the agent has answered a frame sent after that end, so
+      // a second end sent with or after the first has arrived too.
+      const answers = () =>
+        seen.filter(
+          (m) =>
+            m.type === MessageType.CF_AGENT_STREAM_RESUME_NONE ||
+            m.type === MessageType.CF_AGENT_STREAM_RESUMING
+        ).length;
+      const before = answers();
+      send(back.ws, {
+        type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+        requestIds: ["req-cold-stop"]
+      });
+      await waitUntil(() => answers() > before, 15_000);
+      expect(ends()).toHaveLength(1);
+      back.ws.close(1000);
+    },
+    40_000
   );
 
   it("a request from a tab a chunk behind does not shorten the stored reply", async () => {
@@ -1195,10 +1559,10 @@ describe("chat turn races", () => {
       ] as ChatMessage["parts"]
     };
     await agent.persistMessages([user1, reply]);
-    await agent.setTestBody({
-      continuationStreamError: "The provider failed",
-      continuationStreamErrorDelayMs: 300
-    });
+    await agent.setTestBody({ continuationStreamError: "The provider failed" });
+    // The first continuation's stream stays open until the second result
+    // has been applied, however long that takes.
+    await agent.holdContinuationStreamErrorForTest();
     const continuationFrames = () =>
       seen.filter(
         (m) => isUseChatResponseMessage(m) && m.continuation === true
@@ -1207,8 +1571,21 @@ describe("chat turn races", () => {
     // The first result's continuation starts to stream. A second result
     // lands while it does, and then the stream errors.
     send(ws, toolResult("call-1"));
+    await waitUntil(() => agent.isContinuationStreamErrorHeldForTest());
     await waitUntil(() => continuationFrames().length > 0);
     send(ws, toolResult("call-2"));
+    await waitUntil(async () => {
+      const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+      return stored.some((message) =>
+        message.parts.some(
+          (part) =>
+            "toolCallId" in part &&
+            part.toolCallId === "call-2" &&
+            part.state === "output-available"
+        )
+      );
+    });
+    await agent.releaseContinuationStreamErrorForTest();
 
     // No model call has read the second result, so it still gets its
     // continuation, as it does after a continuation that failed before it

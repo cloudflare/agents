@@ -1,7 +1,5 @@
-import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import {
-  approvedActionInputs,
   compileActionTools,
   createActionAbortSignal,
   normalizeActionAuthorization,
@@ -107,32 +105,6 @@ describe("action helpers", () => {
     expect(
       normalizeActionAuthorization({ allowed: true, grantedPermissions: ["a"] })
     ).toEqual({ allowed: true, grantedPermissions: ["a"] });
-  });
-
-  it("reads approved inputs from the transcript", () => {
-    const messages = [
-      {
-        id: "a",
-        role: "assistant",
-        parts: [
-          {
-            type: "tool-send",
-            toolCallId: "c1",
-            input: { raw: 1 },
-            approval: {
-              approved: true,
-              descriptor: { action: "send", input: { to: "x" } }
-            }
-          },
-          {
-            type: "tool-send",
-            toolCallId: "c2",
-            approval: { approved: false, descriptor: { action: "send" } }
-          }
-        ]
-      }
-    ] as unknown as UIMessage[];
-    expect([...approvedActionInputs(messages)]).toEqual([["c1", { to: "x" }]]);
   });
 
   it("truncates large outputs for the model", () => {

@@ -73,6 +73,8 @@ export class StreamAccumulator {
   private _continuationMessageNamed: boolean;
   // Continuation chunks wait here until mergeInto can seed from current state.
   private _pendingContinuationChunks: StreamChunkData[] | null;
+  private _sawStart = false;
+  private _applied = 0;
 
   constructor(options: StreamAccumulatorOptions) {
     this.messageId = options.messageId;
@@ -92,6 +94,17 @@ export class StreamAccumulator {
   }
 
   /**
+   * `true` for a message built from a stream joined part-way: chunks were
+   * applied, it is not a continuation of a stored message, and none of the
+   * chunks was a `start`, so it stands under the id it was constructed
+   * with, which no one else knows. It may hold no part (a chunk that only
+   * ends one): it is still a message of its own on the screen.
+   */
+  get isFragment(): boolean {
+    return !this._isContinuation && !this._sawStart && this._applied > 0;
+  }
+
+  /**
    * `true` for a continuation that has not adopted the message it continues
    * yet: its parts hold only this stream's chunks until `mergeInto` seeds
    * them.
@@ -101,6 +114,7 @@ export class StreamAccumulator {
   }
 
   applyChunk(chunk: StreamChunkData): ChunkResult {
+    this._applied++;
     this._pendingContinuationChunks?.push(chunk);
     const handled = applyChunkToParts(this.parts, chunk);
 
@@ -144,6 +158,7 @@ export class StreamAccumulator {
     if (!handled) {
       switch (chunk.type) {
         case "start": {
+          this._sawStart = true;
           if (chunk.messageId != null && !this._isContinuation) {
             this.messageId = chunk.messageId;
           }

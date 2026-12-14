@@ -9,8 +9,7 @@ import { describe, expect, it } from "vitest";
  * left in `cf_think_action_ledger`, written exactly as that release wrote
  * them into an object the current code has never started. An effect that
  * ran is not run again after the upgrade, and one cut off mid-run runs at
- * most once more. Public behaviour only, so they run on Think and on the
- * harness-backed Think alike.
+ * most once more. Public behaviour only.
  */
 
 /** 0.24's input hash (`stableStringify` / `stableHash` in its think.ts). */
@@ -69,6 +68,8 @@ async function seedLedgerRow(
     status: "pending" | "settled";
     output?: unknown;
     updatedAgoMs: number;
+    /** False: the row is there, but 0.24.0 did not run since the last carry. */
+    releaseRan?: false;
   }
 ): Promise<void> {
   const stub = env.ThinkToolsTestAgent.get(
@@ -91,6 +92,11 @@ async function seedLedgerRow(
     sql.exec(`
       CREATE INDEX IF NOT EXISTS cf_think_action_ledger_sweep
       ON cf_think_action_ledger (status, updated_at)`);
+    // 0.24.0 writes its schema version at every start it makes: the key is
+    // how this version knows to read 0.24.0's tables at its next start.
+    if (row.releaseRan !== false) {
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    }
     const now = Date.now();
     sql.exec(
       `INSERT INTO cf_think_action_ledger (
@@ -180,5 +186,145 @@ describe("action-ledger rows think@0.24.0 left, after the upgrade", () => {
         } | null
       )?.error?.name
     ).toBe("ActionPendingError");
+  });
+});
+
+/** 0.24.0's read of the ledger row (its lookup by key). */
+async function releasedLedgerRow(
+  name: string
+): Promise<{ status: string; result_json: string | null } | null> {
+  const stub = env.ThinkToolsTestAgent.get(
+    env.ThinkToolsTestAgent.idFromName(name)
+  );
+  return runInDurableObject(stub, (_instance, state) => {
+    try {
+      const row = state.storage.sql
+        .exec<{ status: string; result_json: string | null }>(
+          `SELECT key, action_name, request_id, tool_call_id, input_hash,
+                  status, result_json, created_at, updated_at
+           FROM cf_think_action_ledger WHERE key = ? LIMIT 1`,
+          KEY
+        )
+        .toArray()[0];
+      return row ? { status: row.status, result_json: row.result_json } : null;
+    } catch {
+      // No such table: 0.24.0 would create it empty, and lose the row.
+      return null;
+    }
+  });
+}
+
+/**
+ * The object can be rolled back to think@0.24.0, which reads its ledger
+ * again. So its rows stay, and an effect this version ran for a row it
+ * carried is recorded in that row too, as 0.24.0 records one: after the
+ * rollback 0.24.0 replays it and does not run it a second time.
+ */
+describe("action-ledger rows think@0.24.0 left, at later starts", () => {
+  it("reads 0.24.0's ledger at a start only when 0.24.0 ran since the last carry", async () => {
+    const name = `rb-ledger-gate-${crypto.randomUUID()}`;
+    // A row in 0.24.0's table, and no sign that 0.24.0 ran since: nothing
+    // new to carry, so this start does not read the table.
+    await seedLedgerRow(name, {
+      status: "settled",
+      output: "not carried",
+      updatedAgoMs: 1_000,
+      releaseRan: false
+    });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    // Not replayed from the row: the action ran.
+    expect((await agent.getActionProbe()).count).toBe(1);
+  });
+
+  it("replays an effect 0.24.0 ran, and drops 0.24.0's table", async () => {
+    const name = `rb-ledger-settled-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, {
+      status: "settled",
+      output: "from before the upgrade",
+      updatedAgoMs: 1_000
+    });
+    const agent = await upgraded(name);
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+
+    // Replayed from what 0.24.0 recorded: the action did not run.
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await releasedLedgerRow(name)).toBeNull();
+  });
+
+  /** An object 0.24.0 ran: its ledger table, empty, and its schema key. */
+  async function withReleasedLedger(name: string) {
+    const stub = env.ThinkToolsTestAgent.get(
+      env.ThinkToolsTestAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_think_action_ledger (
+          key TEXT PRIMARY KEY,
+          action_name TEXT NOT NULL,
+          request_id TEXT,
+          tool_call_id TEXT,
+          input_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          result_json TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )`);
+    });
+    return stub;
+  }
+
+  it("replays a keyed action 0.24.0 recorded for an input that holds a Date", async () => {
+    const name = `rb-ledger-date-carried-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    await runInDurableObject(stub, (_instance, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        `INSERT INTO cf_think_action_ledger (
+           key, action_name, request_id, tool_call_id, input_hash, status,
+           result_json, created_at, updated_at
+         ) VALUES ('dated', 'keyed', NULL, NULL, ?, 'settled', ?, ?, ?)`,
+        stableHash024({ at: new Date(0) }),
+        JSON.stringify({ valuePresent: true, value: "ran on 0.24.0" }),
+        now,
+        now
+      );
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("upgrade");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("dated", { at: 0 })).toBe(
+      "replayed"
+    );
+  });
+
+  it("does not take a Date for an object with no keys in a row this version wrote", async () => {
+    const name = `rb-ledger-date-own-${crypto.randomUUID()}`;
+    await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("k", { at: null })).toBe("ran");
+
+    // 0.24.0's hash of a Date equals its hash of `{}`: accepted only for
+    // a row 0.24.0 wrote.
+    expect(await agent.runKeyedEffectForTest("k", { at: 0 })).toBe("conflict");
+  });
+
+  it("does not run a claim 0.24.0 left cut off while its lease holds, and drops 0.24.0's table", async () => {
+    const name = `rb-ledger-held-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await releasedLedgerRow(name)).toBeNull();
   });
 });

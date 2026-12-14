@@ -25,6 +25,12 @@ export type ThinkSessionEvent =
     }
   | { readonly type: "run-end"; readonly operationId: string }
   /**
+   * A model call of the operation was cut off (it stalled, or failed in a
+   * way worth another try) and the harness goes on with a new attempt. The
+   * chunks that follow are the new attempt's.
+   */
+  | { readonly type: "interrupted"; readonly operationId: string }
+  /**
    * A streamed chunk of the operation's assistant message. Chunks of one
    * model call continue the message as persisted before that call.
    */

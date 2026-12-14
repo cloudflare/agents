@@ -143,6 +143,18 @@ function shrinkStringFields(
   }
 }
 
+/** Slice the first `end` UTF-16 units without splitting a surrogate pair. */
+export function sliceWellFormed(value: string, end: number): string {
+  if (end <= 0) return "";
+  if (end >= value.length) return value;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    const next = value.charCodeAt(end);
+    if (next >= 0xdc00 && next <= 0xdfff) end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function truncateString(
   value: string,
   maxChars: number,
@@ -157,7 +169,7 @@ function truncateString(
     return suffix.slice(0, maxChars);
   }
 
-  return `${value.slice(0, maxChars - suffix.length)}${suffix}`;
+  return `${sliceWellFormed(value, maxChars - suffix.length)}${suffix}`;
 }
 
 function compactObjectMarker(

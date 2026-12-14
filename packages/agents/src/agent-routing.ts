@@ -253,6 +253,12 @@ function resolveCorsHeaders(
  * Durable Object. The target may extend `Agent` or compose `Lifecycle`
  * directly into a plain `DurableObject`.
  *
+ * The prefix, binding and name must be the first segments of the pathname,
+ * with no empty segments among them, so `//agents/:binding/:name` and
+ * `/agents//:binding/:name` do not match. To check who may reach an Agent,
+ * use `onBeforeRequest` and `onBeforeConnect`, which receive the matched
+ * binding and name.
+ *
  * @param request - Incoming Worker request.
  * @param env - Worker environment containing Durable Object bindings.
  * @param options - Routing options.
@@ -296,15 +302,23 @@ export async function routeAgentRequest<Env>(
     string
   >;
   const prefixParts = (options?.prefix || "agents").split("/");
-  const parts = new URL(request.url).pathname.split("/").filter(Boolean);
-  const prefixMatches = prefixParts.every(
-    (part, index) => parts[index] === part
-  );
-  if (!prefixMatches || parts.length < prefixParts.length + 2) return null;
+  // The pathname starts with "/", so the route begins at the second segment.
+  // An empty segment anywhere up to the instance name (as in `//agents/...`
+  // or `/agents//binding/name`) is not a match: the route has to sit at the
+  // exact positions that a check on the raw pathname would read.
+  const parts = new URL(request.url).pathname
+    .split("/")
+    .slice(1, prefixParts.length + 3);
+  if (
+    parts.length < prefixParts.length + 2 ||
+    parts.some((part) => part === "") ||
+    !prefixParts.every((part, index) => parts[index] === part)
+  ) {
+    return null;
+  }
 
   const namespaceName = parts[prefixParts.length];
   const name = parts[prefixParts.length + 1];
-  if (!name || !namespaceName) return null;
 
   const boundNamespace = map[namespaceName];
   if (!boundNamespace) {

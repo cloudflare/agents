@@ -493,6 +493,76 @@ describe("Scheduler declared schedules", () => {
     ]);
   });
 
+  // In a sub-agent the release's table is emptied, not dropped; and with
+  // no row in it, no statement is issued against it at all.
+  it.each([
+    { name: "no row: no write statement", rows: 0, written: [] as string[] },
+    {
+      name: "a row: emptied, kept",
+      rows: 1,
+      written: ["DELETE FROM cf_think_scheduled_tasks"]
+    }
+  ])("a sub-agent's release table with $name", async ({ rows, written }) => {
+    const stub = env.SchedulerHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: SchedulerHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        sql.exec(`CREATE TABLE cf_think_scheduled_tasks (
+          owner_key TEXT NOT NULL, task_id TEXT NOT NULL,
+          schedule_hash TEXT NOT NULL, task_hash TEXT NOT NULL,
+          schedule_id TEXT, next_run_at INTEGER,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          PRIMARY KEY (owner_key, task_id))`);
+        for (let at = 0; at < rows; at++) {
+          sql.exec(
+            "INSERT INTO cf_think_scheduled_tasks VALUES ('owner', ?, 'h', 't', NULL, ?, 0, 0)",
+            `task-${at}`,
+            Date.now() + 60_000
+          );
+        }
+        // What a parent stores on a sub-agent it creates.
+        state.storage.kv.put("cf_agents_is_facet", true);
+        storeAsReleased(
+          state.storage,
+          "scheduler",
+          "cf_agents:schedules_schema_version",
+          2
+        );
+      }
+    );
+    await evictDurableObject(stub);
+    await runInDurableObject(
+      stub,
+      async (instance: SchedulerHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        const statements: string[] = [];
+        sql.exec = ((query: string, ...bindings: unknown[]) => {
+          if (
+            /cf_think_scheduled_tasks/.test(query) &&
+            !/^\s*SELECT/i.test(query)
+          ) {
+            statements.push(query.trim());
+          }
+          return exec(query, ...bindings);
+        }) as typeof sql.exec;
+        try {
+          await instance.lifecycle.start();
+        } finally {
+          sql.exec = exec;
+        }
+        expect(statements).toEqual(written);
+        expect(
+          sql
+            .exec("SELECT COUNT(*) AS n FROM cf_think_scheduled_tasks")
+            .toArray()[0]?.n
+        ).toBe(0);
+      }
+    );
+  });
+
   it("carries Think's former declared-task rows forward on upgrade", async () => {
     const stub = env.SchedulerHarnessObject.getByName(crypto.randomUUID());
     // Think's exact occurrence has milliseconds; the old job time is rounded.
@@ -568,6 +638,7 @@ describe("Scheduler declared schedules", () => {
             "SELECT name FROM sqlite_master WHERE name = 'cf_think_scheduled_tasks'"
           )
           .toArray();
+        // Its rows are this version's state now: at a root the table goes.
         expect(tables).toEqual([]);
         const legacy = state.storage.sql
           .exec(
@@ -575,6 +646,19 @@ describe("Scheduler declared schedules", () => {
           )
           .toArray();
         expect(legacy).toEqual([]);
+        // The job the release's root held for its sub-agent's task was
+        // that sub-agent's only wake: in its place the root wakes the
+        // sub-agent once, so it starts and declares its tasks itself.
+        const wakes = state.storage.sql
+          .exec(
+            "SELECT id, fn, time, payload FROM cf_agents_jobs WHERE id LIKE '%facet/child%' OR payload LIKE '%facet/child%'"
+          )
+          .toArray();
+        expect(wakes).toHaveLength(1);
+        // A wake, due at once: the sub-agent is started without waiting
+        // for the task's next time.
+        expect(wakes[0]?.fn).toBe("wake");
+        expect(Number(wakes[0]?.time)).toBeLessThanOrEqual(Date.now());
 
         // The application's group does not take Think's carried times.
         const declaration = {

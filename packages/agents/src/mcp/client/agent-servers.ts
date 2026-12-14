@@ -14,7 +14,7 @@ import type {
 import { nanoid } from "nanoid";
 import { getCurrentAgent } from "../../lifecycle/current-agent";
 import type { RetryOptions } from "../../retries";
-import { camelCaseToKebabCase } from "../../utils";
+import { camelCaseToKebabCase, normalizePrefix } from "../../utils";
 import { RPC_DO_PREFIX, type McpRpcAgent } from "../rpc";
 import type { McpClientOptions, TransportType } from "../types";
 import { MCPConnectionState } from "./connection";
@@ -317,6 +317,9 @@ export async function addMcpServer<T extends McpRpcAgent>(
       callbackHost = `${url.protocol}//${url.host}`;
     }
   }
+
+  // Untyped callers may pass a non-string; it is used as it is.
+  if (typeof prefix === "string") prefix = normalizePrefix(prefix);
 
   // Needed for OAuth, optional for servers without it.
   let callbackUrl: string | undefined;

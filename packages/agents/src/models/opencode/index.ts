@@ -159,9 +159,12 @@ export function createAI(settings: AISettings): AI {
         "language",
         (event) => {
           const id = event.model.modelID ?? event.model.id;
+          // OpenCode types its hook with its own copy of the provider
+          // package, whose JSON values are not marked readonly as the
+          // newest provider's are. The value is the same at run time.
           event.language = asLanguageModelV3(
             aiSdk.languageModel(id, models.get(id))
-          );
+          ) as typeof event.language;
         },
         { providerID }
       );

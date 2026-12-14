@@ -841,6 +841,31 @@ export function legacyFiberSnapshot(
   return row ? parseJson((row.snapshot as string | null) ?? null) : undefined;
 }
 
+/**
+ * @internal The unsettled fibers such a release still holds in its own
+ * table whose names start with `prefix`, with what each stashed. For a
+ * host whose start must act on them before the carry runs.
+ */
+export function legacyOpenFibers(
+  storage: DurableObjectStorage,
+  prefix: string
+): { name: string; snapshot: TaskJson | undefined; createdAt: number }[] {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return [];
+  return storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS}`)
+    .toArray()
+    .filter(
+      (row) =>
+        (row.completed_at ?? null) === null &&
+        String(row.name).startsWith(prefix)
+    )
+    .map((row) => ({
+      name: String(row.name),
+      snapshot: parseJson((row.snapshot as string | null) ?? null),
+      createdAt: Number(row.created_at)
+    }));
+}
+
 /** Which of the old fiber tables exist, in one read of the schema. */
 function legacyTables(storage: DurableObjectStorage): Set<string> {
   return new Set(
@@ -877,11 +902,10 @@ export async function importLegacyFibers(
 ): Promise<void> {
   const tables = legacyTables(storage);
   if (tables.size === 0) return;
-  // In a facet the tables are emptied, not dropped: a facet dropping
-  // indexed tables reset the storage of the tree it was started in on a
-  // deployment (RUNTIME-FACTS), so an empty table stays.
+  // The tables are emptied, never dropped: no way of dropping them at a
+  // start has measured clean on a deployment (a later release drops
+  // them). An empty table stays, and is skipped here.
   if (
-    facet &&
     [...tables].every(
       (table) =>
         storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length ===
@@ -890,10 +914,7 @@ export async function importLegacyFibers(
   ) {
     return;
   }
-  const discard = (table: string) =>
-    storage.sql.exec(
-      facet ? `DELETE FROM ${table}` : `DROP TABLE IF EXISTS ${table}`
-    );
+  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);
@@ -1015,6 +1036,14 @@ async function importManaged(
     checkpoint[CRASHES] = 1;
     if (state.settledAt !== null) checkpoint[INTERRUPTED_AT] = state.settledAt;
     if (state.error !== null) checkpoint[INTERRUPTED_REASON] = state.error;
+  }
+  // The key already names a run here under another id (a Task the app
+  // ran under the same name as this fiber's key): the one held stands and
+  // this fiber is not carried. Two runs under one key cannot be stored,
+  // and the start must not fail on it.
+  if (row.idempotency_key !== null) {
+    const held = tasks.peekByIdempotencyKey(KEY_PREFIX + row.idempotency_key);
+    if (held && held.runId !== row.fiber_id) return;
   }
   await tasks.importRun({
     runId: row.fiber_id,

@@ -351,6 +351,18 @@ describe("fetch — workspace spill", () => {
     expect(result).toMatchObject({ ok: true, response: "workspace" });
     expect(result.stored).toEqual([1, 2, 3, 4]);
   });
+
+  it("keeps the file directly inside /workspace/fetched whatever the content type", async () => {
+    const agent = await spillAgent();
+    const result = await agent.spillForTest(
+      [1, 2, 3, 4],
+      "image/../../../elsewhere/file",
+      { response: "workspace" }
+    );
+    expect(result).toMatchObject({ ok: true, response: "workspace" });
+    expect(result.path).toMatch(/^\/workspace\/fetched\/[^/]+\.elsewherefile$/);
+    expect(result.stored).toEqual([1, 2, 3, 4]);
+  });
 });
 
 // ── Redirects ─────────────────────────────────────────────────────
