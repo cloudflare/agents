@@ -523,6 +523,40 @@ describe("AgentClient", () => {
   });
 
   describe("RPC robustness", () => {
+    it("drops an RPC that timed out before connecting", async () => {
+      client = new AgentClient({
+        ...getTestWorkerHost(),
+        agent: "TestCallableAgent",
+        name: `queued-timeout-${crypto.randomUUID()}`,
+        startClosed: true
+      });
+
+      await expect(client.call("bump", [], { timeout: 10 })).rejects.toThrow(
+        /timed out/
+      );
+
+      const retry = client.call("bump");
+      client.reconnect();
+      await expect(retry).resolves.toBe(1);
+    });
+
+    it("drops an RPC rejected by close() before connecting", async () => {
+      client = new AgentClient({
+        ...getTestWorkerHost(),
+        agent: "TestCallableAgent",
+        name: `queued-close-${crypto.randomUUID()}`,
+        startClosed: true
+      });
+
+      const first = client.call("bump");
+      client.close();
+      await expect(first).rejects.toThrow("Connection closed");
+
+      client.reconnect();
+      await client.ready;
+      await expect(client.call("bump")).resolves.toBe(1);
+    });
+
     it("rejects transmitted calls on a transient disconnect", async () => {
       const { host, protocol } = getTestWorkerHost();
 
