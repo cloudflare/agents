@@ -18,6 +18,7 @@ const TYPECHECK_ROOT_FILE_PATTERN = /(?:\.d)?\.(?:ts|tsx|cts|mts)$/;
 
 type CreateTypeCheckerOptions = {
   fileSystem: FileSystem;
+  typescriptLibs?: Readonly<Record<string, string>>;
 };
 
 /**
@@ -33,6 +34,9 @@ type CreateTypeCheckerOptions = {
  * @param options.fileSystem Project files to expose to the language service.
  * A `tsconfig.json` at the root of the filesystem is parsed for compiler
  * options.
+ * @param options.typescriptLibs TypeScript's library declarations, keyed by file
+ * name (`lib.es2024.d.ts`). When given, they are used instead of fetching
+ * TypeScript's `lib.*.d.ts` files from the npm registry.
  * @returns The wrapped filesystem and the underlying TypeScript language
  * service.
  */
@@ -45,7 +49,11 @@ export async function createTypescriptLanguageService(
   const keys = options.fileSystem
     .list()
     .filter((path) => TYPECHECK_ROOT_FILE_PATTERN.test(path));
-  const system = await createSystem(options.fileSystem, compilerOptions);
+  const system = await createSystem(
+    options.fileSystem,
+    compilerOptions,
+    options.typescriptLibs
+  );
 
   const typescriptEnv = createVirtualTypeScriptEnvironment(
     system,
@@ -141,11 +149,15 @@ function parseTsConfig(fileSystem: FileSystem): TypeScript.CompilerOptions {
 // https://github.com/microsoft/TypeScript-Website/blob/119f931a639c9215a27311fde459c6db0b8718e4/packages/typescript-vfs/src/index.ts#L494
 async function createSystem(
   fileSystem: FileSystem,
-  compileOptions: TypeScript.CompilerOptions
+  compileOptions: TypeScript.CompilerOptions,
+  typescriptLibs: Readonly<Record<string, string>> | undefined
 ): Promise<TypeScript.System> {
   const libs = compileOptions.lib ?? [];
 
-  const libraryFiles = await createDefaultTypeScriptLibMap();
+  const libraryFiles =
+    typescriptLibs === undefined
+      ? await createDefaultTypeScriptLibMap()
+      : new Map(Object.entries(typescriptLibs));
 
   const normalizeProjectPath = (path: string): string =>
     path.startsWith("/") ? path.slice(1) : path;
