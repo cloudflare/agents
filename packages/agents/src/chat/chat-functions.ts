@@ -296,13 +296,13 @@ export async function submitTurn(
     }
   }
   // `merge` joins the queued questions into one message, which keeps the
-  // newest one's id (as the hosts' merge does), or the newest one a readonly
-  // connection did not bring, so that question is not lost with it. Only
-  // questions the transcript does not hold yet are joined: one it holds was
-  // asked, and perhaps answered, before.
-  const joinedAway = new Set<string>();
+  // newest one's id (as the hosts' merge does). Only questions the
+  // transcript does not hold yet are joined: one it holds was asked, and
+  // perhaps answered, before. A message a readonly connection brought is
+  // never joined: it stays a message of its own, after the joined one when
+  // it came after the last of them.
   const asked = (m: (typeof fresh)[number]) =>
-    m.role === "user" && !edited.has(m);
+    m.role === "user" && !edited.has(m) && !addOnly.has(m.id);
   if (
     arrival === "merge" &&
     lane.merged !== "each" &&
@@ -318,17 +318,18 @@ export async function submitTurn(
         "cloudflare.agents.turn.admission": "queue"
       },
       () => {
-        const joined = fresh.filter(asked);
-        const kept =
-          [...joined].reverse().find((m) => !addOnly.has(m.id)) ??
-          joined[joined.length - 1];
-        for (const m of joined) if (m.id !== kept.id) joinedAway.add(m.id);
-        const merged = { ...kept, parts: mergeUserMessages(joined).parts };
+        const merged = mergeUserMessages(fresh.filter(asked));
+        const last = fresh.length - 1 - [...fresh].reverse().findIndex(asked);
+        const before = fresh.slice(0, last).filter((m) => !asked(m));
+        const after = fresh.slice(last + 1);
+        const later = after.filter((m) => addOnly.has(m.id));
         fresh.splice(
           0,
           fresh.length,
-          ...fresh.filter((m) => !asked(m)),
-          merged
+          ...before,
+          ...after.filter((m) => !addOnly.has(m.id)),
+          merged,
+          ...later
         );
       }
     );
@@ -339,12 +340,11 @@ export async function submitTurn(
     addOnly: _addOnly,
     ...unanchored
   } = input;
-  // The question the request names was removed with the rest, left out for
-  // a waiting turn's message of its id, or joined into another: the turn
-  // reads the transcript the chat holds, not from a message it does not.
+  // The question the request names was removed with the rest, or left out
+  // for a waiting turn's message of its id: the turn reads the transcript
+  // the chat holds, not from a message it does not.
   const rest: Omit<ChatTurnInput, "messages"> =
-    named !== undefined &&
-    (removed.has(named) || carried.has(named) || joinedAway.has(named))
+    named !== undefined && (removed.has(named) || carried.has(named))
       ? unanchored
       : { ...unanchored, ...(named !== undefined && { questionId: named }) };
   // A host that serves a session other than its default one: the run

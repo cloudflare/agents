@@ -1250,6 +1250,11 @@ const CONTEXT_CHECKPOINT = "chat:context";
 
 /** The run's checkpoint key holding the id of the reply it stored. */
 const REPLY_CHECKPOINT = "chat:reply";
+/**
+ * The run's checkpoint key: whether the chat held its question's id when
+ * the turn started, the question being a readonly connection's.
+ */
+const QUESTION_HELD_CHECKPOINT = "chat:question-held";
 /** The run's checkpoint key for the id its reply takes when it brings none. */
 const REPLY_ID_CHECKPOINT = "chat:reply-id";
 
@@ -2304,6 +2309,24 @@ export function chatTurnDefinition(
           ...(clientTools !== undefined && { clientTools }),
           ...(body !== undefined && { body })
         };
+      }
+    }
+    // A readonly connection's question under an id the chat held when the
+    // turn started (the reply that was streaming, say) is not stored: the
+    // turn answers at the end of the chat, after the questions carried
+    // with it. Decided once: a later attempt finds the question stored.
+    if (
+      run.questionId !== undefined &&
+      (run.messages ?? []).some((m) => m.id === run.questionId) &&
+      isAddOnly(run, metadata, run.questionId)
+    ) {
+      const held =
+        step.checkpoint.get<boolean>(QUESTION_HELD_CHECKPOINT) ??
+        (await session.getMessage(run.questionId)) !== null;
+      step.checkpoint.set(QUESTION_HELD_CHECKPOINT, held);
+      if (held) {
+        const { questionId: _held, ...unanchored } = run;
+        run = unanchored;
       }
     }
     const storeContext = async () => {

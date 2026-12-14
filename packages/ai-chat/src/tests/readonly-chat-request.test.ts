@@ -164,8 +164,8 @@ async function room() {
   /**
    * The chat once a turn answered the owner's question `id` (text `text`):
    * the reply `replyId` is the server's, the model's last prompt ends with
-   * that question, and no message but it holds what the viewer added (in
-   * `merge` the viewer's text joins the owner's question).
+   * that question, and what the viewer added is neither stored nor sent to
+   * the model.
    */
   const expectAnswered = async (replyId: string, id: string, text: string) => {
     const after = await stored();
@@ -177,9 +177,8 @@ async function room() {
     const question = after.find((m) => m.id === id)!;
     expect(question.role).toBe("user");
     expect(JSON.stringify(question.parts)).toContain(text);
-    expect(JSON.stringify(after.filter((m) => m.id !== id))).not.toContain(
-      ADDED
-    );
+    expect(JSON.stringify(after)).not.toContain(ADDED);
+    expect(JSON.stringify(await agent.promptsForTest())).not.toContain(ADDED);
     const prompts = (await agent.promptsForTest()) as Array<
       Array<{ role: string; content: unknown }>
     >;
@@ -500,25 +499,61 @@ describe("a readonly connection's chat request", { timeout: 30_000 }, () => {
     }
   );
 
-  it("merging a message under the id of the reply still streaming with the owner's waiting question: the owner's question is answered", async () => {
-    const {
-      agent,
-      owner,
-      viewer,
-      send,
-      streamingReplyId,
-      expectAnswered,
-      close
-    } = await room();
+  it.each(["latest", "merge"] as const)(
+    "reusing the id of the reply still streaming while the owner's question waits in a list without that reply (%s): the owner's question is answered",
+    async (mode) => {
+      const {
+        agent,
+        owner,
+        viewer,
+        send,
+        streamingReplyId,
+        expectAnswered,
+        close
+      } = await room();
+      await agent.setMessageConcurrencyForTest(mode);
+      await agent.holdRepliesForTest();
+      await send(owner, [userMessage("u-1", "hi")]);
+      const replyId = await streamingReplyId();
+      await send(owner, [
+        userMessage("u-1", "hi"),
+        userMessage("u-2", "second")
+      ]);
+      await send(viewer, [userMessage(replyId, `${ADDED} wrote this`)]);
+      await agent.releaseRepliesForTest();
+      await agent.waitUntilStableForTest();
+      await expectAnswered(replyId, "u-2", "second");
+      close();
+    }
+  );
+
+  it("a question of its own while the owner's edit of a stored question waits (merge): the stored question holds only the owner's text", async () => {
+    const { agent, owner, viewer, send, chatRequest, stored, close } =
+      await room();
+    await chatRequest(owner, [userMessage("u-1", "hi")]);
+    const [, firstReply] = await stored();
+    await chatRequest(owner, [
+      userMessage("u-1", "hi"),
+      firstReply,
+      userMessage("u-2", "second")
+    ]);
+    const base = await stored();
     await agent.setMessageConcurrencyForTest("merge");
     await agent.holdRepliesForTest();
-    await send(owner, [userMessage("u-1", "hi")]);
-    const replyId = await streamingReplyId();
-    await send(owner, [userMessage("u-1", "hi"), userMessage("u-2", "second")]);
-    await send(viewer, [userMessage(replyId, `${ADDED} wrote this`)]);
+    await send(owner, [...base, userMessage("u-3", "third")]);
+    // The owner edits its stored question while its third one is answered.
+    const edited = userMessage("u-2", "second, edited");
+    await send(owner, [base[0], base[1], edited, ...base.slice(3)]);
+    await send(viewer, [...base, userMessage("v-1", `${ADDED} asks`)]);
     await agent.releaseRepliesForTest();
     await agent.waitUntilStableForTest();
-    await expectAnswered(replyId, "u-2", "second");
+    const after = await stored();
+    expect(after.find((m) => m.id === "u-2")).toEqual(edited);
+    expect(after.find((m) => m.id === "v-1")).toEqual(
+      userMessage("v-1", `${ADDED} asks`)
+    );
+    expect(after.at(-1)!.role).toBe("assistant");
+    expect(await agent.toolRunsForTest()).toEqual([]);
     close();
   });
 
