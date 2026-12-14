@@ -73,6 +73,7 @@ import { sendIfOpen } from "./connection";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 import { responseSource } from "./reply-source";
 import { ROW_VALUE_BYTES, utf8Length } from "../internal/platform-limits";
+import { onlyServerToolCalls } from "./tab-tool-calls";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
   storableRequestContext
@@ -2836,7 +2837,22 @@ export function chatTurnDefinition(
     // A reply a tab sent back is a snapshot from before it finished: the
     // stored one stands.
     const incoming = async () => {
-      for (const message of run.messages ?? []) {
+      const sent = run.messages ?? [];
+      // A tab's messages answer the server's tool calls; they do not make
+      // them (`onlyServerToolCalls`).
+      const messages = client
+        ? onlyServerToolCalls(
+            sent,
+            sent.some((message) => message.role === "assistant")
+              ? ((heldTrustIn(deps.streams).trusted
+                  ? deps.heldMessages?.()
+                  : undefined) ??
+                  (await deps.transcript?.(false)) ??
+                  [])
+              : []
+          )
+        : sent;
+      for (const message of messages) {
         // A stopped client request still stores its question (the tab sent
         // it); a stopped server turn stores nothing.
         if (stopped && (message.role !== "user" || run.trigger === "server")) {

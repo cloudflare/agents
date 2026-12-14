@@ -61,7 +61,11 @@ import {
 } from "agents/chat";
 import type { Streams } from "agents/streams";
 import { Sessions, type Session } from "agents/sessions";
-import { distrustHeld, heldTrustIn } from "agents/internal";
+import {
+  distrustHeld,
+  heldTrustIn,
+  onlyServerToolCalls
+} from "agents/internal";
 import {
   agentTracer,
   openAISDKOperation,
@@ -1172,7 +1176,31 @@ export class AIChatAgent<
     const transformedMessages = autoTransformMessages(messages).filter(
       (message) => !queued.has(message.id)
     );
-    await this.persistMessages(transformedMessages, [connection.id]);
+    // Its messages answer the server's tool calls; they do not make them.
+    // The agent's list can be only the chat's newest part
+    // (`hydrationByteBudget`): a reply the tab sends from before it is
+    // looked up in storage, so the calls it holds are the stored ones.
+    const stored = this._stored();
+    const held = new Set(stored.map((message) => message.id));
+    const older = transformedMessages
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          !held.has(message.id) &&
+          message.parts.some((part) => "toolCallId" in part)
+      )
+      .map((message) => message.id);
+    const known: UIMessage[] = [];
+    for (let i = 0; i < older.length; i += 64) {
+      const found = await this.#session.internal_messagesById(
+        older.slice(i, i + 64)
+      );
+      known.push(...autoTransformMessages([...found.values()]));
+    }
+    await this.persistMessages(
+      onlyServerToolCalls(transformedMessages, [...known, ...stored]),
+      [connection.id]
+    );
   }
 
   /**

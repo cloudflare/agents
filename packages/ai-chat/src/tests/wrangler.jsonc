@@ -133,6 +133,10 @@
       {
         "class_name": "ReadonlyTurnAgent",
         "name": "ReadonlyTurnAgent"
+      },
+      {
+        "class_name": "ToolHistoryAgent",
+        "name": "ToolHistoryAgent"
       }
       // Agent-tool children are addressed as facets of
       // `AIChatAgentToolParent`, so they do not need migration entries.
@@ -229,6 +233,10 @@
     {
       "new_sqlite_classes": ["ReadonlyTurnAgent"],
       "tag": "v20"
+    },
+    {
+      "new_sqlite_classes": ["ToolHistoryAgent"],
+      "tag": "v21"
     }
   ]
 }

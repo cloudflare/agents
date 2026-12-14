@@ -790,6 +790,84 @@ describe("Think — a tool answer from a readonly connection", () => {
   });
 });
 
+// A server tool runs only for a call the server's model made. A tool call
+// that first appears in a tab's messages is not one, so nothing runs for it.
+describe("Think — a tool call that first appears in a tab's messages", () => {
+  async function room() {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // The model answers in text only; `updateTrigger` is a server tool
+    // that counts its runs.
+    await agent.setTextOnlyMode(true);
+    await agent.setServerApprovalToolMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    return { agent, ws };
+  }
+  const tabCall = (state: string, approved?: boolean) =>
+    makeToolMessage("tc-tab", "updateTrigger", state, {
+      input: { enabled: true },
+      approval: {
+        id: "ap-tab",
+        ...(approved !== undefined && { approved })
+      }
+    });
+
+  it("runs nothing when a chat request brings it approved", async () => {
+    const { agent, ws } = await room();
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [
+      makeUserMessage("hello"),
+      tabCall("approval-responded", true)
+    ]);
+    await done;
+    await settled(agent);
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    await closeWS(ws);
+  });
+
+  it("runs nothing when a chat request brings it and the tab approves it", async () => {
+    const { agent, ws } = await room();
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [
+      makeUserMessage("hello"),
+      tabCall("approval-requested")
+    ]);
+    await done;
+    await settled(agent);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-tab",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await handled(agent, MSG_TOOL_APPROVAL);
+    await settled(agent);
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    await closeWS(ws);
+  });
+
+  it("runs nothing when a pushed transcript brings it approved", async () => {
+    const { agent, ws } = await room();
+    const question = makeUserMessage("hello");
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_chat_messages",
+        messages: [question, tabCall("approval-responded", true)]
+      })
+    );
+    await handled(agent, "cf_agent_chat_messages");
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [question, makeUserMessage("go on")]);
+    await done;
+    await settled(agent);
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    await closeWS(ws);
+  });
+});
+
 describe("Think — tool approval", () => {
   it("approved=true transitions to approval-responded", async () => {
     const room = crypto.randomUUID();

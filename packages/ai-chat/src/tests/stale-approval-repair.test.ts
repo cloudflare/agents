@@ -20,6 +20,12 @@ const approvedAssistant: ChatMessage = {
 };
 
 async function sendTurn(room: string, messages: ChatMessage[]) {
+  // The approved call is the server's: a tab's messages can answer a call,
+  // not make one.
+  const agentStub = await getAgentByName(env.TestChatAgent, room);
+  await agentStub.persistMessages(
+    messages.slice(0, messages.indexOf(approvedAssistant) + 1)
+  );
   const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
   const done = new Promise<boolean>((resolve) => {
     const timeout = setTimeout(() => resolve(false), 5000);

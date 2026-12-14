@@ -688,6 +688,7 @@ export type Env = {
   AIChatAgentToolChild: DurableObjectNamespace<AIChatAgentToolChild>;
   StuckAgentToolChild: DurableObjectNamespace<StuckAgentToolChild>;
   ReadonlyTurnAgent: DurableObjectNamespace<ReadonlyTurnAgent>;
+  ToolHistoryAgent: DurableObjectNamespace<ToolHistoryAgent>;
 };
 
 /**
@@ -8933,3 +8934,157 @@ export default {
     // Bring this in when we write tests for the complete email handler flow
   }
 };
+
+/** One answer of `ToolHistoryAgent`'s model: text, or one tool call. */
+export type ToolHistoryStep =
+  | { text: string }
+  | { call: { toolName: string; toolCallId: string; target: string } };
+
+/**
+ * A chat whose model answers from a script (text by default), with two
+ * server tools the model calls only when the script says so: `runAction`
+ * runs as soon as it is called, and `guardedAction` asks for approval
+ * first. `askTab` is a client tool: the tab gives its result. A tool that
+ * runs without a scripted call was called by something other than the
+ * model.
+ */
+export class ToolHistoryAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _script: ToolHistoryStep[] = [];
+  private _prompts: string[] = [];
+  private _runGate: TestGate | null = null;
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const script = this._script;
+    const prompts = this._prompts;
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: { prompt: unknown }) {
+        prompts.push(JSON.stringify(options.prompt));
+        const step = script.shift() ?? { text: "ok" };
+        const chunks =
+          "text" in step
+            ? [
+                { type: "text-start", id: "t" },
+                { type: "text-delta", id: "t", delta: step.text },
+                { type: "text-end", id: "t" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage
+                }
+              ]
+            : [
+                {
+                  type: "tool-call",
+                  toolCallId: step.call.toolCallId,
+                  toolName: step.call.toolName,
+                  input: JSON.stringify({ target: step.call.target })
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                  usage
+                }
+              ];
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const input = jsonSchema<{ target: string }>({
+      type: "object",
+      properties: { target: { type: "string" } },
+      required: ["target"]
+    });
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        runAction: tool({
+          inputSchema: input,
+          execute: async ({ target }) => {
+            await this._runGate?.pass();
+            this._runs.push(`runAction:${target}`);
+            return { done: target };
+          }
+        }),
+        guardedAction: tool({
+          inputSchema: input,
+          needsApproval: true,
+          execute: async ({ target }) => {
+            this._runs.push(`guardedAction:${target}`);
+            return { done: target };
+          }
+        }),
+        askTab: tool({ inputSchema: input })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  /** The model's next answers, in order; text "ok" once they run out. */
+  setScriptForTest(steps: ToolHistoryStep[]): void {
+    this._script.push(...steps);
+  }
+
+  /** What the model was given, one prompt (as JSON) per call. */
+  promptsForTest(): string[] {
+    return this._prompts;
+  }
+
+  /** Hold the next `runAction` run until released. */
+  holdRunActionForTest(): void {
+    this._runGate = new TestGate();
+  }
+
+  isRunActionHeldForTest(): boolean {
+    return this._runGate?.reached ?? false;
+  }
+
+  releaseRunActionForTest(): void {
+    this._runGate?.release();
+    this._runGate = null;
+  }
+
+  /** The server tools that ran, with their input. */
+  runsForTest(): string[] {
+    return this._runs;
+  }
+
+  /** The agent's own list of the chat (its window, if the chat is longer). */
+  messagesForTest(): ChatMessage[] {
+    return this.messages;
+  }
+
+  setMaxPersistedMessagesForTest(max: number): void {
+    this.maxPersistedMessages = max;
+  }
+
+  setHydrationByteBudgetForTest(bytes: number): void {
+    this.hydrationByteBudget = bytes;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
+}
