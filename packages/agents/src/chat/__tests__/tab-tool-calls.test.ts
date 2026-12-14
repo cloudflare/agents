@@ -185,6 +185,75 @@ describe("onlyServerToolCalls", () => {
     }
   });
 
+  it("keeps each reply's own call when two stored replies use one call id", () => {
+    const stored = [
+      user,
+      reply("a1", call("c1", "output-available", { output: { balance: 10 } })),
+      reply("a2", call("c1", "output-available", { output: { balance: 50 } }))
+    ];
+    const messages = [user, reply("a1", ...stored[1].parts), stored[2]];
+    expect(onlyServerToolCalls(messages, stored)).toBe(messages);
+  });
+
+  it("takes an approval for the call in its own message when another reply uses its id", () => {
+    const first = call("c1", "output-available", {
+      input: { target: "first" },
+      output: "done"
+    });
+    const sent = call("c1", "approval-responded", {
+      input: { target: "second" },
+      approval: { id: "ap-2", approved: true }
+    });
+    const messages = [user, reply("a1", first), reply("a2", sent)];
+    const result = onlyServerToolCalls(messages, [
+      user,
+      reply("a1", first),
+      reply(
+        "a2",
+        call("c1", "approval-requested", {
+          input: { target: "second" },
+          approval: { id: "ap-2" }
+        })
+      )
+    ]);
+    expect(result).toBe(messages);
+  });
+
+  it("does not take a call into a stored message that holds it only in another one", () => {
+    const stored = [
+      user,
+      reply("a1", call("c1", "approval-requested", { approval: { id: "ap" } })),
+      reply("a2", { type: "text", text: "Hi" })
+    ];
+    const approved = call("c1", "approval-responded", {
+      approval: { id: "ap", approved: true }
+    });
+    const settled = call("c1", "output-available", { output: "made-up" });
+    expect(
+      onlyServerToolCalls(
+        [user, reply("a2", { type: "text", text: "Hi" }, approved)],
+        stored
+      )[1].parts
+    ).toEqual([{ type: "text", text: "Hi" }]);
+    expect(
+      onlyServerToolCalls(
+        [user, reply("a2", { type: "text", text: "Hi" }, settled)],
+        stored
+      )[1].parts
+    ).toEqual([{ type: "text", text: "Hi" }, settled]);
+  });
+
+  it("takes the stored part identical to the tab's for a reply under another id", () => {
+    const ten = call("c1", "output-available", { output: { balance: 10 } });
+    const messages = [user, reply("a-tab", ten)];
+    const result = onlyServerToolCalls(messages, [
+      user,
+      reply("a1", ten),
+      reply("a2", call("c1", "output-available", { output: { balance: 50 } }))
+    ]);
+    expect(result).toBe(messages);
+  });
+
   it("looks a call up in the later of two stored parts with its id", () => {
     const sent = call("c1", "approval-responded", {
       approval: { id: "ap", approved: true }

@@ -55,8 +55,15 @@ function isSettled(part: ToolCallPart): boolean {
  *   by its id, while it is still asked; otherwise the call is the stored
  *   one. An approval `stored` holds answered stands: the tab's copy counts
  *   only with the same approval (its id and its answer). One `stored`
- *   holds settled is the stored one. Where `stored` holds one call id
- *   twice, the later part is the stored call.
+ *   holds settled is the stored one.
+ * - A call is looked up in the stored message with the tab's message id,
+ *   so two replies that use one call id (a provider can reuse ids) each
+ *   keep their own call; a call that message does not hold is one
+ *   `stored` does not hold. Only a message `stored` has no id for (a reply
+ *   the tab holds under another id) is looked up in the whole of `stored`:
+ *   a stored part identical to the tab's first, otherwise the later part
+ *   with its call id. Within one message, the later part with a call id
+ *   is the stored call.
  * - A call `stored` does not hold is kept only settled (a result, an error
  *   or a denial, which runs nothing). One still open is left out, and a
  *   message left with no parts goes.
@@ -84,12 +91,34 @@ export function onlyServerToolCalls(
   if (!messages.some((message) => message.parts.some(isToolPart))) {
     return messages;
   }
-  const calls = new Map<string, ToolCallPart>();
+  const byMessage = new Map<string, Map<string, ToolCallPart>>();
+  const anywhere = new Map<string, ToolCallPart[]>();
   for (const message of stored) {
+    const calls = byMessage.get(message.id) ?? new Map<string, ToolCallPart>();
+    byMessage.set(message.id, calls);
     for (const part of message.parts) {
-      if (isToolCallPart(part)) calls.set(part.toolCallId, part);
+      if (!isToolCallPart(part)) continue;
+      calls.set(part.toolCallId, part);
+      const parts = anywhere.get(part.toolCallId) ?? [];
+      parts.push(part);
+      anywhere.set(part.toolCallId, parts);
     }
   }
+  /** The stored call `part` answers, if the server made it. */
+  const storedCall = (
+    message: UIMessage,
+    part: ToolCallPart
+  ): ToolCallPart | undefined => {
+    const own = byMessage.get(message.id);
+    if (own !== undefined) return own.get(part.toolCallId);
+    const parts = anywhere.get(part.toolCallId);
+    if (parts === undefined) return undefined;
+    const sent = JSON.stringify(part);
+    return (
+      parts.find((made) => JSON.stringify(made) === sent) ??
+      parts[parts.length - 1]
+    );
+  };
   let changed = false;
   const result = messages.flatMap((message) => {
     let partsChanged = false;
@@ -99,7 +128,7 @@ export function onlyServerToolCalls(
         partsChanged = true;
         return [];
       }
-      const made = calls.get(part.toolCallId);
+      const made = storedCall(message, part);
       if (made === undefined) {
         if (isSettled(part)) return [part];
         partsChanged = true;

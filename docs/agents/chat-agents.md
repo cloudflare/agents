@@ -1442,14 +1442,17 @@ tool's output), but its messages cannot make one. When a chat request or
 `setMessages` sends a tool call the stored chat does not hold, `AIChatAgent`
 leaves it out while it is still open (waiting for input, an approval or a run),
 and keeps it once it has a result, an error or a denial, which runs nothing. A
-call the stored chat holds keeps the tool and input the model gave it. An
-approval counts only for the approval the server asked for, and once answered it
-keeps its answer (approved or denied) as stored. A client can still give a call
-the stored chat holds open its result, such as a client tool's output, also
-after its approval. A settled call (one with a result, an error or
-`output-denied`) stays as stored. A tool part without a string `toolCallId` (or
-with an empty one) is left out. To add a tool call to the chat from the server,
-use `persistMessages()` or `saveMessages()`.
+call is looked up in the stored message with the same message ID, so two replies
+that reuse a `toolCallId` keep their own calls; only a message the stored chat
+has no ID for is matched against the whole chat. A call the stored chat holds
+keeps the tool and input the model gave it. An approval counts only for the
+approval the server asked for, and once answered it keeps its answer (approved
+or denied) as stored. A client can still give a call the stored chat holds open
+its result, such as a client tool's output, also after its approval. A settled
+call (one with a result, an error or `output-denied`) stays as stored. A tool
+part without a string `toolCallId` (or with an empty one) is left out. To add a
+tool call to the chat from the server, use `persistMessages()` or
+`saveMessages()`.
 
 Custom chat hosts that reconcile transcripts can use `reconcileMessages()` from
 `agents/chat`. It matches messages against server rows one-to-one and checks the

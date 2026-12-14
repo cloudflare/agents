@@ -260,6 +260,96 @@ describe("a call the server's model made", () => {
   });
 });
 
+describe("two replies that use one call id", () => {
+  // A provider can reuse a call id in a later reply. Each reply keeps its
+  // own call when a tab sends the chat back.
+  const result = (id: string, balance: number): ChatMessage => ({
+    id,
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-runAction",
+        toolCallId: "c1",
+        state: "output-available",
+        input: { target: id },
+        output: { balance }
+      }
+    ] as ChatMessage["parts"]
+  });
+  const again: ChatMessage = {
+    id: "u2",
+    role: "user",
+    parts: [{ type: "text", text: "again" }]
+  };
+  const chat = () => [question, result("a1", 10), again, result("a2", 50)];
+  /** The `balance` each stored reply's call holds, by message id. */
+  const balances = async (stored: () => Promise<ChatMessage[]>) =>
+    Object.fromEntries(
+      (await stored())
+        .filter((message) => message.id === "a1" || message.id === "a2")
+        .map((message) => [
+          message.id,
+          (message.parts[0] as { output?: { balance?: number } }).output
+            ?.balance
+        ])
+    );
+
+  it("each keep their own result when a pushed transcript sends them back unchanged", async () => {
+    const { ws, agent, push, stored } = await room();
+    await agent.persistMessages(chat());
+    await push(chat());
+    expect(await balances(stored)).toEqual({ a1: 10, a2: 50 });
+    ws.close(1000);
+  });
+
+  it("each keep their own result when a chat request sends them back unchanged", async () => {
+    const { ws, agent, chatRequest, stored } = await room();
+    await agent.persistMessages(chat());
+    await chatRequest([
+      ...chat(),
+      { id: "u3", role: "user", parts: [{ type: "text", text: "and?" }] }
+    ]);
+    expect(await balances(stored)).toEqual({ a1: 10, a2: 50 });
+    expect(await agent.runsForTest()).toEqual([]);
+    ws.close(1000);
+  });
+
+  it("an approval answers the call in its own reply", async () => {
+    const { ws, agent, push, chatRequest, stored } = await room();
+    const asked: ChatMessage = {
+      id: "a2",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-guardedAction",
+          toolCallId: "c1",
+          state: "approval-requested",
+          input: { target: "second" },
+          approval: { id: "ap-2" }
+        }
+      ] as ChatMessage["parts"]
+    };
+    const approved: ChatMessage = {
+      ...asked,
+      parts: [
+        {
+          ...asked.parts[0],
+          state: "approval-responded",
+          approval: { id: "ap-2", approved: true }
+        }
+      ] as ChatMessage["parts"]
+    };
+    await agent.persistMessages([question, result("a1", 10), again, asked]);
+    await push([question, result("a1", 10), again, approved]);
+    await chatRequest([question, result("a1", 10), again, approved]);
+    expect(await agent.runsForTest()).toEqual(["guardedAction:second"]);
+    expect(
+      (await stored()).find((message) => message.id === "a1")?.parts
+    ).toEqual(result("a1", 10).parts);
+    ws.close(1000);
+  });
+});
+
 describe("a tool part without a string call id", () => {
   /** An approved call whose `toolCallId` is `id` (left out if undefined). */
   const noIdMessage = (id: unknown, state = "approval-responded") =>
