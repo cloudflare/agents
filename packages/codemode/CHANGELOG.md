@@ -1,5 +1,11 @@
 # @cloudflare/codemode
 
+## 0.5.9
+
+### Patch Changes
+
+- [#2898](https://github.com/cloudflare/agents/pull/2898) [`8196f50`](https://github.com/cloudflare/agents/commit/8196f50e7e6ce9876b708503aa4a2835fa9d8865) Thanks [@github-actions](https://github.com/apps/github-actions)! - `DynamicWorkerExecutor` now reports an error when sandbox code throws a non-Error value (string, object, `null`, `undefined`) instead of returning `error: undefined` or rejecting, and rejects provider and connector names that shadow globals its harness uses (such as `String`, `Object`, `Proxy` and `JSON`).
+
 ## 0.5.8
 
 ### Patch Changes
