@@ -94,6 +94,7 @@ import {
   type InterruptedToolPart,
   type ChatDeps,
   type ChatOrigin,
+  isAddOnly,
   chatOriginIn,
   heldTrustIn
 } from "../../chat/chat-host";
@@ -1732,9 +1733,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // copy already won where it covers the tab's). Its metadata stays
             // the stored row's: that is the server's.
             const storedById = new Map(history.map((row) => [row.id, row]));
+            // A message a readonly connection brought changes no stored
+            // message, even one stored after it arrived (a reply that was
+            // streaming then): it makes no rewrite.
+            const runMetadata = this.#tasks.peek(run.id)?.metadata;
             const rewrites = reconciled.flatMap((sent) => {
               const row = storedById.get(sent.id);
-              if (row === undefined || row === sent) return [];
+              if (
+                row === undefined ||
+                row === sent ||
+                isAddOnly(input, runMetadata, sent.id)
+              ) {
+                return [];
+              }
               // The stored message stands. What it takes from the tab's copy
               // is the outcome of a call it still holds open (a tool's output
               // the transcript lacks). A call it has settled keeps its stored
