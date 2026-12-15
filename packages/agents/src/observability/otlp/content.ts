@@ -5,7 +5,7 @@
  * Sizes are counted as Workers Observability counts them: the span's JSON,
  * in which content attributes (themselves JSON) are escaped again.
  */
-import { TraceAttribute } from "../genai/attributes";
+import { Cloudflare, GenAI } from "../genai/span-keys";
 import type { AttributeValue } from "./otlp";
 import {
   byteLength,
@@ -15,8 +15,6 @@ import {
   type SizedJSON
 } from "./sizing";
 export { escapedBytes } from "./sizing";
-
-const { GenAI, Cloudflare } = TraceAttribute;
 
 /** The attribute keys the fitting reads and writes. */
 const CONTENT_ATTR = {

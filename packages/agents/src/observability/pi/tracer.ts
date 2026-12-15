@@ -68,7 +68,7 @@ import type {
   TelemetryPropagation,
   TelemetrySpan
 } from "@earendil-works/pi-telemetry";
-import { spanName, normalizeProviderName } from "../genai/telemetry";
+import { spanName, normalizeProviderName } from "../genai/names";
 import type { NativeSpan, NativeTracing } from "../tracing/native";
 import { anchored } from "../otlp/anchor";
 import {

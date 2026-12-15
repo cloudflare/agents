@@ -5,15 +5,13 @@ import type {
   StopReason,
   Usage
 } from "@earendil-works/pi-ai";
-import { TraceAttribute } from "../genai/attributes";
+import { Cloudflare, GenAI } from "../genai/span-keys";
 import type {
   InputMessages,
   SemconvMessage,
   ToolDefinition
 } from "../otlp/content";
 import type { Attributes } from "../otlp/otlp";
-
-const { GenAI, Cloudflare } = TraceAttribute;
 
 /** The attribute keys this module and the tracer write. */
 export const ATTR = {

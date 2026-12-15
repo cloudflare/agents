@@ -13,7 +13,7 @@
  * The export contract is the `otlp` Workers binding's `ingest()`: anything
  * with that shape is a sink (`OTLPSink`).
  */
-import { TraceAttribute } from "../genai/attributes";
+import { ErrorType } from "../genai/span-keys";
 import { outsideAnchors } from "./anchor-scope";
 import { byteLength, jsonBytes, measureJSON } from "./sizing";
 export { byteLength } from "./sizing";
@@ -205,7 +205,7 @@ export class SpanRecord {
    * the backend's limit.
    */
   fail(type: string, message?: string): this {
-    this.set({ [TraceAttribute.General.ErrorType]: type });
+    this.set({ [ErrorType]: type });
     this.status = {
       code: StatusCode.ERROR,
       ...(message ? { message: message.slice(0, 500) } : {})
