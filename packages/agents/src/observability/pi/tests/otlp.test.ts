@@ -6,13 +6,13 @@ import {
   MAX_REQUEST_BYTES,
   memoryExporter,
   newTraceId,
-  SCOPE,
   serializeRequest,
   SpanKind,
   type OTLPSink,
   type OTLPTraceRequest,
   type TracingWarning
-} from "../otlp";
+} from "../../otlp/otlp";
+import { SCOPE } from "../scope";
 
 /** A sink that answers with `respond` and keeps what it's sent, as `memoryExporter()` does. */
 function sink(
@@ -38,6 +38,8 @@ function exporterWith(
   const exporter = new Exporter({
     sink: target,
     warn: (warning) => void warnings.push(warning),
+    serviceName: "pi",
+    scope: SCOPE,
     ...options
   });
   return { exporter, warnings };

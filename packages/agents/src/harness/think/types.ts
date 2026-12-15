@@ -7,6 +7,7 @@
  * @experimental The API may change between releases.
  */
 import type { AgentTracer } from "../../observability/tracing/tracer";
+import type { TracingContent } from "../../observability/otlp/recording";
 import type {
   JSONValue,
   LanguageModel,
@@ -679,11 +680,25 @@ export interface ThinkTracing {
   };
   /** Other attributes every span of the call carries. */
   readonly metadata?: Readonly<Record<string, unknown>>;
-  /** Store model input and output on `chat` spans. Default: false. */
+  /**
+   * Content recording policy from the host's tracing config. `messages`,
+   * `tools` and `toolCalls` may be booleans or functions asked each time a
+   * span records.
+   */
+  readonly recording?: TracingContent;
+  /**
+   * Store model input and output on `chat` spans. Default: false. A boolean
+   * is the legacy fallback when `recording` does not set `messages` or
+   * `content`.
+   */
   readonly storeMessages?: boolean;
-  /** Store tool input and output on `execute_tool` spans. Default: false. */
+  /**
+   * Store tool input and output on `execute_tool` spans. Default: false. A
+   * boolean is the legacy fallback when `recording` does not set `toolCalls`
+   * or `content`.
+   */
   readonly storeTools?: boolean;
-  /** @internal The tracer the spans are written with. Default: the runtime's. */
+  /** @internal GenAI operations only. Defaults to native Workers tracing. */
   readonly tracer?: AgentTracer;
 }
 
@@ -745,11 +760,7 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
     readonly operationId: string;
     /** Whether the turn continues a reply stored before it began. */
     readonly continuation: boolean;
-    /**
-     * @internal What started the operation, when the harness knows it and
-     * the host may not yet: for a span opened before the host has heard of
-     * the turn (its setup).
-     */
+    /** @internal Identifies submissions and tool-answer continuations. */
     readonly origin?: "submission" | "tool-answer";
   }) => ThinkTracing;
   /**

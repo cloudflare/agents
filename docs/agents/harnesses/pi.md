@@ -460,6 +460,8 @@ With `keep`, the kept inputs are not work to Pi: its `wake()` counts tasks, not 
 
 ## Trace runs
 
+For the Worker binding and dashboard setup, see [Trace your first agent turn](../getting-started-with-tracing.md).
+
 Set `tracing` to send Pi's runs to an OpenTelemetry backend as [GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), and pass the factory's options through `instrument`:
 
 ```ts
@@ -475,7 +477,7 @@ harness = new PiHarness({
 });
 ```
 
-`exporter` is required: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` from `agents/observability/pi` in tests. If `tracing` is set but the factory does not use `instrument`, nothing is traced, and the harness logs a warning.
+`exporter` is required: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` from `agents/observability/pi` in tests. If `tracing` is set but the factory does not use `instrument`, nothing is traced, and the harness logs a warning. Pi's tracing options are unchanged by the AI SDK tracing migration; refer to [Migrating AI SDK tracing to the OTLP binding](../migration-to-otlp-tracing-pi.md).
 
 Each run is one `invoke_agent` span, with a `chat` span for each model request and an `execute_tool` span for each tool call. A subagent's run nests under the tool call that started it. A run that the object's eviction or a crash interrupts keeps its trace: the object that resumes it continues the same spans. Token usage and cost are on the `chat` spans. The harness sends spans in the background and flushes them as each step of its job ends, so you do not call `flush()`.
 
@@ -492,7 +494,7 @@ The harness fills in these from the object, and `tracing` can override each:
 
 A subagent's run nests under the tool call that started it, or under the tool call that created the task that sent it its input, so a subagent that a background task messages after the call returned is still that call's subagent.
 
-Content is off by default, as in `wrapAISDK()`: spans carry IDs, names, models, usage, timings and statuses, and no messages, instructions, tool definitions, tool arguments or results, or error text. Set `content: true` to record all of it, or turn on one kind at a time: `messages`, `systemInstructions`, `tools` (full definitions; tool names are always recorded), `toolCalls` and `errors`. A kind set on its own overrides `content`, so `tracing: { exporter: this.env.OTLP, content: true, errors: false }` records everything but error text. Each takes `true`, `false`, or a function asked as spans are written. A span too large for the backend keeps only tool names, then drops messages from the middle, keeping the first and the newest. `agentName` and `attributes` set per-run names and attributes on every span of a run. Refer to `PiTracingOptions` in `agents/observability/pi` for every option.
+Pi records all content by default. To keep only metadata, set `tracing: { exporter: this.env.OTLP, content: false }`. To exclude individual categories, set `messages`, `systemInstructions`, `tools` (full definitions), `toolCalls` (arguments and results), or `errors` to `false`. Each accepts a boolean or a function evaluated when recording. Category settings override `content`. Tool names, usage, timings, and status remain available. If a span is too large, Pi reduces definitions to tool names and drops messages from the middle of the history. Refer to [Pi tracing](../observability.md#pi-tracing) for all options.
 
 Spans get their timings, usage and status from Pi's telemetry, and their content from a Pi extension named `agents.tracing`, which `instrument` adds last, after your extensions, so it records requests as they were sent. It is added to `settings.extensions` too, when you set that list. A conversation that selects its own extensions (an `extensions` array in its agent state) must list `agents.tracing`, or its spans have no content. Do not give an extension of yours that name: tracing's replaces it.
 

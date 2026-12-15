@@ -105,6 +105,8 @@ function Chat() {
 
 The `new_sqlite_classes` migration is required — `AIChatAgent` uses SQLite for message persistence and stream chunk buffering.
 
+To inspect model and tool calls in the dashboard, [configure tracing for AIChatAgent](./getting-started-with-tracing.md#aichatagent). Pass the same tracing object to the agent and the wrapped AI SDK calls.
+
 ## How It Works
 
 ```

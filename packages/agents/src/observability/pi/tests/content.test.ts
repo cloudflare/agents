@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stableSpanId } from "../otlp";
+import { stableSpanId } from "../../otlp/otlp";
 import {
   type ContentAttributes,
   escapedBytes,
@@ -10,9 +10,9 @@ import {
   semconvInput,
   type SpanContent,
   spanBytes,
-  type ToolDefinition,
-  toolNames
-} from "../content";
+  type ToolDefinition
+} from "../../otlp/content";
+import { toolNames } from "../content";
 
 /**
  * The budget these tests fit content into, smaller than `MAX_SPAN_BYTES` so that a few messages
