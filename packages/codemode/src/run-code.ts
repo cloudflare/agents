@@ -10,7 +10,7 @@ export async function runCode({
   code,
   executor,
   providers,
-  connectors,
+  connectors
 }: {
   code: string;
   executor: Executor;
@@ -20,14 +20,14 @@ export async function runCode({
   const executeResult = await executor.execute(
     normalizeCode(code),
     providers,
-    connectors?.length ? { connectors } : undefined,
+    connectors?.length ? { connectors } : undefined
   );
 
   if (executeResult.error) {
     const logCtx = executeResult.logs?.length
       ? `\n\nConsole output:\n${truncateResponse(
           executeResult.logs.join("\n"),
-          { maxChars: MAX_OUTPUT_CHARS },
+          { maxChars: MAX_OUTPUT_CHARS }
         )}`
       : "";
     throw new Error(`Code execution failed: ${executeResult.error}${logCtx}`);
@@ -44,8 +44,13 @@ export async function runCode({
  * where content was cut. Small outputs pass through unchanged.
  */
 export async function runCodeForModel(
-  options: Parameters<typeof runCode>[0],
+  options: Parameters<typeof runCode>[0]
 ): Promise<CodeOutput> {
   const output = await runCode(options);
-  return truncateResult(output, { maxChars: MAX_OUTPUT_CHARS }) as CodeOutput;
+  const bounded = truncateResult(output, {
+    maxChars: MAX_OUTPUT_CHARS
+  }) as CodeOutput;
+  // Truncation round-trips through JSON, which drops an `undefined` result;
+  // keep the key so the output still matches `{ result, logs? }`.
+  return bounded === output ? output : { ...bounded, result: bounded.result };
 }
