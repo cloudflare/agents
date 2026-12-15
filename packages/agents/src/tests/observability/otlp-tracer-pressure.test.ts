@@ -148,7 +148,7 @@ describe("otlpTracing pressure", () => {
     ).toBe(TREES);
   });
 
-  it("stays bounded and single-flight behind a slow sink", async () => {
+  it("bounds concurrent exports and retained bytes behind a slow sink", async () => {
     const memory = memoryExporter();
     const warnings: TracingWarning[] = [];
     let inFlight = 0;
@@ -173,7 +173,7 @@ describe("otlpTracing pressure", () => {
       onError: (warning) => void warnings.push(warning)
     });
 
-    const payload = "x".repeat(2048);
+    const payload = "x".repeat(3072);
     const TOTAL = 5000;
     let ended = 0;
     for (let i = 0; i < TOTAL; i++) {
@@ -186,7 +186,7 @@ describe("otlpTracing pressure", () => {
     }
 
     await expect(tracing.flush()).resolves.toBeUndefined();
-    expect(maxInFlight).toBe(1);
+    expect(maxInFlight).toBe(4);
     expect(sizes.length).toBeGreaterThan(1);
     for (const size of sizes)
       expect(size).toBeLessThanOrEqual(MAX_REQUEST_BYTES);

@@ -5,11 +5,13 @@ import type {
   StopReason,
   Usage
 } from "@earendil-works/pi-ai";
-import { TraceAttribute } from "../genai/attributes";
-import type { SemconvMessage, ToolDefinition } from "../otlp/content";
+import { Cloudflare, GenAI } from "../genai/span-keys";
+import type {
+  InputMessages,
+  SemconvMessage,
+  ToolDefinition
+} from "../otlp/content";
 import type { Attributes } from "../otlp/otlp";
-
-const { GenAI, Cloudflare } = TraceAttribute;
 
 /** The attribute keys this module and the tracer write. */
 export const ATTR = {
@@ -126,7 +128,19 @@ function parts(content: Message["content"], toolCalls = true): Part[] {
   });
 }
 
-/** One pi-ai message in the conventions' shape, or none for system messages (they are instructions). */
+/** Count omitted history without reconstructing tool results. */
+export function piInput(
+  messages: readonly Message[],
+  toolCalls: boolean,
+  errors: boolean
+): InputMessages<Message> {
+  return {
+    messages,
+    convert: (message) => semconvMessage(message, toolCalls, errors),
+    counts: (message) => message.role !== "system"
+  };
+}
+
 export function semconvMessage(
   message: Message,
   toolCalls: boolean,
