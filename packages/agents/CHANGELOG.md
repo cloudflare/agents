@@ -1,5 +1,13 @@
 # @cloudflare/agents
 
+## 0.36.3
+
+### Patch Changes
+
+- [#4082](https://github.com/cloudflare/agents/pull/4082) [`69947b1`](https://github.com/cloudflare/agents/commit/69947b10deceed777b3224e80d73339d75148d0c) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A chat request from a readonly connection adds only its new user messages, without tool parts, and changes no message the chat holds. See [Readonly connections](https://developers.cloudflare.com/agents/agent-class/readonly-connections/).
+
+- [#4083](https://github.com/cloudflare/agents/pull/4083) [`ddeafed`](https://github.com/cloudflare/agents/commit/ddeafedcc9878ba36f7ad63342d4872ab2c73a5d) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `AIChatAgent` stores only the tool calls its model made: a call a client's chat request or pushed transcript adds is left out while open, a tool part without a string `toolCallId` is left out, and a stored call keeps its tool, its input and an approval answer it already has, while a client can still give a held call its result. See [Reconcile tool calls across transcript updates](https://developers.cloudflare.com/agents/agent-class/communication-channels/chat/chat-agents/#reconcile-tool-calls-across-transcript-updates).
+
 ## 0.36.2
 
 ### Patch Changes
