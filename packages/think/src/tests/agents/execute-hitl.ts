@@ -11,6 +11,7 @@
  *    execution-outcome role it can see in the prompt, so tests can assert what
  *    the model observed on each (auto-)continuation.
  */
+import type { Connection } from "agents";
 import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
@@ -168,6 +169,14 @@ function snapshotOutput(raw: unknown): ExecuteOutputSnapshot | undefined {
 }
 
 export class ThinkExecuteHitlAgent extends Think {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
   #codes: string[] = [`async () => await tools.deploy({ target: "prod" })`];
   #gatedCalls = 0;
 

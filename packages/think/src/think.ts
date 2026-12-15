@@ -4690,8 +4690,26 @@ export class Think<
     );
   }
 
+  /**
+   * Throws when the call comes from a readonly connection, or from work a
+   * readonly connection started, as `setState()` does: such a caller cannot
+   * approve or reject a waiting call.
+   */
+  #assertNotReadonlyCaller(): void {
+    const store = agentContext.getStore();
+    const connection = store?.connection;
+    if (
+      connection
+        ? this.isConnectionReadonly(connection)
+        : store?.readonlyCaller === true
+    ) {
+      throw new Error("Connection is readonly");
+    }
+  }
+
   /** Approve a pending action call; the turn continues and runs it. */
   async approveExecution(executionId: string): Promise<unknown> {
+    this.#assertNotReadonlyCaller();
     if (executionId.startsWith("actpause_")) {
       return this.#decideReleased(executionId, true);
     }
@@ -4710,6 +4728,7 @@ export class Think<
     reason?: string,
     options?: RejectExecutionOptions
   ): Promise<unknown> {
+    this.#assertNotReadonlyCaller();
     if (executionId.startsWith("actpause_")) {
       return this.#decideReleased(
         executionId,
