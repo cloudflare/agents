@@ -35,7 +35,11 @@ const usage = {
 };
 
 function setup(
-  options: { storeMessages?: boolean; storeTools?: boolean } = {}
+  options: {
+    content?: boolean;
+    storeMessages?: boolean;
+    storeTools?: boolean;
+  } = {}
 ) {
   const exporter = memoryExporter();
   const warnings: TracingWarning[] = [];
@@ -533,7 +537,7 @@ describe("cloudflareTelemetry with the real AI SDK v7", () => {
     const tool = spanFor(exporter.spans(), "execute_tool");
     expect(tool?.attributes).toMatchObject({ "error.type": "RangeError" });
     expect(tool?.status.code).toBe(2);
-    expect(tool?.status.message).toBeUndefined();
+    expect(tool?.status.message).toBe("secret detail");
     expect(tool?.attributes).not.toHaveProperty("cloudflare.agents.canceled");
   });
 
@@ -669,8 +673,8 @@ describe("cloudflareTelemetry with the real AI SDK v7", () => {
     expect(toolCalls).toBe(1);
   });
 
-  it("does not store messages by default", async () => {
-    const { exporter, tracing, integration } = setup();
+  it("does not store messages when content is disabled", async () => {
+    const { exporter, tracing, integration } = setup({ content: false });
     await ai.generateText({
       model: textModel("hi there"),
       prompt: "hello",
@@ -685,11 +689,8 @@ describe("cloudflareTelemetry with the real AI SDK v7", () => {
     }
   });
 
-  it("stores messages and tool payloads when enabled", async () => {
-    const { exporter, tracing, integration } = setup({
-      storeMessages: true,
-      storeTools: true
-    });
+  it("stores messages and tool payloads by default", async () => {
+    const { exporter, tracing, integration } = setup();
     await ai.generateText({
       model: twoStepToolModel(),
       prompt: "Double 21",

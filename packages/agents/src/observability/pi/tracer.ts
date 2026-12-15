@@ -216,8 +216,8 @@ export type { Recording } from "../otlp/recording";
 /**
  * What content spans record. `content` turns every kind on or off at once,
  * and a kind set on its own overrides it: `{ content: true, errors: false }`
- * is everything but error text. Unset, content is off: it's recorded only
- * when asked for. IDs, names, models, usage, timings, statuses and the
+ * is everything but error text. Content is on by default.
+ * IDs, names, models, usage, timings, statuses and the
  * spans' structure are recorded whenever tracing is on.
  */
 export type PiTracingContent = TracingContent;
@@ -751,10 +751,7 @@ export class Tracer {
    * so a host can change it.
    */
   allows(kind: ContentKind): boolean {
-    // A kind set on its own overrides `content`. Neither set records
-    // nothing, as `wrapAISDK()` does: content only when asked for.
-    const setting = this.options[kind] ?? this.options.content;
-    if (setting === undefined) return false;
+    const setting = this.options[kind] ?? this.options.content ?? true;
     if (typeof setting === "boolean") return setting;
     try {
       return setting() === true;
@@ -1095,15 +1092,23 @@ export class Tracer {
       span.fail("pi_run_unanswered", this.text(answer?.errorMessage));
     // The run's input, answer and instructions, fitted into the span budget with the rest.
     const messages = this.allows("messages");
+    const toolCalls = messages && this.allows("toolCalls");
+    const errors = toolCalls && this.allows("errors");
     const instructions = this.allows("systemInstructions");
     span.end(
       messages || instructions
         ? fitContent(span.name, span.attributes, {
             input:
               messages && run.input
-                ? { messages: run.input, convert: semconvMessage }
+                ? {
+                    messages: run.input,
+                    convert: (m) => semconvMessage(m, toolCalls, errors)
+                  }
                 : undefined,
-            output: messages && answer ? outputMessages(answer) : undefined,
+            output:
+              messages && answer
+                ? outputMessages(answer, toolCalls)
+                : undefined,
             instructions: instructions ? run.instructions : undefined
           })
         : {}
@@ -1484,17 +1489,23 @@ export class Tracer {
     span.set(attributes);
     const { messages, instructions, tools } = chat.request;
     const withMessages = this.allows("messages");
+    // The same payload can occur on the tool span and in later model history.
+    const toolCalls = withMessages && this.allows("toolCalls");
+    const errors = toolCalls && this.allows("errors");
     // The messages are converted only as far as `fitContent` gets with them.
     const content: SpanContent<Message> = {
       input:
         withMessages && messages
-          ? { messages, convert: semconvMessage }
+          ? { messages, convert: (m) => semconvMessage(m, toolCalls, errors) }
           : undefined,
       instructions: this.allows("systemInstructions")
         ? instructions
         : undefined,
       tools: tools && (this.allows("tools") ? tools : toolNames(tools)),
-      output: withMessages && response ? outputMessages(response) : undefined
+      output:
+        withMessages && response
+          ? outputMessages(response, toolCalls)
+          : undefined
     };
     span.end(
       fitContent(span.name, span.attributes, content),
@@ -1718,9 +1729,13 @@ export class Tracer {
                 });
               const output = result.output ? textOf(result.output) : undefined;
               // Recorded when the span ends (`writeTool`), to fit with the arguments.
-              phase.tool.result = output;
-              if (result.isError)
-                phase.tool.span.fail("tool_error", this.text(output));
+              if (result.isError) {
+                const message = this.text(output);
+                phase.tool.result = message;
+                phase.tool.span.fail("tool_error", message);
+              } else {
+                phase.tool.result = output;
+              }
             })
         })
       ]

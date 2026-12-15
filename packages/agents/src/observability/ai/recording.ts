@@ -60,16 +60,21 @@ export function resolveRecording(
     toolCalls: options.toolCalls ?? fromTracing.toolCalls
   };
   const legacyMessages = options.storeMessages === true;
-  const legacyTools = options.storeTools === true;
-  const newPolicy = Object.values(policy).some((value) => value !== undefined);
+  // Explicit OTLP export records content by default. Native spans retain
+  // their existing opt-in behavior, including the legacy message format.
+  const otlp = tracing !== undefined;
+  const newPolicy =
+    otlp || Object.values(policy).some((value) => value !== undefined);
 
-  const messages = () => records(policy, "messages", legacyMessages);
-  const toolCalls = () => records(policy, "toolCalls", legacyTools);
+  const messages = () =>
+    records(policy, "messages", options.storeMessages ?? otlp);
+  const toolCalls = () =>
+    records(policy, "toolCalls", options.storeTools ?? otlp);
   const tools = (): ToolDefinitionsMode => {
     if (!newPolicy) return "off";
-    return records(policy, "tools", false) ? "full" : "names";
+    return records(policy, "tools", otlp) ? "full" : "names";
   };
-  const errors = () => records(policy, "errors");
+  const errors = () => records(policy, "errors", otlp);
   const messageOptions = (): MessageContentOptions =>
     newPolicy
       ? { includeToolCalls: toolCalls(), includeErrors: errors }
@@ -77,7 +82,7 @@ export function resolveRecording(
 
   return {
     legacyMessages,
-    systemInstructions: () => records(policy, "systemInstructions"),
+    systemInstructions: () => records(policy, "systemInstructions", otlp),
     errors,
     newPolicy,
     messages,

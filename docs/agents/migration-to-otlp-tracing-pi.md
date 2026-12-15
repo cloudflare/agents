@@ -1,17 +1,21 @@
-# PiHarness tracing: no migration required
+# Review PiHarness and pi-durable tracing defaults
 
-If you already use `PiHarness` or `piTracing()`, keep your existing imports,
-configuration and initialization. The AI SDK tracing migration does not
-require a new wrapper or integration for Pi.
+**Before upgrading:** Pi now records all content categories by default, including
+ones you previously left unset. Keep your existing imports and harness setup.
+To preserve the previous defaults, add `content: false` alongside any categories
+you explicitly enabled. For example, to keep metadata only:
 
 ```ts
 harness = new PiHarness({
   harness: ({ storage, context, instrument }) =>
     Harness.open(storage, instrument({ models, registry }), context),
   defaults: { model },
-  tracing: { exporter: this.env.OTLP }
+  tracing: { exporter: this.env.OTLP, content: false }
 });
 ```
+
+For a harness you open yourself, use `piTracing({ exporter: env.OTLP, content: false })`.
+To exclude only error text from the default recording, use `errors: false` instead of `content: false`.
 
 Keep calling `instrument` in the factory. PiHarness still handles flushing
 and trace continuation across eviction. Pi's `systemInstructions` and

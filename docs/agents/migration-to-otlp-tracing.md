@@ -2,6 +2,8 @@
 
 New to tracing? [Trace your first agent turn](./getting-started-with-tracing.md) walks through setup from the Worker binding to the dashboard.
 
+**OTLP tracing records content by default.** Messages, system instructions, tool definitions, tool arguments and results, and error text can contain sensitive data. For metadata only, set `content: false` beside `exporter` before sending your first request.
+
 Workers custom spans no longer carry GenAI agent spans into the agent traces
 view. Send those spans to the `otlp` binding by setting `tracing` on the
 surface that produces them: `Think`, `AIChatAgent`, `wrapAISDK` or
@@ -10,7 +12,7 @@ surface that produces them: `Think`, `AIChatAgent`, `wrapAISDK` or
 - [Migrate Think tracing to OTLP](./migration-to-otlp-tracing-think.md)
 - [Migrate AIChatAgent tracing to OTLP](./migration-to-otlp-tracing-ai-chat.md)
 - [Migrate AI SDK v6 and v7 tracing to OTLP](./migration-to-otlp-tracing-ai-sdk.md)
-- [PiHarness tracing: no migration required](./migration-to-otlp-tracing-pi.md)
+- [Review PiHarness and pi-durable content defaults](./migration-to-otlp-tracing-pi.md)
 
 Each AI SDK integration accepts either a tracing configuration object with an explicit
 `exporter`, or an `otlpTracing()` instance from `agents/observability`:
@@ -64,30 +66,26 @@ The AI SDK tracing configuration accepts these content options:
 | `tools`              | Full tool definitions on `chat` spans, including descriptions and parameter schemas |
 | `toolCalls`          | Tool arguments and results on `execute_tool` spans                                  |
 
-**Review `content: true` before migrating.** It opts into system instructions
-and error text as well as messages and tools. To exclude both:
+To exclude system instructions and error descriptions while keeping the other categories:
 
 ```ts
 tracing = {
   exporter: this.env.OTLP,
-  content: true,
   systemInstructions: false,
   errors: false
 };
 ```
 
-With these recording options, `messages` excludes system instructions. Legacy
-`storeMessages` alone keeps the original prompt format. Failed operations still
+To allow only messages, set `content: false, messages: true`. Failed operations still
 record error type and status without `errors`. These switches cannot redact
 secrets repeated in ordinary model output or other recorded payloads.
 
 Each option is a `boolean` or a function returning a boolean (`() => boolean`),
 read as spans are written. A callback that throws records nothing for that
 category. Tool calls always record their tool name, even when `tools` is off.
-When any content option is set, tool definitions record only type and name
-unless `tools` allows the full definition. Content is off by default.
+With `tools: false`, tool definitions include only the type and name.
 
 For each category, precedence is the category option, then `content`, then the
-legacy `storeMessages` or `storeTools` option where one exists, then `false`.
+legacy `storeMessages` or `storeTools` option where one exists, then `true` for OTLP.
 The legacy `storeTools` option maps only to `toolCalls`; it does not record tool
-definitions. Set `tools: true` or `content: true` to record definitions.
+definitions. Use `tools: false` to exclude descriptions and schemas.

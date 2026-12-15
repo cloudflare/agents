@@ -1,5 +1,7 @@
 # Migrate AIChatAgent tracing to OTLP
 
+**OTLP tracing records content by default.** Messages, system instructions, tool definitions, tool arguments and results, and error text can contain sensitive data. For metadata only, set `content: false` beside `exporter` before sending your first request.
+
 If you previously relied on Workers tracing, set an explicit exporter on the
 agent for the turn span. To include model and tool spans, also pass the same
 configuration object to `wrapAISDK` inside the agent. Move a module-level
@@ -31,8 +33,8 @@ agentName: "support" }` keeps both IDs. Wrapped model and tool calls inherit
 the turn's identity unless the call supplies its own.
 
 To record messages without system instructions or error text, set
-`messages: true` on `this.tracing`. Set `systemInstructions` and `errors`
-independently if you need them. `content: true` enables both.
+`systemInstructions: false, errors: false` on `this.tracing`. To keep only
+messages, set `content: false, messages: true` instead.
 
 Reuse `this.tracing`, not a copy. The agent flushes automatically. To verify
 the migration, send one chat message: the model's `chat` span should be a

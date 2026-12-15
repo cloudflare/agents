@@ -1,5 +1,7 @@
 # Migrate AI SDK v6 and v7 tracing to OTLP
 
+**OTLP tracing records content by default.** Messages, system instructions, tool definitions, tool arguments and results, and error text can contain sensitive data. For metadata only, set `content: false` beside `exporter` before sending your first request.
+
 If you already use `wrapAISDK(ai)`, pass a tracing configuration with an
 explicit exporter. Without it, the wrapper continues to write Workers custom
 spans, which do not reach the agent traces view.
@@ -16,8 +18,8 @@ spans, which do not reach the agent traces view.
 Agents flush automatically. If the host already has a tracing configuration,
 pass that same object instead. Legacy `storeMessages` and `storeTools` still
 work. To move them into `tracing`, use `messages` and `toolCalls` respectively.
-`messages` excludes system instructions. Opt in separately with
-`systemInstructions: true` or `errors: true` for error descriptions.
+`messages: false` does not disable system instructions or error descriptions.
+Set `systemInstructions: false` and `errors: false` to exclude those too.
 
 ## Identify the agent and conversation
 

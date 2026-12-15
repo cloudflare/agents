@@ -1,5 +1,7 @@
 # Migrate Think tracing to OTLP
 
+**OTLP records content by default.** For metadata only, add `content: false` beside `exporter` before deploying.
+
 If your Think agent relied on Workers tracing alone, add an explicit exporter
 to send GenAI spans to the agent traces view. The SDK does not discover a
 binding. Here the Worker has an OTLP binding named `OTLP`.
@@ -28,8 +30,8 @@ You can also set `agentId` and `conversationId`. Identity supplied by
 
 ## Move existing content settings
 
-If you already set `storeMessages` and `storeTools`, you can leave those fields
-in place. To move them into the tracing configuration:
+Legacy `storeMessages` and `storeTools` still control their own categories.
+To keep recording only those categories, disable the others with `content: false`:
 
 ```diff
  class Assistant extends Think<Env> {
@@ -37,16 +39,14 @@ in place. To move them into the tracing configuration:
 -  storeTools = true;
 +  tracing = {
 +    exporter: this.env.OTLP,
++    content: false,
 +    messages: true,
 +    toolCalls: true
 +  };
  }
 ```
 
-Do not replace these two flags with `content: true` unless you also want full
-tool definitions, system instructions and error text. To keep recording the
-system prompt separately from messages, set `systemInstructions: true`. To make a runtime decision, use a callback such as
-`messages: () => this.state.debugMode` if your agent has a debug flag.
+To make a runtime decision, use a callback such as `messages: () => this.state.debugMode` if your agent has a debug flag.
 
 Check that a turn produces one `invoke_agent` span with a `chat` child for
 each model request and an `execute_tool` child for each tool execution.

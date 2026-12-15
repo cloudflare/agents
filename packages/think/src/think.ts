@@ -1040,15 +1040,15 @@ export class Think<
    * GenAI spans of this agent's turns go through it; set it to
    * `otlpTracing({ exporter: this.env.OTLP })`, or to the options
    * (`{ exporter: this.env.OTLP }`). Left unset, spans go to Workers'
-   * native tracing.
+   * native tracing. OTLP records content unless you set `content: false`.
    */
   tracing?: TracingConfig;
 
   /** Store model input/output on `chat` spans. */
-  storeMessages = false;
+  storeMessages?: boolean;
 
   /** Store tool input/output on `execute_tool` spans. */
-  storeTools = false;
+  storeTools?: boolean;
 
   /** @internal */
   readonly harness: ThinkHarness;
@@ -1476,10 +1476,11 @@ export class Think<
       providerMessage: toProviderSafeExecutionOutcomeMessage,
       // The replies a tab's request sent, for the reconciling of its list.
       // As in 0.24: traced out of the box, named by the class, the
-      // instance and the Durable Object; payloads only when opted in.
+      // instance and the Durable Object.
       tracing: (call) => {
         const tracing =
           this.tracing === undefined ? undefined : resolveTracing(this.tracing);
+        const policy = tracing && recordingOf(tracing);
         return {
           agentName: tracing?.agentName ?? this.constructor.name,
           agentId: tracing?.agentId ?? this.name,
@@ -1514,7 +1515,13 @@ export class Think<
             })
           }),
           tracer: tracing?.tracer,
-          recording: tracing === undefined ? undefined : recordingOf(tracing),
+          // The harness also supports native tracing, where content is opt-in.
+          recording: policy && {
+            ...policy,
+            content: policy.content ?? true,
+            messages: policy.messages ?? policy.content ?? this.storeMessages,
+            toolCalls: policy.toolCalls ?? policy.content ?? this.storeTools
+          },
           storeMessages: this.storeMessages,
           storeTools: this.storeTools
         };

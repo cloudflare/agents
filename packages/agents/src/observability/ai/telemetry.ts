@@ -49,9 +49,9 @@ import {
 export type CloudflareTelemetryOptions = TracingContent & {
   /** The tracing instance, or options to create one. */
   readonly tracing: TracingConfig;
-  /** Store model input/output on chat spans (gen_ai.input.messages / output.messages). Default false. */
+  /** Store model input/output on chat spans (gen_ai.input.messages / output.messages). Default true. */
   readonly storeMessages?: boolean;
-  /** Store tool arguments/results on execute_tool spans. Default false. */
+  /** Store tool arguments/results on execute_tool spans. Default true. */
   readonly storeTools?: boolean;
 };
 

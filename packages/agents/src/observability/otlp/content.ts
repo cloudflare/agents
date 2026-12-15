@@ -26,8 +26,8 @@ const CONTENT_ATTR = {
 /** A message part, in the shapes `gen_ai.input.messages` and `gen_ai.output.messages` take. */
 type Part =
   | { type: "text" | "reasoning"; content: string }
-  | { type: "tool_call"; id: string; name: string; arguments: unknown }
-  | { type: "tool_call_response"; id: string; response: string }
+  | { type: "tool_call"; id: string; name: string; arguments?: unknown }
+  | { type: "tool_call_response"; id: string; response?: string }
   | { type: "blob"; modality: "image"; mime_type: string };
 
 export type SemconvMessage = {

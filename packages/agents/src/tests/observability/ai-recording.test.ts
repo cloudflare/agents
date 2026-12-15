@@ -92,9 +92,9 @@ function jsonOf(spans: readonly ExportedSpan[]): string {
 }
 
 describe("AI SDK Pi-style recording", () => {
-  it("does not duplicate system messages when recording all content", async () => {
+  it("records system instructions separately by default", async () => {
     const exporter = memoryExporter();
-    const tracing = otlpTracing({ exporter, runtime: null, content: true });
+    const tracing = otlpTracing({ exporter, runtime: null });
     const wrapped = wrapAISDK(ai, { tracing });
     await wrapped.generateText({
       model: secretToolModel(),
@@ -289,6 +289,7 @@ describe("AI SDK Pi-style recording", () => {
     const tracing = otlpTracing({
       exporter,
       runtime: null,
+      content: false,
       systemInstructions: () => {
         if (first) return true;
         throw new Error("unavailable");
@@ -325,7 +326,6 @@ describe("AI SDK Pi-style recording", () => {
     const tracing = otlpTracing({
       exporter,
       runtime: null,
-      messages: true,
       tools: false,
       toolCalls: false
     });
@@ -370,6 +370,7 @@ describe("AI SDK Pi-style recording", () => {
     const tracing = otlpTracing({
       exporter,
       runtime: null,
+      content: false,
       tools: true
     });
     const integration = cloudflareTelemetry({ tracing });
@@ -403,14 +404,10 @@ describe("AI SDK Pi-style recording", () => {
     expect(tool?.attributes["gen_ai.tool.call.result"]).toBeUndefined();
   });
 
-  it("preserves legacy storeMessages/storeTools behavior when the new options are unset", async () => {
+  it("records tool payloads by default and respects legacy opt-outs", async () => {
     const exporter = memoryExporter();
     const tracing = otlpTracing({ exporter, runtime: null });
-    const wrapped = wrapAISDK(ai, {
-      tracing,
-      storeMessages: true,
-      storeTools: true
-    });
+    const wrapped = wrapAISDK(ai, { tracing });
 
     await wrapped.generateText({
       model: secretToolModel(),
@@ -424,9 +421,10 @@ describe("AI SDK Pi-style recording", () => {
     const chats = spansWithOperation(spans, "chat");
     expect(chats).toHaveLength(2);
     for (const chat of chats) {
-      expect(chat.attributes["gen_ai.tool.definitions"]).toBeUndefined();
+      expect(chat.attributes["gen_ai.tool.definitions"]).toContain(
+        "Tool description"
+      );
     }
-    // Legacy messages include tool calls even when tool payloads are on.
     expect(jsonOf(chats)).toContain(ARG_SECRET);
     expect(jsonOf(chats)).toContain(RESULT_SECRET);
     const tool = spanWithOperation(spans, "execute_tool");
@@ -444,7 +442,8 @@ describe("AI SDK Pi-style recording", () => {
     });
     await wrapAISDK(ai, {
       tracing: legacyTracing,
-      storeMessages: true
+      storeMessages: true,
+      storeTools: false
     }).generateText({
       model: secretToolModel(),
       prompt: "Run the secret tool",
@@ -454,10 +453,12 @@ describe("AI SDK Pi-style recording", () => {
     await legacyTracing.flush();
     const legacyChats = spansWithOperation(legacyExporter.spans(), "chat");
     for (const legacyChat of legacyChats) {
-      expect(legacyChat.attributes["gen_ai.tool.definitions"]).toBeUndefined();
+      expect(legacyChat.attributes["gen_ai.tool.definitions"]).toContain(
+        "Tool description"
+      );
     }
-    expect(jsonOf(legacyChats)).toContain(ARG_SECRET);
-    expect(jsonOf(legacyChats)).toContain(RESULT_SECRET);
+    expect(jsonOf(legacyExporter.spans())).not.toContain(ARG_SECRET);
+    expect(jsonOf(legacyExporter.spans())).not.toContain(RESULT_SECRET);
   });
 
   it("records the v6 wrapper path with dynamic rungs and redacts disabled tool calls", async () => {

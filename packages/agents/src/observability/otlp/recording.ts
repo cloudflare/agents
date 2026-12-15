@@ -10,7 +10,7 @@ export type Recording = boolean | (() => boolean);
 
 /**
  * What content OTLP spans record. `content` turns every kind on or off at
- * once, and a kind set on its own overrides it. Unset, content is off.
+ * once, and a kind set on its own overrides it. Content is on by default.
  */
 export type TracingContent = {
   /** Every kind below that isn't set on its own. */
@@ -29,14 +29,14 @@ export type TracingContent = {
 
 /**
  * Whether `options` records `key` now: a kind set on its own overrides
- * `content`, then `legacy`, then off. A callback that throws fails closed.
+ * `content`, then `fallback` (on for OTLP). A callback that throws fails closed.
  */
 export function records(
   options: TracingContent,
   key: Exclude<keyof TracingContent, "content">,
-  legacy?: boolean
+  fallback = true
 ): boolean {
-  const setting = options[key] ?? options.content ?? legacy ?? false;
+  const setting = options[key] ?? options.content ?? fallback;
   if (typeof setting === "boolean") return setting;
   try {
     return setting() === true;

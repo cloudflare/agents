@@ -97,7 +97,7 @@ export function textOf(
     .join("");
 }
 
-function parts(content: Message["content"]): Part[] {
+function parts(content: Message["content"], toolCalls = true): Part[] {
   if (typeof content === "string")
     return content ? [{ type: "text", content }] : [];
   return content.flatMap((part): Part[] => {
@@ -114,7 +114,7 @@ function parts(content: Message["content"]): Part[] {
             type: "tool_call",
             id: part.id,
             name: part.name,
-            arguments: part.arguments
+            ...(toolCalls && { arguments: part.arguments })
           }
         ];
       case "image":
@@ -127,7 +127,11 @@ function parts(content: Message["content"]): Part[] {
 }
 
 /** One pi-ai message in the conventions' shape, or none for system messages (they are instructions). */
-export function semconvMessage(message: Message): SemconvMessage | undefined {
+export function semconvMessage(
+  message: Message,
+  toolCalls: boolean,
+  errors: boolean
+): SemconvMessage | undefined {
   switch (message.role) {
     case "system":
       return undefined;
@@ -136,7 +140,7 @@ export function semconvMessage(message: Message): SemconvMessage | undefined {
     case "assistant":
       return {
         role: "assistant",
-        parts: parts(message.content),
+        parts: parts(message.content, toolCalls),
         finish_reason: finishReason(message.stopReason)
       };
     case "toolResult":
@@ -146,7 +150,10 @@ export function semconvMessage(message: Message): SemconvMessage | undefined {
           {
             type: "tool_call_response",
             id: message.toolCallId,
-            response: textOf(message.content)
+            ...(toolCalls &&
+              (!message.isError || errors) && {
+                response: textOf(message.content)
+              })
           }
         ]
       };
@@ -154,11 +161,14 @@ export function semconvMessage(message: Message): SemconvMessage | undefined {
 }
 
 /** The output of one model response. */
-export function outputMessages(message: AssistantMessage): SemconvMessage[] {
+export function outputMessages(
+  message: AssistantMessage,
+  toolCalls: boolean
+): SemconvMessage[] {
   return [
     {
       role: "assistant",
-      parts: parts(message.content),
+      parts: parts(message.content, toolCalls),
       finish_reason: finishReason(message.stopReason)
     }
   ];

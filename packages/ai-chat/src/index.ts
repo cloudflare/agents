@@ -559,7 +559,7 @@ export class AIChatAgent<
    * GenAI spans of this agent's turns go through it; set it to
    * `otlpTracing({ exporter: this.env.OTLP })`, or to the options
    * (`{ exporter: this.env.OTLP }`). Left unset, spans go to Workers'
-   * native tracing.
+   * native tracing. OTLP records content unless you set `content: false`.
    */
   tracing?: TracingConfig;
 

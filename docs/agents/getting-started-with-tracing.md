@@ -1,8 +1,10 @@
 # Trace your first agent turn
 
-Start with a Worker that already answers a message. You will send one turn to the Cloudflare dashboard and check which model and tools ran, without recording the prompt or response. If you need an agent first, [build a Think agent](https://github.com/cloudflare/agents/blob/main/docs/think/getting-started.md) with `@cloudflare/think`.
+Start with a Worker that already answers a message. You will send one turn to the Cloudflare dashboard and check which model and tools ran. If you need an agent first, [build a Think agent](https://github.com/cloudflare/agents/blob/main/docs/think/getting-started.md) with `@cloudflare/think`.
 
 If you already collect traces, see [Migrate to OTLP tracing](./migration-to-otlp-tracing.md) for the changes to your integration.
+
+**OTLP tracing records content by default.** Messages, system instructions, tool definitions, tool arguments and results, and error text can contain sensitive data. For metadata only, set `content: false` beside `exporter` before sending your first request.
 
 ## 1. Enable agent tracing and configure the Worker
 
@@ -154,12 +156,18 @@ invoke_agent WeatherAgent
 └── chat <model>
 ```
 
-A turn without a tool call may have only one `chat` span. Check the model name, duration, and token usage when reported by the provider. Message text is absent by default.
+A turn without a tool call may have only one `chat` span. Check the model name, duration, and token usage when reported by the provider. Unless you disabled message recording, the `chat` span also contains the input and output messages.
 
 If the trace is missing or incomplete, allow a few minutes for indexing. Check the account and time range. Confirm that agent tracing is enabled for the account, the deployed Worker has the OTLP binding, and the model call goes through the integration you configured. In a plain Worker, check that you flush after the work finishes.
 
-## 4. Optionally record content
+## 4. Limit what you record
 
-To inspect system instructions without storing conversation messages, add `systemInstructions: true` beside `exporter`. On AI SDK model calls, inspect each `chat` span to see the instructions for that request, including changes between steps.
+To exclude system instructions and error descriptions but keep messages and tool payloads, use:
 
-Review the [content controls](./migration-to-otlp-tracing.md#content-options) before enabling `content: true`. It also records messages, tool definitions, tool arguments and results, and error text. These can contain sensitive data.
+```ts
+tracing = { exporter: this.env.OTLP, systemInstructions: false, errors: false };
+```
+
+To record only messages, start with `content: false` and set `messages: true`. Category settings override `content`.
+
+Review the [content controls](./migration-to-otlp-tracing.md#content-options) for all five categories. A category switch cannot remove sensitive text repeated in another recorded field.

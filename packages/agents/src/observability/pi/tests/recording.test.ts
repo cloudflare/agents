@@ -10,10 +10,17 @@ import { recordingOf, resolveTracing } from "../../otlp/tracing";
 import { records } from "../../otlp/recording";
 
 describe("records", () => {
-  it("defaults to off", () => {
-    expect(records({}, "messages")).toBe(false);
-    expect(records({}, "tools")).toBe(false);
-    expect(records({}, "toolCalls")).toBe(false);
+  it("defaults to on for every OTLP category", () => {
+    for (const kind of [
+      "messages",
+      "tools",
+      "toolCalls",
+      "errors",
+      "systemInstructions"
+    ] as const) {
+      expect(records({}, kind)).toBe(true);
+      expect(records({ content: false }, kind)).toBe(false);
+    }
   });
 
   it("uses content for kinds not set on their own", () => {
@@ -82,7 +89,7 @@ describe("resolveTracing and recordingOf", () => {
     });
     expect(records(recordingOf(explicit), "messages")).toBe(true);
     expect(records(recordingOf(explicit), "tools")).toBe(false);
-    expect(records(recordingOf(explicit), "toolCalls")).toBe(false);
+    expect(records(recordingOf(explicit), "toolCalls")).toBe(true);
   });
 
   it("keeps the policy an explicit tracing was created with", () => {

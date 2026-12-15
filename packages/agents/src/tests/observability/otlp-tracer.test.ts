@@ -224,7 +224,7 @@ describe("otlpTracing", () => {
     expect(exported[0]?.status.code).toBe(0);
   });
 
-  it("records failure type and status without the message, and cancellations as canceled", async () => {
+  it("records failure messages by default and cancellations as canceled", async () => {
     const { exporter, tracing } = open();
 
     const error = new TypeError("secret detail");
@@ -245,7 +245,7 @@ describe("otlpTracing", () => {
       "cloudflare.agents.canceled"
     );
     expect(failedSpan?.status.code).toBe(2);
-    expect(failedSpan?.status.message).toBeUndefined();
+    expect(failedSpan?.status.message).toBe(error.message);
 
     const nonErrorSpan = exported.find((s) => s.name === "non-error");
     expect(nonErrorSpan?.attributes).toMatchObject({ "error.type": "string" });

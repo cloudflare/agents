@@ -284,6 +284,8 @@ Spans carry their own start and end times, so a stream that ends after the
 response is one complete span. To move an existing application to this
 configuration, refer to [Migrating AI SDK tracing to the OTLP binding](./migration-to-otlp-tracing.md).
 
+**OTLP records content by default.** Messages, system instructions, tool payloads and errors can contain sensitive data. Set `content: false` for metadata only. Native tracing without an exporter continues to exclude content by default.
+
 Every surface that accepts `tracing` — `Think`, `AIChatAgent`, `wrapAISDK` and
 `cloudflareTelemetry` — accepts either a configuration object with an explicit
 `exporter`, or an `otlpTracing()` instance from `agents/observability`:
@@ -292,13 +294,10 @@ Every surface that accepts `tracing` — `Think`, `AIChatAgent`, `wrapAISDK` and
 import { otlpTracing } from "agents/observability";
 
 // A configuration object: pass it where tracing is accepted.
-const config = {
-  exporter: env.OTLP,
-  content: true
-};
+const config = { exporter: env.OTLP };
 
 // Or create the tracing yourself, for example to flush it in a plain Worker.
-const tracing = otlpTracing({ exporter: env.OTLP, content: true });
+const tracing = otlpTracing({ exporter: env.OTLP });
 ```
 
 The SDK does not discover a binding. `exporter` is always required: pass the
@@ -318,7 +317,7 @@ that needs to flush must create an `otlpTracing()` instance itself, because a
 configuration object passed to `wrapAISDK` or `cloudflareTelemetry` has no
 `flush()` handle.
 
-Content is off by default. The tracing configuration accepts these content
+The tracing configuration accepts these content
 options: `content`, `messages`, `systemInstructions`, `tools`, `toolCalls` and
 `errors`. Each is a `boolean` or a function returning a
 boolean, read as spans are written; a callback that throws records nothing for
@@ -327,13 +326,12 @@ spans. `systemInstructions` records each request’s instructions on its `chat`
 span, so changes between model calls are visible within a turn.
 `errors` includes error text in failed OTLP span statuses. Both can contain
 sensitive information. `tools` records tool definitions, including descriptions and parameter
-schemas; when any content option is set, tool definitions record only type and
-name unless `tools` allows the full definition. Tool calls always record their
+schemas. With `tools: false`, definitions include only type and name. Tool calls always record their
 tool name. `toolCalls` records tool arguments and results on `execute_tool`
 spans. `content` sets every category that is not set on its own. Precedence for
 a category is its own option, then `content`, then
 the legacy `storeMessages` or `storeTools` option where one exists, then
-`false`. The legacy `storeTools` option maps only to `toolCalls`, not to
+`true` for OTLP. The legacy `storeTools` option maps only to `toolCalls`, not to
 `tools`.
 
 To trace direct AI SDK calls, pass `tracing` to `wrapAISDK`:
@@ -343,7 +341,7 @@ import * as ai from "ai";
 import { wrapAISDK } from "agents/observability/ai";
 
 const { generateText, streamText } = wrapAISDK(ai, {
-  tracing: { exporter: env.OTLP, content: true }
+  tracing: { exporter: env.OTLP }
 });
 ```
 
@@ -361,7 +359,7 @@ import { cloudflareTelemetry } from "agents/observability/ai";
 
 registerTelemetry(
   cloudflareTelemetry({
-    tracing: { exporter: env.OTLP, content: true }
+    tracing: { exporter: env.OTLP }
   })
 );
 ```
@@ -376,7 +374,7 @@ To trace an `AIChatAgent` or `Think` agent's turns, set its `tracing` property:
 import { AIChatAgent } from "@cloudflare/ai-chat";
 
 class ChatAgent extends AIChatAgent<Env> {
-  tracing = { exporter: this.env.OTLP, content: true };
+  tracing = { exporter: this.env.OTLP };
 }
 ```
 
@@ -398,8 +396,8 @@ instance, and `gen_ai.conversation.id` is the opaque Durable Object ID. Set
 `agentName`, `agentId` or `conversationId` on `tracing` to change individual
 defaults. `beforeTurn` can override `functionId` or the corresponding
 metadata fields for applications with a different identity model. Payload
-storage is off by default. Set content options on the `tracing` value to opt
-in; Think's legacy `storeMessages` and `storeTools` fields are still accepted
+storage is on by default with OTLP. Set `content: false` to disable it.
+Think's legacy `storeMessages` and `storeTools` fields are still accepted
 as fallbacks, and `storeTools` maps only to `toolCalls`. These are wrapper
 settings, not span attributes.
 
@@ -488,7 +486,7 @@ import * as ai from "ai";
 import { otlpTracing } from "agents/observability";
 import { wrapAISDK } from "agents/observability/ai";
 
-const tracing = otlpTracing({ exporter: env.OTLP, content: true });
+const tracing = otlpTracing({ exporter: env.OTLP });
 const { generateText, streamText } = wrapAISDK(ai, { tracing });
 
 // After the work that ends spans, in a plain Worker:
@@ -496,7 +494,7 @@ ctx.waitUntil(tracing.flush());
 ```
 
 Inside an Agent, you can pass a configuration object such as
-`{ exporter: this.env.OTLP, content: true }` directly instead; it flushes under
+`{ exporter: this.env.OTLP }` directly instead; it flushes under
 `ctx.waitUntil` automatically.
 
 `wrapAISDK` supports AI SDK v6 and v7. It instruments `generateText`,
@@ -516,23 +514,14 @@ They never remain open while waiting for a human across invocations. Stream
 spans close on completion, cancellation, an in-band error, or early consumer
 return. Async-generator tools stay open until iteration ends.
 
-Set content options on `tracing` to record payloads. `messages: true` writes
-input/output message arrays to `chat`; tool call arguments and results inside
-those messages are included only when `toolCalls` records them. `tools: true`
-writes full tool definitions to `chat` (when any content option is set,
-definitions record only type and name unless `tools` allows them; tool calls
-always record their tool name). `toolCalls: true` writes tool arguments and
-results to `execute_tool`. `content: true` enables all five categories, including
-system instructions and error text. Each option is a
-boolean or a function returning a boolean, read as spans are written. Legacy
-`storeMessages` and `storeTools` options on `wrapAISDK` are still accepted as
-fallbacks, with `storeTools` mapping only to `toolCalls`.
+OTLP records all five categories by default. Set `content: false` to disable
+them together, or exclude specific categories. For example, to keep messages,
+tool definitions and tool payloads but exclude system instructions and error text:
 
 ```ts
 const traced = wrapAISDK(ai, {
   tracing: {
     exporter: env.OTLP,
-    content: true,
     systemInstructions: false,
     errors: false
   }
@@ -651,10 +640,10 @@ await generateText({
 | `gen_ai.usage.reasoning.output_tokens`                                             | Reasoning output usage when reported                                                         |
 | `gen_ai.tool.name`, `gen_ai.tool.type`, `gen_ai.tool.call.id`                      | Tool identity; call ID also correlates approval lifecycle segments                           |
 | `cloudflare.agents.tool.approval.state`                                            | Approval lifecycle segment: `requested`, `approved`, or `denied`                             |
-| `gen_ai.input.messages`, `gen_ai.output.messages`                                  | Opt-in OTel-schema model messages on `chat`, including tool parts and output finish reasons  |
-| `gen_ai.system_instructions`                                                       | Opt-in system instruction text parts on `chat`                                               |
-| `gen_ai.tool.definitions`                                                          | Opt-in full tool definitions on `chat`                                                       |
-| `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`                            | Opt-in tool arguments/results on `execute_tool`                                              |
+| `gen_ai.input.messages`, `gen_ai.output.messages`                                  | OTel-schema model messages on `chat`, including tool parts and output finish reasons         |
+| `gen_ai.system_instructions`                                                       | system instruction text parts on `chat`                                                      |
+| `gen_ai.tool.definitions`                                                          | full tool definitions on `chat`                                                              |
+| `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`                            | tool arguments/results on `execute_tool`                                                     |
 | `user.id`                                                                          | Explicit v6 metadata key `user.id`                                                           |
 | `error.type`                                                                       | Low-cardinality error class, independent of `errors`                                         |
 
@@ -686,14 +675,11 @@ leave the status unset.
 
 ### Context and safety
 
-Payload storage is explicit and off by default. With the new recording options,
-`messages` excludes system and developer instructions. Set `systemInstructions`
-to record them in `gen_ai.system_instructions` independently. Legacy
-`storeMessages` alone keeps the original prompt format, which may include
-system messages. `messages` writes only
-`gen_ai.input.messages` / `gen_ai.output.messages` on `chat`; `tools` writes
-only `gen_ai.tool.definitions` on `chat`; `toolCalls` writes only
-`gen_ai.tool.call.arguments` / `gen_ai.tool.call.result` on `execute_tool`.
+With OTLP, `messages` excludes system and developer instructions, which
+`systemInstructions` controls separately. With `toolCalls: false`, the SDK
+omits tool arguments and results from both recorded messages and tool spans.
+These settings cannot redact sensitive text repeated in other categories.
+Native tracing with only legacy `storeMessages` retains the original prompt format.
 When a content attribute exceeds its budget, the wrapper drops messages from
 the middle, preserving the first messages and the newest tail, and records
 omission markers when it cuts messages or tool definitions. OTLP spans fit
@@ -806,8 +792,8 @@ Spans get their timings, usage and status from Pi's telemetry, and their content
 | `exporter`                                                       | Required. Where spans go: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` in tests.                                                                                                                                                                                                                       |
 | `agentId`, `conversationId`, `agentName`                         | `gen_ai.agent.id`, `gen_ai.conversation.id` (default: Pi's session ID for the conversation, refer to [Conversation IDs](#conversation-ids)) and `gen_ai.agent.name`. `agentName` is a string, which names the runs that are not subagents, or a function of the run. A subagent defaults to its tool's name, and any other run to `"pi"`. |
 | `attributes`                                                     | More attributes on every span of a run, such as a tenant ID. Asked once a run in each process, when its first span opens, and for a subagent's run separately. Return IDs, not content.                                                                                                                                                   |
-| `content`                                                        | All content on or off: messages, system instructions, full tool definitions, tool arguments and results, and error text. Off by default. Tool names are always recorded.                                                                                                                                                                  |
-| `messages`, `systemInstructions`, `tools`, `toolCalls`, `errors` | One kind of content each, overriding `content`: `{ content: true, errors: false }` records everything but error text. Each takes `true`, `false`, or a function asked as spans are written.                                                                                                                                               |
+| `content`                                                        | All content on or off: messages, system instructions, full tool definitions, tool arguments and results, and error text. On by default. Tool names are always recorded.                                                                                                                                                                   |
+| `messages`, `systemInstructions`, `tools`, `toolCalls`, `errors` | One kind of content each, overriding `content`: `{ errors: false }` records everything but error text. Each takes `true`, `false`, or a function asked as spans are written.                                                                                                                                                              |
 | `onError`                                                        | Tracing's own warnings, such as a failed export. Default: a line on `console.warn`.                                                                                                                                                                                                                                                       |
 
 Tracing never fails or slows Pi. A failed export is reported through `onError` and dropped, not retried.

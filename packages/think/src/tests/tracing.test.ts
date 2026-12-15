@@ -65,6 +65,10 @@ describe("Think tracing configuration", () => {
       }
     );
     expect(rejected).toEqual([]);
+    expect(
+      spans.find((s) => s.attributes["gen_ai.operation.name"] === "chat")
+        ?.attributes["gen_ai.input.messages"]
+    ).toContain("hello");
     const root = spans.find(
       (s) => s.attributes["gen_ai.operation.name"] === "invoke_agent"
     );
@@ -132,12 +136,12 @@ describe("Think tracing configuration", () => {
     expect(chats[0]?.attributes["gen_ai.output.messages"]).toBeUndefined();
   });
 
-  it("uses the legacy storeMessages fallback when the config sets no content option", async () => {
+  it("respects a legacy storeMessages opt-out when the config sets no content option", async () => {
     const agent = await freshAgent("think-tracing-legacy");
     const spans = await runInDurableObject(agent, async (instance) => {
       const exporter = memoryExporter();
       instance.tracing = { exporter, runtime: null };
-      instance.storeMessages = true;
+      instance.storeMessages = false;
       await instance.runChatTurnForTest({ input: "hello" });
       return waitForChat(exporter);
     });
@@ -145,6 +149,6 @@ describe("Think tracing configuration", () => {
       (span) => span.attributes["gen_ai.operation.name"] === "chat"
     );
     expect(chats.length).toBeGreaterThan(0);
-    expect(chats[0]?.attributes["gen_ai.input.messages"]).toBeDefined();
+    expect(chats[0]?.attributes["gen_ai.input.messages"]).toBeUndefined();
   });
 });

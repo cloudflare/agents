@@ -1,7 +1,7 @@
 import type { TracingContent } from "../otlp/recording";
 import type { TracingConfig } from "../otlp/tracing";
 
-/** Opt-in span payload storage. Both flags default to `false`. */
+/** Legacy overrides for messages and tool calls. OTLP defaults to on, native to off. */
 export type AISDKStorageOptions = {
   readonly storeMessages?: boolean;
   readonly storeTools?: boolean;
