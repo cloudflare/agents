@@ -253,6 +253,7 @@
     "DynamicWorkerExecutor",
     "DynamicWorkerExecutor.execute",
     "DynamicWorkerExecutorOptions",
+    "DynamicWorkerLimits",
     "ExecuteOptions",
     "ExecuteResult",
     "ExecutionEndStatus",
