@@ -133,6 +133,8 @@ export function webSearchTool(
     parameters: webSearchParameters(core.limit),
     structuredOutputSchema: webSearchOutputSchema(),
     replay: "safe",
+    // What a code mode script's call searched for, in its listing of nested calls.
+    subject: ({ query }) => ({ query }),
     async execute(input, _api, context) {
       const run = await core.run(input, { signal: context.abortSignal });
       if (run.ok) {

@@ -33,5 +33,18 @@ describe("the pi web tools in a harness", () => {
       windows: 3,
       failed: expect.stringContaining("https://example.com/missing")
     });
+    // Each nested call is listed by what it searched for or fetched, and a
+    // redirected fetch by where it landed too.
+    expect(response.subjects).toEqual([
+      { query: "workers" },
+      {
+        url: "https://example.com/short",
+        finalUrl: "https://example.com/short/index"
+      },
+      { url: "https://example.com/long" },
+      { url: "https://example.com/long" },
+      { url: "https://example.com/long" },
+      { url: "https://example.com/missing" }
+    ]);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as skills from "../skills";
+import { skills as piSkills } from "../harness/pi";
 import { createSkillTools } from "../skills/tools/ai-sdk";
 import type { SkillManifest, SkillSource } from "../skills";
 import { MemorySkillWorkspace } from "./memory-skill-workspace";
@@ -779,5 +780,26 @@ describe("workspace skill source", () => {
     expect(() =>
       skills.workspace(workspace, { root: "relative/skills" })
     ).toThrow(TypeError);
+  });
+});
+
+describe("pi skills extension", () => {
+  it("names what each call acts on, for code mode's nested calls", async () => {
+    const extension = await piSkills([skills.manifest(testManifest)]);
+    const tool = (name: string) =>
+      extension.tools?.find((candidate) => candidate.name === name);
+    expect(tool("activate_skill")?.subject?.({ name: "code-review" })).toEqual({
+      name: "code-review"
+    });
+    const readResource = tool("read_skill_resource");
+    expect(
+      readResource?.subject?.({
+        name: "always-on",
+        path: "references/rules.md"
+      })
+    ).toEqual({ name: "always-on", path: "references/rules.md" });
+    expect(
+      readResource?.subject?.({ path: "always-on/references/rules.md" })
+    ).toEqual({ path: "always-on/references/rules.md" });
   });
 });

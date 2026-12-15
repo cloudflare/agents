@@ -140,7 +140,7 @@ harness: async ({ storage, context, instrument }) => {
 };
 ```
 
-The sources are read once, when the factory builds the extension. The tools and their output match `@cloudflare/think`, so a skill behaves the same in both.
+The sources are read once, when the factory builds the extension. The tools and their output match `@cloudflare/think`, so a skill behaves the same in both. In Pi's code mode, a script's result lists each call to them by its `{ name }` or `{ name?, path }`.
 
 ### Browser
 

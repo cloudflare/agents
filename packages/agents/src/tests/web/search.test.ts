@@ -697,6 +697,8 @@ describe("adapters", () => {
     const tool = piWebSearchTool({ source: okSource });
     expect(tool.name).toBe("web_search");
     expect(tool.replay).toBe("safe");
+    // Code mode lists a nested call by what it searched for.
+    expect(tool.subject?.({ query: "a", limit: 3 })).toEqual({ query: "a" });
     const result = await tool.execute({ query: "a" }, toolApi, context);
     expect(result.isError).toBeUndefined();
     expect(result.output).toEqual([

@@ -98,7 +98,7 @@ With pi-durable's code mode installed beside the tool (setup in [Browse the Web]
 { query, items: [{ title, url, description?, lastModifiedDate? }] }
 ```
 
-Descriptions are trimmed as they are for the model. A failed search rejects with the model's text. The model's own result is the same text as before. [Fetch the Web](./fetch-the-web.md#in-pis-code-mode) shows a script that searches, then reads the results.
+Descriptions are trimmed as they are for the model. A failed search rejects with the model's text. The model's own result is the same text as before. The script's result lists each call it made by its `{ query }` (its `subject`). [Fetch the Web](./fetch-the-web.md#in-pis-code-mode) shows a script that searches, then reads the results.
 
 ## Failures
 
