@@ -157,7 +157,7 @@ describe("pi-ai: catalog models on /run", () => {
   it("sends pi's default betas to /run, and none when the caller nulls the header", async () => {
     const binding = fakeBinding(() => sseEventResponse(anthropicTextEvents()));
     const ai = createAI({ binding: asAi(binding) });
-    const model = ai("anthropic/claude-sonnet-4.5");
+    const model = ai("anthropic/claude-haiku-4.5");
     await collectEvents(
       ai.streamSimple(model, userContext("hi"), { reasoning: "medium" })
     );
