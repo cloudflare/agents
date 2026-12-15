@@ -560,24 +560,30 @@ function serializeMessages(
   if (messages === undefined) return {};
 
   const max = maxAttributeBytes(limits);
-  const kept = [...messages];
-  let omittedCount = 0;
-  while (true) {
-    const json = stringify(kept);
-    if (json === undefined) return {};
-    if (byteLength(json) <= max) {
-      return limits !== undefined && omittedCount > 0
-        ? {
-            value: json,
-            omittedCount,
-            omittedIndex: PROTECTED_HEAD_MESSAGES
-          }
-        : { value: json };
-    }
-    if (kept.length <= PROTECTED_HEAD_MESSAGES) return {};
-    kept.splice(PROTECTED_HEAD_MESSAGES, 1);
-    omittedCount += 1;
+  // Encode each message at most once. Protect the opening messages and
+  // retain the newest contiguous suffix that fits, including JSON delimiters.
+  const head: string[] = [];
+  const tail: string[] = [];
+  let remaining = max - 2;
+  const take = (index: number, into: string[]) => {
+    const json = stringify(messages[index]);
+    if (json === undefined) return false;
+    remaining -= byteLength(json) + (head.length + tail.length ? 1 : 0);
+    if (remaining < 0) return false;
+    into.push(json);
+    return true;
+  };
+  for (let i = 0; i < Math.min(messages.length, PROTECTED_HEAD_MESSAGES); i++) {
+    if (!take(i, head)) return {};
   }
+  for (let i = messages.length - 1; i >= head.length; i--) {
+    if (!take(i, tail)) break;
+  }
+  const omittedCount = messages.length - head.length - tail.length;
+  const value = `[${head.concat(tail.reverse()).join(",")}]`;
+  return limits !== undefined && omittedCount > 0
+    ? { value, omittedCount, omittedIndex: PROTECTED_HEAD_MESSAGES }
+    : { value };
 }
 
 /**

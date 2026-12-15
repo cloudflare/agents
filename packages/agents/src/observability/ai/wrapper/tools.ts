@@ -343,7 +343,7 @@ export function recordApprovalSegment(
   );
 }
 
-function recordApprovalChild(
+export function recordApprovalChild(
   tracer: AgentTracer,
   toolName: string,
   toolCallId: string | undefined,
@@ -388,7 +388,7 @@ function approvalResponseForOptions(
   );
 }
 
-function approvalResponses(messagesValue: unknown): Array<{
+export function approvalResponses(messagesValue: unknown): Array<{
   readonly approved: boolean;
   readonly toolCallId: string;
   readonly toolName: string;
@@ -396,6 +396,31 @@ function approvalResponses(messagesValue: unknown): Array<{
   if (!Array.isArray(messagesValue)) {
     return [];
   }
+
+  const lastMessage = messagesValue.at(-1);
+  const lastContent =
+    typeof lastMessage === "object" && lastMessage !== null
+      ? (lastMessage as Record<string, unknown>).content
+      : undefined;
+  let decisions:
+    | Array<{
+        readonly approvalId: string;
+        readonly approved: boolean;
+      }>
+    | undefined;
+  if (Array.isArray(lastContent)) {
+    for (const part of lastContent) {
+      if (typeof part !== "object" || part === null) continue;
+      const record = part as Record<string, unknown>;
+      if (record.type !== "tool-approval-response") continue;
+      const approvalId = readString(record.approvalId);
+      if (approvalId && typeof record.approved === "boolean") {
+        (decisions ??= []).push({ approvalId, approved: record.approved });
+      }
+    }
+  }
+
+  if (!decisions) return [];
 
   const approvalToTool = new Map<string, string>();
   const toolNames = new Map<string, string>();
@@ -416,27 +441,6 @@ function approvalResponses(messagesValue: unknown): Array<{
         const toolCallId = readString(record.toolCallId);
         if (approvalId && toolCallId)
           approvalToTool.set(approvalId, toolCallId);
-      }
-    }
-  }
-
-  const lastMessage = messagesValue.at(-1);
-  const lastContent =
-    typeof lastMessage === "object" && lastMessage !== null
-      ? (lastMessage as Record<string, unknown>).content
-      : undefined;
-  const decisions: Array<{
-    readonly approvalId: string;
-    readonly approved: boolean;
-  }> = [];
-  if (Array.isArray(lastContent)) {
-    for (const part of lastContent) {
-      if (typeof part !== "object" || part === null) continue;
-      const record = part as Record<string, unknown>;
-      if (record.type !== "tool-approval-response") continue;
-      const approvalId = readString(record.approvalId);
-      if (approvalId && typeof record.approved === "boolean") {
-        decisions.push({ approvalId, approved: record.approved });
       }
     }
   }

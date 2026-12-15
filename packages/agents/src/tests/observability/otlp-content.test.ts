@@ -6,6 +6,8 @@ import {
   otlpTracing,
   type ExportedSpan
 } from "../../observability";
+import { modelInputAttributes } from "../../observability/ai/content";
+import { resolveRecording } from "../../observability/ai/recording";
 import { wrapAISDK } from "../../observability/ai";
 import { createAISDKWrapper } from "../../observability/ai/wrapper/wrap";
 import { RecordingTracer } from "./recording-tracer";
@@ -78,6 +80,38 @@ describe("OTLP content budget", () => {
       (span) => span.attributes["gen_ai.operation.name"] === "chat"
     );
     expect(nativeChat?.attributes["gen_ai.input.messages"]).toBeUndefined();
+  });
+
+  it("encodes the protected head once while trimming long histories", () => {
+    const tracing = otlpTracing({ exporter: memoryExporter(), runtime: null });
+    let reads = 0;
+    const input = {
+      toJSON() {
+        reads++;
+        return { ok: true };
+      }
+    };
+    const prompt = [
+      {
+        role: "assistant",
+        content: [
+          { type: "tool-call", toolName: "example", toolCallId: "one", input }
+        ]
+      },
+      ...Array.from({ length: 60 }, () => ({
+        role: "user",
+        content: "é".repeat(12000)
+      }))
+    ];
+    const attributes = modelInputAttributes(
+      { prompt },
+      resolveRecording(tracing, {}),
+      tracing.tracer.limits
+    );
+    expect(reads).toBe(1);
+    expect(
+      attributes["cloudflare.agents.input.messages.omitted_count"]
+    ).toBeGreaterThan(0);
   });
 
   it("cuts a message over the OTLP attribute budget while keeping the head and omission markers", async () => {

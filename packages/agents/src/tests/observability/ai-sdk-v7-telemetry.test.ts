@@ -1,4 +1,5 @@
 import * as ai from "ai";
+import { wrapAISDK } from "../../observability/ai";
 import { getCurrentAgent } from "../../lifecycle/current-agent";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
@@ -163,6 +164,376 @@ function textModel(text = "ok"): MockLanguageModelV4 {
 }
 
 describe("cloudflareTelemetry with the real AI SDK v7", () => {
+  it.each([
+    [true, false],
+    [false, true],
+    [false, false]
+  ])(
+    "honors unfiltered v7 events (inputs %s, outputs %s)",
+    async (recordInputs, recordOutputs) => {
+      const { integration, tracing, exporter } = setup();
+      const flags = { callId: "raw", recordInputs, recordOutputs };
+      integration.onStart?.({ ...flags, operationId: "ai.generateText" });
+      await integration.executeLanguageModelCall?.({
+        ...flags,
+        instructions: "private-instructions",
+        messages: [{ role: "user", content: "private-input" }],
+        execute: async () => ({})
+      });
+      integration.onLanguageModelCallEnd?.({
+        ...flags,
+        content: [{ type: "text", text: "private-output" }]
+      });
+      const toolCall = {
+        toolName: "double",
+        toolCallId: "one",
+        input: "private-args"
+      };
+      await integration.executeTool?.({
+        ...flags,
+        toolCall,
+        toolCallId: "one",
+        execute: async () => 42
+      });
+      integration.onToolExecutionEnd?.({
+        ...flags,
+        toolCall,
+        toolOutput: { type: "tool-result", output: "private-result" }
+      });
+      integration.onEnd?.({ callId: "raw" });
+      await tracing.flush();
+      const raw = JSON.stringify(exporter.spans());
+      expect(exporter.spans()).toHaveLength(3);
+      for (const value of [
+        "private-input",
+        "private-instructions",
+        "private-args"
+      ])
+        expect(raw.includes(value)).toBe(recordInputs);
+      for (const value of ["private-output", "private-result"])
+        expect(raw.includes(value)).toBe(recordOutputs);
+    }
+  );
+
+  it.each(["cancel", "error", "redacted"])(
+    "settles a stream on %s",
+    async (mode) => {
+      const { exporter, tracing } = setup();
+      const model = new MockLanguageModelV4({
+        doStream: async () => ({
+          stream: new ReadableStream({
+            start(c) {
+              c.enqueue({ type: "stream-start", warnings: [] });
+              c.enqueue({ type: "text-start", id: "a" });
+              c.enqueue({ type: "text-delta", id: "a", delta: "partial" });
+              if (mode !== "cancel") {
+                c.enqueue({
+                  type: "error",
+                  error: new Error("provider failure")
+                });
+                c.enqueue({
+                  type: "finish",
+                  finishReason: { raw: "error", unified: "error" },
+                  usage
+                });
+                c.close();
+              }
+            }
+          })
+        })
+      });
+      const wrapped = wrapAISDK(ai, { tracing, errors: mode !== "redacted" });
+      const result = wrapped.streamText({
+        model,
+        prompt: "test",
+        onError: () => {}
+      });
+      const reader = result.fullStream.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (mode === "cancel" && value.type === "text-delta") {
+          // Replayable results keep another branch alive.
+          void reader.cancel();
+          break;
+        }
+      }
+      await tracing.flush();
+      expect(exporter.spans()).toHaveLength(2);
+      for (const span of exporter.spans()) {
+        if (mode === "cancel")
+          expect(span.attributes["cloudflare.agents.canceled"]).toBe(true);
+        else {
+          expect(span.status.code).toBe(2);
+          expect(span.status.message).toBe(
+            mode === "error" ? "provider failure" : undefined
+          );
+          expect(span.attributes["gen_ai.response.finish_reasons"]).toEqual([
+            "error"
+          ]);
+        }
+      }
+    }
+  );
+
+  it("fails only the retried stream attempt, not its replacement or the turn", async () => {
+    const { exporter, tracing } = setup();
+    let attempts = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        attempts++;
+        if (attempts === 1)
+          return {
+            response: { headers: { "retry-after-ms": "1" } },
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({
+                  type: "error",
+                  error: new Error("retry me")
+                });
+              }
+            })
+          };
+        return {
+          stream: ai.simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { type: "text-start", id: "a" },
+              { type: "text-delta", id: "a", delta: "ok" },
+              { type: "text-end", id: "a" },
+              {
+                type: "finish",
+                finishReason: { raw: "stop", unified: "stop" },
+                usage
+              }
+            ]
+          })
+        };
+      }
+    });
+    const result = wrapAISDK(ai, { tracing }).streamText({
+      model,
+      prompt: "test",
+      streamRetries: 1,
+      onError: () => {}
+    });
+    expect(await result.text).toBe("ok");
+    await tracing.flush();
+    const spans = exporter.spans();
+    expect(spans).toHaveLength(3);
+    const chats = spansFor(spans, "chat");
+    expect(chats.map((s) => s.status.code)).toEqual([2, 0]);
+    expect(chats[0]?.status.message).toBe("retry me");
+    const turn = spanFor(spans, "invoke_agent");
+    expect(turn?.status.code).toBe(0);
+    for (const chat of chats) expect(chat.parentSpanId).toBe(turn?.spanId);
+    for (const span of spans)
+      expect(span.attributes["cloudflare.agents.canceled"]).toBeUndefined();
+  });
+
+  it.each(["generate", "stream", "throw"])(
+    "keeps only the Gateway ID on %s",
+    async (mode) => {
+      const { exporter, tracing, integration } = setup();
+      const headers = {
+        "cf-aig-log-id": "gateway-log-id",
+        other: "private-header"
+      };
+      const model = new MockLanguageModelV4({
+        doGenerate: async () => {
+          if (mode === "throw")
+            throw Object.assign(new Error("failed"), {
+              responseHeaders: headers
+            });
+          return {
+            content: [{ type: "text", text: "ok" }],
+            response: { headers },
+            finishReason: { raw: "stop", unified: "stop" },
+            usage,
+            warnings: []
+          };
+        },
+        doStream: async () => ({
+          stream: ai.simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              {
+                type: "finish",
+                usage,
+                finishReason: { raw: "stop", unified: "stop" },
+                providerMetadata: { gateway: { logId: "gateway-log-id" } }
+              }
+            ]
+          })
+        })
+      });
+      const options = {
+        model,
+        prompt: "test",
+        telemetry: { integrations: [integration] },
+        maxRetries: 0
+      };
+      if (mode === "stream") await ai.streamText(options).consumeStream();
+      else if (mode === "throw")
+        await expect(ai.generateText(options)).rejects.toThrow("failed");
+      else await ai.generateText(options);
+      await tracing.flush();
+      expect(
+        spanFor(exporter.spans(), "chat")?.attributes[
+          "cloudflare.ai_gateway.log.id"
+        ]
+      ).toBe("gateway-log-id");
+      expect(JSON.stringify(exporter.spans())).not.toContain("private-header");
+    }
+  );
+
+  it("parents manual approval decisions under the tool without executing denied tools", async () => {
+    const { tracing, exporter } = setup();
+    const wrapped = wrapAISDK(ai, { tracing });
+    let executions = 0;
+    const tools = {
+      double: ai.tool({
+        inputSchema: z.object({ value: z.number() }),
+        needsApproval: true,
+        execute: async ({ value }) => {
+          executions++;
+          return value * 2;
+        }
+      })
+    };
+    const requested = await wrapped.generateText({
+      model: twoStepToolModel(),
+      prompt: "double",
+      tools
+    });
+    const request = requested.content.find(
+      (p) => p.type === "tool-approval-request"
+    );
+    if (!request) throw new Error("expected approval request");
+    for (const approved of [true, false]) {
+      await wrapped.generateText({
+        model: textModel(),
+        tools,
+        messages: [
+          { role: "user", content: "double" },
+          ...requested.response.messages,
+          {
+            role: "tool",
+            content: [
+              {
+                type: "tool-approval-response",
+                approvalId: request.approvalId,
+                approved
+              }
+            ]
+          }
+        ]
+      });
+    }
+    await tracing.flush();
+    expect(executions).toBe(1);
+    const spans = exporter.spans();
+    const approvals = spans.filter((s) => s.name === "tool_approval double");
+    expect(
+      approvals.map(
+        (s) => s.attributes["cloudflare.agents.tool.approval.state"]
+      )
+    ).toEqual(["requested", "approved", "denied"]);
+    for (const approval of approvals) {
+      const parent = spans.find((s) => s.spanId === approval.parentSpanId);
+      expect(parent?.attributes["gen_ai.operation.name"]).toBe("execute_tool");
+      expect(
+        spans.find((s) => s.spanId === parent?.parentSpanId)?.attributes[
+          "gen_ai.operation.name"
+        ]
+      ).toBe("invoke_agent");
+    }
+  });
+
+  it("keeps the operation open when another replay reader is still consuming", async () => {
+    const { tracing, exporter } = setup();
+    const wrapped = wrapAISDK(ai, { tracing });
+    const result = wrapped.streamText({
+      model: twoStepToolStreamModel(),
+      prompt: "double"
+    });
+    const first = result.fullStream.getReader();
+    const second = result.textStream;
+    await first.read();
+    void first.cancel();
+    for await (const _part of second) {
+      // Consume the other projection through the terminal event.
+    }
+    await tracing.flush();
+    expect(exporter.spans()).toHaveLength(2);
+    for (const span of exporter.spans())
+      expect(span.attributes["cloudflare.agents.canceled"]).toBeUndefined();
+  });
+
+  it("ignores late callbacks after cancellation without skipping application work", async () => {
+    const { tracing, exporter, integration } = setup();
+    const callId = "cancelled";
+    integration.onStart?.({ callId, operationId: "ai.streamText" });
+    let resolve!: (value: string) => void;
+    const pending = new Promise<string>((done) => {
+      resolve = done;
+    });
+    const attempt = integration.executeLanguageModelCall?.({
+      callId,
+      execute: () => pending
+    });
+    integration.onAbort?.({ callId });
+    resolve("done");
+    expect(await attempt).toBe("done");
+    expect(
+      await integration.executeTool?.({
+        callId,
+        toolCallId: "late",
+        execute: async () => 42
+      })
+    ).toBe(42);
+    integration.onLanguageModelCallEnd?.({ callId });
+    integration.onEnd?.({ callId });
+    await tracing.flush();
+    expect(exporter.spans()).toHaveLength(2);
+    for (const span of exporter.spans())
+      expect(span.attributes["cloudflare.agents.canceled"]).toBe(true);
+  });
+
+  it.each(["user-approval", "approved", "denied"] as const)(
+    "records a %s tool policy exactly once",
+    async (policy) => {
+      const { exporter, tracing, integration } = setup();
+      const options = {
+        prompt: "double",
+        toolApproval: { double: policy },
+        tools: {
+          double: ai.tool({
+            inputSchema: z.object({ value: z.number() }),
+            execute: async ({ value }) => value * 2
+          })
+        },
+        telemetry: { integrations: [integration] }
+      };
+      await ai.generateText({ ...options, model: twoStepToolModel() });
+      await ai
+        .streamText({ ...options, model: twoStepToolStreamModel() })
+        .consumeStream();
+      await tracing.flush();
+      const approvals = exporter
+        .spans()
+        .filter((s) => s.name === "tool_approval double");
+      expect(
+        approvals.map(
+          (s) => s.attributes["cloudflare.agents.tool.approval.state"]
+        )
+      ).toEqual(
+        Array(2).fill(policy === "user-approval" ? "requested" : policy)
+      );
+    }
+  );
+
   it("records generateText with a tool over two steps as one trace", async () => {
     const { exporter, tracing, integration } = setup();
     const model = twoStepToolModel();

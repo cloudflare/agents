@@ -31,7 +31,7 @@ import {
 } from "./extract";
 import type { ModelInfo } from "./extract";
 import { wrapModel } from "./model";
-import { finishWhenStreamCompletes } from "./streams";
+import { finishWhenStreamCompletes, observeStream } from "./streams";
 import {
   recordApprovalSegment,
   recordDeniedApprovalResponses,
@@ -448,7 +448,50 @@ function createOperationWrapper(
       // outside `executeLanguageModelCall`, so the integration would write
       // no `chat` span for them.
       if (telemetry !== undefined && usesIntegration(operationName)) {
-        return operation(integrationParams(params, telemetry), ...args);
+        // The SDK tees each projection for replay, so reader cancellation
+        // need not reach the provider or trigger the SDK's onAbort callback.
+        let callId: string | undefined;
+        let cancelled = false;
+        const cancel = () => {
+          cancelled = true;
+          if (callId) telemetry.onAbort?.({ callId });
+        };
+        const result = operation(
+          integrationParams(params, {
+            ...telemetry,
+            onStart(event) {
+              callId = event.callId;
+              telemetry.onStart?.(event);
+              if (cancelled) cancel();
+            }
+          }),
+          ...args
+        );
+        if (!result || typeof result !== "object") return result;
+        // Accessing a projection creates a reader, so only observe streams
+        // the caller actually asks for. Do not touch the SDK's replay buffer.
+        let readers = 0;
+        return new Proxy(result, {
+          get(target, key) {
+            const value: unknown = Reflect.get(target, key);
+            if (
+              !(value instanceof ReadableStream) ||
+              (key !== "stream" &&
+                key !== "fullStream" &&
+                key !== "textStream" &&
+                key !== "elementStream" &&
+                key !== "partialOutputStream" &&
+                key !== "experimental_partialOutputStream")
+            )
+              return value;
+            readers++;
+            return observeStream(value, {
+              cancel() {
+                if (--readers === 0) cancel();
+              }
+            });
+          }
+        });
       }
       const host = hostOperation.getStore();
       if (host?.traced && operationName === "streamText") {

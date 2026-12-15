@@ -11,6 +11,7 @@
  */
 import { TraceAttribute } from "../genai/attributes";
 import {
+  aiGatewayLogAttributes,
   finishAttributes,
   metadataAttributes,
   modelCallSpan,
@@ -36,6 +37,13 @@ import {
   toolInputAttributes,
   toolOutputAttributes
 } from "./content";
+import { extractAIGatewayLogId } from "./ai-gateway";
+import { observeStream } from "./wrapper/streams";
+import {
+  approvalResponses,
+  recordApprovalChild,
+  recordApprovalSegment
+} from "./wrapper/tools";
 import { readNumber, readString } from "./read";
 import { resolveRecording } from "./recording";
 import {
@@ -55,7 +63,12 @@ export type CloudflareTelemetryOptions = TracingContent & {
   readonly storeTools?: boolean;
 };
 
-type TelemetryEvent = {
+type RecordingFlags = {
+  readonly recordInputs?: boolean;
+  readonly recordOutputs?: boolean;
+};
+
+type TelemetryEvent = RecordingFlags & {
   readonly callId?: string;
   readonly operationId?: string;
   readonly provider?: string;
@@ -73,12 +86,10 @@ type TelemetryEvent = {
   readonly seed?: number;
   readonly functionId?: string;
   readonly runtimeContext?: unknown;
-  readonly recordInputs?: boolean;
-  readonly recordOutputs?: boolean;
   readonly aiVersion?: string;
 };
 
-type LanguageModelCallEndEvent = {
+type LanguageModelCallEndEvent = RecordingFlags & {
   readonly callId?: string;
   readonly provider?: string;
   readonly modelId?: string;
@@ -90,8 +101,6 @@ type LanguageModelCallEndEvent = {
     | { readonly timeToFirstOutputMs?: number | undefined }
     | undefined;
   readonly functionId?: string;
-  readonly recordInputs?: boolean;
-  readonly recordOutputs?: boolean;
   readonly aiVersion?: string;
 };
 
@@ -101,7 +110,7 @@ type ToolCallShape = {
   readonly input?: unknown;
 };
 
-type ToolExecutionEndEvent = {
+type ToolExecutionEndEvent = RecordingFlags & {
   readonly callId?: string;
   readonly toolCall?: ToolCallShape | undefined;
   readonly toolOutput?:
@@ -114,7 +123,7 @@ type ToolExecutionEndEvent = {
     | undefined;
 };
 
-type ExecuteLanguageModelCallOptions<T> = {
+type ExecuteLanguageModelCallOptions<T> = RecordingFlags & {
   readonly callId: string;
   readonly provider?: string;
   readonly modelId?: string;
@@ -129,12 +138,10 @@ type ExecuteLanguageModelCallOptions<T> = {
   readonly frequencyPenalty?: number;
   readonly seed?: number;
   readonly functionId?: string;
-  readonly recordInputs?: boolean;
-  readonly recordOutputs?: boolean;
   readonly execute: () => PromiseLike<T>;
 };
 
-type ExecuteToolOptions<T> = {
+type ExecuteToolOptions<T> = RecordingFlags & {
   readonly callId: string;
   readonly toolCallId: string;
   readonly toolCall?: ToolCallShape | undefined;
@@ -158,6 +165,10 @@ type OperationEndEvent = {
  */
 export type AISDKTelemetry = {
   readonly onStart?: (event: TelemetryEvent) => void;
+  readonly onStepEnd?: (event: {
+    readonly callId?: string;
+    readonly content?: unknown;
+  }) => void;
   readonly onEnd?: (event: OperationEndEvent) => void;
   readonly onAbort?: (event: { readonly callId?: string }) => void;
   readonly onError?: (event: unknown) => void;
@@ -175,20 +186,18 @@ type OperationName =
   | "generateObject"
   | "streamObject";
 
-type OperationState = {
-  readonly callId: string;
+type OperationState = RecordingFlags & {
+  chat?: OTLPSpanHandle;
+  // Keep completed tools only through step end, when automatic approvals
+  // arrive and need the corresponding execution as their parent.
+  tools?: Map<string, OTLPSpanHandle>;
+  approved?: Set<string>;
+  streamError?: unknown;
   readonly span: OTLPSpanHandle;
   /** False when the span belongs to a host operation the integration joined. */
   readonly owned: boolean;
   readonly operation: OperationName;
   readonly context: SemanticContext;
-};
-
-type ToolState = {
-  readonly key: string;
-  readonly callId: string;
-  readonly span: OTLPSpanHandle;
-  readonly spans: OTLPSpans;
 };
 
 /**
@@ -229,16 +238,23 @@ export function cloudflareTelemetry(
   // the OTLP limits even if the tracer did not declare them.
   const limits = tracing.tracer.limits ?? OTLP_TRACER_LIMITS;
   const operations = new Map<string, OperationState>();
-  const chats = new Map<string, OTLPSpanHandle>();
-  const tools = new Map<string, ToolState>();
 
-  const getSpans = (): OTLPSpans | undefined => {
-    try {
-      return otlpSpans(tracing);
-    } catch {
-      return undefined;
-    }
-  };
+  // Early v7 releases forward raw events even when recording is disabled.
+  // Error messages can contain either side of a request.
+  const errorsFor = (flags: RecordingFlags, state?: OperationState) =>
+    flags.recordInputs === false ||
+    flags.recordOutputs === false ||
+    state?.recordInputs === false ||
+    state?.recordOutputs === false
+      ? () => false
+      : recording.errors;
+
+  let spans: OTLPSpans;
+  try {
+    spans = otlpSpans(tracing);
+  } catch {
+    return {};
+  }
 
   const sumOnHost = (
     span: AgentSpan,
@@ -262,18 +278,59 @@ export function cloudflareTelemetry(
     return summed;
   };
 
-  const cleanupChildren = (callId: string, cause?: unknown): void => {
-    for (const [key, tool] of tools) {
-      if (tool.callId !== callId) continue;
-      tools.delete(key);
-      if (cause !== undefined) safeFail(tool.span, cause);
-      else safeFinish(tool.span);
-    }
-    const chat = chats.get(callId);
-    if (chat !== undefined) {
-      chats.delete(callId);
-      if (cause !== undefined) safeFail(chat, cause);
-      else safeFinish(chat);
+  // Dropping one entry retires the whole tree. Late provider completions
+  // and duplicate terminal callbacks cannot reopen a cancelled operation.
+  const takeOperation = (callId: string, cause?: unknown) => {
+    const state = operations.get(callId);
+    if (!state) return;
+    operations.delete(callId);
+    const close = (span: OTLPSpanHandle) => {
+      if (cause === undefined) safeFinish(span);
+      else safeFail(span, cause);
+    };
+    state.tools?.forEach(close);
+    if (state.chat) close(state.chat);
+    state.chat = undefined;
+    state.tools?.clear();
+    return state;
+  };
+
+  const approval = (
+    state: OperationState,
+    toolName: string,
+    id: string,
+    decision: "requested" | "approved" | "denied"
+  ) => {
+    const parent = state.tools?.get(id);
+    spans.run(parent ?? state.span, () => {
+      const record = parent ? recordApprovalChild : recordApprovalSegment;
+      record(tracing.tracer, toolName, id, decision, state.context);
+    });
+  };
+
+  // Automatic decisions accompany requests in the completed step. Manual
+  // responses instead arrive in the next call's input messages.
+  const onStepEnd: AISDKTelemetry["onStepEnd"] = (event) => {
+    const state = operations.get(event.callId ?? "");
+    if (!state) return;
+    try {
+      if (!Array.isArray(event.content)) return;
+      for (const part of event.content) {
+        const item = readRecord(part);
+        const call = readRecord(item?.toolCall);
+        const id = readString(call?.toolCallId);
+        const name = readString(call?.toolName);
+        if (!id || !name) continue;
+        if (item?.type === "tool-approval-request" && !item.isAutomatic) {
+          approval(state, name, id, "requested");
+        } else if (item?.type === "tool-approval-response") {
+          approval(state, name, id, item.approved ? "approved" : "denied");
+        }
+      }
+    } catch {
+      // Malformed step data must not affect execution.
+    } finally {
+      state.tools?.clear();
     }
   };
 
@@ -282,8 +339,6 @@ export function cloudflareTelemetry(
       const callId = readString(event.callId);
       const operation = operationName(event.operationId);
       if (callId === undefined || operation === undefined) return;
-      const spans = getSpans();
-      if (spans === undefined) return;
 
       const current = spans.current();
       const host = current && hostOperationSpans.get(current);
@@ -301,41 +356,54 @@ export function cloudflareTelemetry(
         request: extractRequestSummary({ ...event }, operation)
       });
 
-      if (current && host) {
-        // Join the host's operation: describe it, but leave its lifetime to
-        // the host.
-        current.writeAttributes(spec.attributes);
-        operations.set(callId, {
-          callId,
-          span: current,
-          owned: false,
-          operation,
-          context
-        });
-        return;
-      }
-
-      const span = spans.start(spec.name, spec.attributes);
-      setErrorRecording(span, recording.errors);
-      operations.set(callId, {
-        callId,
+      const joined = current && host ? current : undefined;
+      const span = joined ?? spans.start(spec.name, spec.attributes);
+      if (joined) joined.writeAttributes(spec.attributes);
+      else setErrorRecording(span, errorsFor(event));
+      const state: OperationState = {
         span,
-        owned: true,
+        owned: !joined,
         operation,
-        context
-      });
+        context,
+        recordInputs: event.recordInputs,
+        recordOutputs: event.recordOutputs
+      };
+      operations.set(callId, state);
+      for (const decision of approvalResponses(event.messages)) {
+        if (decision.approved)
+          (state.approved ??= new Set()).add(decision.toolCallId);
+        else approval(state, decision.toolName, decision.toolCallId, "denied");
+      }
     } catch {
       // Tracing must never break the operation.
     }
+  };
+
+  const finishCall = (
+    state: OperationState,
+    span: OTLPSpanHandle,
+    event: unknown,
+    attributes: TraceAttributes
+  ) => {
+    if (extractFinishReason(event) === "error")
+      state.streamError ??= new Error("Model call failed");
+    const cause = state.streamError;
+    if (span === state.span && !state.owned) {
+      // Only the host can end a joined operation.
+      span.writeAttributes(sumOnHost(span, attributes));
+      if (cause !== undefined) span.writeAttributes(errorAttributes(cause));
+    } else if (cause !== undefined) {
+      span.writeAttributes(attributes);
+      safeFail(span, cause);
+    } else safeFinish(span, attributes);
   };
 
   const onEnd = (event: OperationEndEvent): void => {
     try {
       const callId = readString(event.callId);
       if (callId === undefined) return;
-      const state = operations.get(callId);
-      operations.delete(callId);
-      cleanupChildren(callId);
+      const state = takeOperation(callId);
+      if (!state) return;
 
       let attributes: TraceAttributes = {};
       try {
@@ -346,9 +414,7 @@ export function cloudflareTelemetry(
         // End the span with what it has rather than leaking it.
       }
 
-      if (state === undefined) return;
-      if (state.owned) state.span.finish(attributes);
-      else state.span.writeAttributes(sumOnHost(state.span, attributes));
+      finishCall(state, state.span, event, attributes);
     } catch {
       // Tracing must never break the operation.
     }
@@ -358,11 +424,8 @@ export function cloudflareTelemetry(
     try {
       const callId = readString(event.callId);
       if (callId === undefined) return;
-      const state = operations.get(callId);
-      operations.delete(callId);
       const canceled = cancellation();
-      cleanupChildren(callId, canceled);
-
+      const state = takeOperation(callId, canceled);
       if (state === undefined) return;
       if (state.owned) state.span.fail(canceled);
       else {
@@ -381,10 +444,7 @@ export function cloudflareTelemetry(
       const callId = readString(record?.callId);
       if (callId === undefined) return;
       const error = record?.error;
-      const state = operations.get(callId);
-      operations.delete(callId);
-      cleanupChildren(callId, error);
-
+      const state = takeOperation(callId, error);
       if (state === undefined) return;
       if (state.owned) state.span.fail(error);
       else state.span.writeAttributes(errorAttributes(error));
@@ -398,43 +458,48 @@ export function cloudflareTelemetry(
   ): PromiseLike<T> => {
     const execute = callOptions.execute;
     const callId = readString(callOptions.callId);
-    let opened:
-      | { readonly span: OTLPSpanHandle; readonly spans: OTLPSpans }
-      | undefined;
-
+    const state = callId && operations.get(callId);
+    if (!state) return execute();
+    let span: OTLPSpanHandle;
     try {
-      const spans = getSpans();
-      if (spans !== undefined && callId !== undefined) {
-        const state = operations.get(callId);
-        const operation = state?.operation ?? "generateText";
-        const tools = recording.tools();
-        const spec = modelCallSpan({
-          attributes: {
-            ...modelInputAttributes(callOptions, recording, limits),
-            ...toolDefinitionsAttributes(
-              callOptions.tools,
-              tools !== "off",
-              limits,
-              { namesOnly: tools === "names" }
-            )
-          },
-          context: state?.context,
-          model: readString(callOptions.modelId),
-          operation: isStreamOperation(operation) ? "doStream" : "doGenerate",
-          provider: readString(callOptions.provider),
-          request: extractRequestSummary({ ...callOptions }, operation)
-        });
-        const span = spans.start(spec.name, spec.attributes, state?.span);
-        setErrorRecording(span, recording.errors);
-        opened = { span, spans };
-      }
+      const operation = state.operation;
+      const inputs =
+        state.recordInputs !== false && callOptions.recordInputs !== false;
+      const tools = inputs ? recording.tools() : "off";
+      const spec = modelCallSpan({
+        attributes: {
+          ...(inputs && modelInputAttributes(callOptions, recording, limits)),
+          ...toolDefinitionsAttributes(
+            callOptions.tools,
+            tools !== "off",
+            limits,
+            { namesOnly: tools === "names" }
+          )
+        },
+        context: state.context,
+        model: readString(callOptions.modelId),
+        operation: isStreamOperation(operation) ? "doStream" : "doGenerate",
+        provider: readString(callOptions.provider),
+        request: extractRequestSummary({ ...callOptions }, operation)
+      });
+      span = spans.start(spec.name, spec.attributes, state.span);
+      setErrorRecording(span, errorsFor(callOptions, state));
+      // A stream retry can replace an attempt without a terminal callback.
+      if (state.chat)
+        safeFail(
+          state.chat,
+          state.streamError ?? new Error("Model stream retried")
+        );
+      state.chat = span;
+      state.streamError = undefined;
     } catch {
-      opened = undefined;
+      return execute();
     }
-
-    if (opened === undefined) return execute();
-
-    const { span, spans } = opened;
+    const failed = (error: unknown) => {
+      if (state.chat === span) state.chat = undefined;
+      noteGateway(span, error);
+      safeFail(span, error);
+    };
     let ran = false;
     let outcome: PromiseLike<T>;
     try {
@@ -443,24 +508,49 @@ export function cloudflareTelemetry(
         return execute();
       });
     } catch (error) {
-      if (!ran) {
-        safeFail(span, error);
-        return execute();
-      }
-      safeFail(span, error);
+      failed(error);
+      if (!ran) return execute();
       throw error;
     }
 
     return Promise.resolve(outcome).then(
       (value) => {
-        // The successful attempt's span receives onLanguageModelCallEnd's
-        // finish attributes.
-        if (callId !== undefined) chats.set(callId, span);
+        noteGateway(span, value);
+        if (state.chat !== span || !isStreamOperation(state.operation))
+          return value;
+        try {
+          const result = readRecord(value);
+          if (result?.stream instanceof ReadableStream) {
+            // The raw provider stream is the only place v7 exposes in-band
+            // errors and Gateway metadata together with the model attempt.
+            result.stream = observeStream(result.stream, {
+              cancel() {
+                // The SDK also cancels the provider before retrying an
+                // in-band error. Only a consumer abort ends the whole turn.
+                if (state.chat === span && state.streamError === undefined)
+                  onAbort({ callId });
+              },
+              observeChunk(chunk) {
+                if (state.chat !== span) return;
+                const part = readRecord(chunk);
+                if (part?.type === "error")
+                  state.streamError =
+                    part.error ?? new Error("Model stream failed");
+                if (
+                  part?.type === "response-metadata" ||
+                  part?.type === "finish"
+                )
+                  noteGateway(span, chunk);
+              }
+            });
+          }
+        } catch {
+          // A readonly result still gets its terminal telemetry callbacks.
+        }
         return value;
       },
       (error: unknown) => {
-        // A failed retry attempt ends as its own failed chat span.
-        safeFail(span, error);
+        failed(error);
         throw error;
       }
     );
@@ -470,16 +560,20 @@ export function cloudflareTelemetry(
     try {
       const callId = readString(event.callId);
       if (callId === undefined) return;
-      const span = chats.get(callId);
-      if (span === undefined) return;
-      chats.delete(callId);
+      const state = operations.get(callId);
+      if (!state?.chat) return;
+      const span = state.chat;
+      state.chat = undefined;
 
       let attributes: TraceAttributes = {};
       try {
         const timeToFirstMs = readNumber(
           event.performance?.timeToFirstOutputMs
         );
-        const messages = recording.messages();
+        const messages =
+          event.recordOutputs !== false &&
+          state.recordOutputs !== false &&
+          recording.messages();
         attributes = {
           ...finishAttributes({
             finishReason: extractFinishReason(event),
@@ -501,7 +595,7 @@ export function cloudflareTelemetry(
       } catch {
         // Finish the span with what it has rather than leaking it.
       }
-      safeFinish(span, attributes);
+      finishCall(state, span, event, attributes);
     } catch {
       // Tracing must never break the operation.
     }
@@ -515,72 +609,54 @@ export function cloudflareTelemetry(
     const toolCallId =
       readString(toolOptions.toolCallId) ??
       readString(toolOptions.toolCall?.toolCallId);
-    let opened: ToolState | undefined;
-
+    const state = callId && operations.get(callId);
+    if (!state || !toolCallId) return execute();
+    let span: OTLPSpanHandle;
     try {
-      const spans = getSpans();
-      if (
-        spans !== undefined &&
-        callId !== undefined &&
-        toolCallId !== undefined
-      ) {
-        const state = operations.get(callId);
-        const toolCall = toolOptions.toolCall;
-        const toolName = readString(toolCall?.toolName) ?? "tool";
-        const spec = toolCallSpan({
-          context: state?.context,
-          operation: "tool.execute",
-          toolCallId,
-          toolName
-        });
-        const span = spans.start(
-          spec.name,
-          {
-            ...spec.attributes,
-            ...toolInputAttributes(
-              toolCall?.input,
+      const toolCall = toolOptions.toolCall;
+      const toolName = readString(toolCall?.toolName) ?? "tool";
+      const spec = toolCallSpan({
+        context: state.context,
+        operation: "tool.execute",
+        toolCallId,
+        toolName
+      });
+      span = spans.start(
+        spec.name,
+        {
+          ...spec.attributes,
+          ...toolInputAttributes(
+            toolCall?.input,
+            state.recordInputs !== false &&
+              toolOptions.recordInputs !== false &&
               recording.toolCalls(),
-              limits
-            )
-          },
-          state?.span
-        );
-        const key = `${callId}:${toolCallId}`;
-        setErrorRecording(span, recording.errors);
-        opened = { key, callId, span, spans };
-        tools.set(key, opened);
+            limits
+          )
+        },
+        state.span
+      );
+      setErrorRecording(span, errorsFor(toolOptions, state));
+      (state.tools ??= new Map()).set(toolCallId, span);
+      if (state.approved?.delete(toolCallId)) {
+        approval(state, toolName, toolCallId, "approved");
       }
     } catch {
-      opened = undefined;
+      return execute();
     }
 
-    if (opened === undefined) return execute();
-
-    const { key, span, spans } = opened;
     let ran = false;
-    let outcome: PromiseLike<T>;
     try {
-      outcome = spans.run(span, () => {
+      return spans.run(span, () => {
         ran = true;
         return execute();
       });
     } catch (error) {
-      if (!ran) {
-        safeFail(span, error);
-        tools.delete(key);
-        return execute();
-      }
-      // Let onToolExecutionEnd classify the tool error; the SDK catches it
-      // and notifies the end callback.
-      throw error;
+      // Once started, the SDK reports tool errors via onToolExecutionEnd.
+      if (ran) throw error;
+      safeFail(span, error);
+      state.tools.delete(toolCallId);
+      return execute();
     }
-
-    return Promise.resolve(outcome).then(
-      (value) => value,
-      (error: unknown) => {
-        throw error;
-      }
-    );
   };
 
   const onToolExecutionEnd = (event: ToolExecutionEndEvent): void => {
@@ -590,19 +666,24 @@ export function cloudflareTelemetry(
         readString(event.toolCall?.toolCallId) ??
         readString(event.toolOutput?.toolCallId);
       if (callId === undefined || toolCallId === undefined) return;
-      const key = `${callId}:${toolCallId}`;
-      const state = tools.get(key);
-      if (state === undefined) return;
-      tools.delete(key);
+      const state = operations.get(callId);
+      const span = state?.tools?.get(toolCallId);
+      if (!state || !span) return;
 
       const toolOutput = event.toolOutput;
       if (toolOutput?.type === "tool-error") {
-        state.span.fail(toolOutput.error);
+        span.fail(toolOutput.error);
         return;
       }
       safeFinish(
-        state.span,
-        toolOutputAttributes(toolOutput?.output, recording.toolCalls(), limits)
+        span,
+        toolOutputAttributes(
+          toolOutput?.output,
+          event.recordOutputs !== false &&
+            state.recordOutputs !== false &&
+            recording.toolCalls(),
+          limits
+        )
       );
     } catch {
       // Tracing must never break the operation.
@@ -611,6 +692,7 @@ export function cloudflareTelemetry(
 
   return {
     onStart,
+    onStepEnd,
     onEnd,
     onAbort,
     onError,
@@ -668,6 +750,15 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function noteGateway(span: OTLPSpanHandle, value: unknown) {
+  try {
+    const id = extractAIGatewayLogId(value);
+    if (id) span.writeAttributes(aiGatewayLogAttributes(id));
+  } catch {
+    // Provider metadata is best effort.
+  }
 }
 
 function cancellation(): Error {
