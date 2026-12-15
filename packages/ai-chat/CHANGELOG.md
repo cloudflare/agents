@@ -1,5 +1,11 @@
 # @cloudflare/ai-chat
 
+## 0.13.0
+
+### Minor Changes
+
+- [#4086](https://github.com/cloudflare/agents/pull/4086) [`d8b4b00`](https://github.com/cloudflare/agents/commit/d8b4b00ec24b469d748c7f774509ec4afc1f9244) Thanks [@msmps](https://github.com/msmps)! - Send AI SDK GenAI spans through the `otlp` binding with `otlpTracing()`, `wrapAISDK(ai, { tracing })`, `cloudflareTelemetry()`, and the `tracing` property on `AIChatAgent` and `Think`; `tracing` accepts `{ exporter }` or an `otlpTracing()` instance with optional identity defaults. OTLP tracing, including `PiHarness` and `piTracing()`, now records messages, system instructions, tool definitions, tool payloads and error text by default. Set `content: false` to retain metadata only or disable individual categories. See [AI SDK tracing](https://developers.cloudflare.com/agents/api-reference/observability/#ai-sdk-tracing).
+
 ## 0.12.7
 
 ### Patch Changes

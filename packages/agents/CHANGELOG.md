@@ -1,5 +1,15 @@
 # @cloudflare/agents
 
+## 0.37.0
+
+### Minor Changes
+
+- [#4086](https://github.com/cloudflare/agents/pull/4086) [`d8b4b00`](https://github.com/cloudflare/agents/commit/d8b4b00ec24b469d748c7f774509ec4afc1f9244) Thanks [@msmps](https://github.com/msmps)! - Send AI SDK GenAI spans through the `otlp` binding with `otlpTracing()`, `wrapAISDK(ai, { tracing })`, `cloudflareTelemetry()`, and the `tracing` property on `AIChatAgent` and `Think`; `tracing` accepts `{ exporter }` or an `otlpTracing()` instance with optional identity defaults. OTLP tracing, including `PiHarness` and `piTracing()`, now records messages, system instructions, tool definitions, tool payloads and error text by default. Set `content: false` to retain metadata only or disable individual categories. See [AI SDK tracing](https://developers.cloudflare.com/agents/api-reference/observability/#ai-sdk-tracing).
+
+### Patch Changes
+
+- [#4088](https://github.com/cloudflare/agents/pull/4088) [`58c4d80`](https://github.com/cloudflare/agents/commit/58c4d804885ed3c057f797d2607feee75926f518) Thanks [@msmps](https://github.com/msmps)! - Reduce temporary memory use when fitting trace content and bound queued and in-flight OTLP exports while allowing up to four concurrent requests.
+
 ## 0.36.3
 
 ### Patch Changes
