@@ -2797,6 +2797,7 @@
   ],
   "agents/harness/pi": [
     "openPiSessionStore",
+    "PiAbortResult",
     "PiContinueOptions",
     "PiHarness",
     "PiHarness.abort",
@@ -2868,6 +2869,7 @@
     "PiSubmitOptions",
     "PiWhenBusy",
     "PiWhenIdle",
+    "PiWithdrawnInput",
     "ROOT_SESSION",
     "skills"
   ],
