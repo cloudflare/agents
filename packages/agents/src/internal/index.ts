@@ -22,6 +22,7 @@ export {
   originContext,
   whileConnected
 } from "../chat/chat-host";
+export { onlyServerToolCalls } from "../chat/tab-tool-calls";
 export { SUPERSEDED_BY } from "../tasks/tasks";
 export { importTaskRun, type ImportedTaskRun } from "../tasks/store";
 export { setSessionConfig } from "../sessions/release-config";
