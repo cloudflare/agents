@@ -6,12 +6,16 @@ This release adds a `tracing` property that sends each turn's `invoke_agent`, `c
 
 ### Upgrading
 
-1. **Update `agents` to 0.37.0** with Think. Think 0.26.0 uses exports that are new in `agents` 0.37.0.
+1. **Update `agents` to 0.37.0** with Think. Think 0.26.0 requires `agents` >=0.37.0.
 2. **Set `tracing` to see turns in the Agents view.** Without it, Think's GenAI spans are Workers custom spans, which no longer reach the agent traces view. Spans such as `think_start`, `chat_submission`, `chat_turn` and `prepare_agent` are gone with or without `tracing`. See [Migrate Think tracing to OTLP](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing-think.md).
 
 ### Minor Changes
 
 - [#4086](https://github.com/cloudflare/agents/pull/4086) [`d8b4b00`](https://github.com/cloudflare/agents/commit/d8b4b00ec24b469d748c7f774509ec4afc1f9244) Thanks [@msmps](https://github.com/msmps)! - Send AI SDK GenAI spans through the `otlp` binding with `otlpTracing()`, `wrapAISDK(ai, { tracing })`, `cloudflareTelemetry()`, and the `tracing` property on `AIChatAgent` and `Think`; `tracing` accepts `{ exporter }` or an `otlpTracing()` instance with optional identity defaults. OTLP tracing, including `PiHarness` and `piTracing()`, now records messages, system instructions, tool definitions, tool payloads and error text by default. Set `content: false` to retain metadata only or disable individual categories. See [AI SDK tracing](https://developers.cloudflare.com/agents/api-reference/observability/#ai-sdk-tracing).
+
+### Patch Changes
+
+- Think: the `agents` peer dependency is now `>=0.37.0`, the release with the tracing exports Think imports.
 
 ## 0.25.3
 
