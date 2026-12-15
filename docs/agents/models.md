@@ -276,8 +276,8 @@ warning, because the route may not land on Workers AI. A dynamic route is a
 language model only, and the modality methods refuse it, including as a
 fallback leg.
 
-For the AI SDK provider, if **every target** of a route is Workers AI, opt in
-per model with `workersAI: true`:
+If **every target** of a route is Workers AI, opt in per model with
+`workersAI: true` (the [pi-ai provider](./models-pi-ai.md) takes the same option):
 
 ```ts
 const model = ai("dynamic/query-rewrite", {
@@ -418,7 +418,7 @@ run path, which resolves a leg by id and nothing else.
 `reasoningEffort` maps onto `reasoning_effort` for every model, and the AI
 SDK's unified `reasoning` call option maps onto it when it is not set.
 `chatTemplateKwargs` is a Workers AI setting: a catalog model or a dynamic
-route drops it with a warning, unless the AI SDK route opts in with
+route drops it with a warning, unless the route opts in with
 `workersAI: true` as described in [Dynamic routes](#dynamic-routes).
 
 ### `providerOptions.cloudflare`
