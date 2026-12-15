@@ -2,6 +2,13 @@
 
 ## 0.13.0
 
+This release adds a `tracing` property that sends each turn's `invoke_agent` span through the `otlp` binding, recording content by default. Pass the same object to `wrapAISDK` in `onChatMessage` and the call's model and tool spans join the turn.
+
+### Upgrading
+
+1. **Update `agents` to 0.37.0** with AI Chat. AI Chat 0.13.0 uses exports that are new in `agents` 0.37.0.
+2. **Set `tracing` to see turns in the Agents view.** Without it, the turn's GenAI spans are Workers custom spans as before, which no longer reach the agent traces view. See [Migrate AIChatAgent tracing to OTLP](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing-ai-chat.md).
+
 ### Minor Changes
 
 - [#4086](https://github.com/cloudflare/agents/pull/4086) [`d8b4b00`](https://github.com/cloudflare/agents/commit/d8b4b00ec24b469d748c7f774509ec4afc1f9244) Thanks [@msmps](https://github.com/msmps)! - Send AI SDK GenAI spans through the `otlp` binding with `otlpTracing()`, `wrapAISDK(ai, { tracing })`, `cloudflareTelemetry()`, and the `tracing` property on `AIChatAgent` and `Think`; `tracing` accepts `{ exporter }` or an `otlpTracing()` instance with optional identity defaults. OTLP tracing, including `PiHarness` and `piTracing()`, now records messages, system instructions, tool definitions, tool payloads and error text by default. Set `content: false` to retain metadata only or disable individual categories. See [AI SDK tracing](https://developers.cloudflare.com/agents/api-reference/observability/#ai-sdk-tracing).
