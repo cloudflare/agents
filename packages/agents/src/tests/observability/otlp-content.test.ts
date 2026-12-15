@@ -6,7 +6,10 @@ import {
   otlpTracing,
   type ExportedSpan
 } from "../../observability";
-import { modelInputAttributes } from "../../observability/ai/content";
+import {
+  modelInputAttributes,
+  toolOutputAttributes
+} from "../../observability/ai/content";
 import { resolveRecording } from "../../observability/ai/recording";
 import { wrapAISDK } from "../../observability/ai";
 import { createAISDKWrapper } from "../../observability/ai/wrapper/wrap";
@@ -80,6 +83,33 @@ describe("OTLP content budget", () => {
       (span) => span.attributes["gen_ai.operation.name"] === "chat"
     );
     expect(nativeChat?.attributes["gen_ai.input.messages"]).toBeUndefined();
+  });
+
+  it("sizes oversized tool values without replaying getters or losing base64 summaries", () => {
+    const limits = otlpTracing({ exporter: memoryExporter(), runtime: null })
+      .tracer.limits;
+    let reads = 0;
+    const payload = {
+      get large() {
+        reads++;
+        return "A".repeat(600_000);
+      },
+      label: "kept"
+    };
+    const result = toolOutputAttributes(payload, true, limits)[
+      "gen_ai.tool.call.result"
+    ];
+    expect(reads).toBe(1);
+    expect(result).toContain("base64");
+    expect(result).toContain("kept");
+    const text = { large: "界".repeat(600_000), nested: { other: "\\\n" } };
+    const note = toolOutputAttributes(text, true, limits)[
+      "gen_ai.tool.call.result"
+    ];
+    expect(JSON.parse(String(note))).toEqual({
+      omitted: "tool payload exceeds trace attribute limit",
+      bytes: new TextEncoder().encode(JSON.stringify(text)).length
+    });
   });
 
   it("encodes the protected head once while trimming long histories", () => {

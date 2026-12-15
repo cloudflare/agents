@@ -93,7 +93,7 @@ import {
   ATTR,
   finishReason,
   outputMessages,
-  semconvMessage,
+  piInput,
   systemPrompt,
   textOf,
   toolNames,
@@ -1100,10 +1100,7 @@ export class Tracer {
         ? fitContent(span.name, span.attributes, {
             input:
               messages && run.input
-                ? {
-                    messages: run.input,
-                    convert: (m) => semconvMessage(m, toolCalls, errors)
-                  }
+                ? piInput(run.input, toolCalls, errors)
                 : undefined,
             output:
               messages && answer
@@ -1496,7 +1493,7 @@ export class Tracer {
     const content: SpanContent<Message> = {
       input:
         withMessages && messages
-          ? { messages, convert: (m) => semconvMessage(m, toolCalls, errors) }
+          ? piInput(messages, toolCalls, errors)
           : undefined,
       instructions: this.allows("systemInstructions")
         ? instructions

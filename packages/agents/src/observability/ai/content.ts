@@ -1,4 +1,10 @@
 import { redactBase64Replacer } from "../../core/base64-redaction";
+import {
+  byteLength,
+  escapedBytes,
+  jsonBytes,
+  measureJSON
+} from "../otlp/sizing";
 import { TraceAttribute } from "../genai/attributes";
 import type { TraceAttributes, TracerLimits } from "../tracing/tracer";
 import type { AISDKRecording, MessageContentOptions } from "./recording";
@@ -44,12 +50,12 @@ function instructionAttributes(
     }
   }
   if (!parts.length) return {};
-  const json = stringify(parts);
+  const json = measureJSON(parts, maxAttributeBytes(limits));
   if (!json) return {};
-  const bytes = byteLength(json);
+  const bytes = jsonBytes(json);
   return {
     [TraceAttribute.GenAI.SystemInstructions]:
-      bytes <= maxAttributeBytes(limits)
+      typeof json === "string" && bytes <= maxAttributeBytes(limits)
         ? json
         : JSON.stringify({
             omitted: "system instructions exceed trace attribute limit",
@@ -412,15 +418,19 @@ export function toolDefinitionsAttributes(
   if (definitions.length === 0) return {};
 
   const namesOnly = options.namesOnly === true;
-  let json = stringify(namesOnly ? definitions.map(toolNameOnly) : definitions);
+  const max = maxAttributeBytes(limits);
+  let json = measureJSON(
+    namesOnly ? definitions.map(toolNameOnly) : definitions,
+    max
+  );
   if (json === undefined) return {};
 
   let cut = false;
-  if (byteLength(json) > maxAttributeBytes(limits)) {
+  if (typeof json !== "string" || byteLength(json) > max) {
     if (namesOnly) return {};
     cut = true;
-    json = stringify(definitions.map(toolNameOnly));
-    if (json === undefined || byteLength(json) > maxAttributeBytes(limits)) {
+    json = measureJSON(definitions.map(toolNameOnly), max);
+    if (typeof json !== "string" || byteLength(json) > max) {
       return {};
     }
   }
@@ -566,8 +576,8 @@ function serializeMessages(
   const tail: string[] = [];
   let remaining = max - 2;
   const take = (index: number, into: string[]) => {
-    const json = stringify(messages[index]);
-    if (json === undefined) return false;
+    const json = measureJSON(messages[index], remaining);
+    if (typeof json !== "string") return false;
     remaining -= byteLength(json) + (head.length + tail.length ? 1 : 0);
     if (remaining < 0) return false;
     into.push(json);
@@ -598,33 +608,43 @@ function serializeToolPayload(
   value: unknown,
   limits: TracerLimits | undefined
 ): string | undefined {
-  const json = stringify(value);
-  if (json === undefined) return undefined;
   const max = maxAttributeBytes(limits);
-  const bytes = byteLength(json);
+  // Shrink individual oversize strings before materializing the JSON. Defer
+  // "data" to the parsed copy: screenshot redaction reads sibling fields,
+  // which could be getters on the original object.
+  let saved = 0;
+  let omitted = false;
+  let json: string;
+  try {
+    json = JSON.stringify(value, (key, item: unknown) => {
+      if (typeof item !== "string" || item.length <= max || key === "data")
+        return item;
+      const replacement = redactBase64Replacer.call({}, key, item);
+      if (replacement === item) {
+        omitted = true;
+        saved += escapedBytes(item);
+        return "";
+      }
+      saved += escapedBytes(item) - escapedBytes(String(replacement));
+      return replacement;
+    });
+  } catch {
+    return undefined;
+  }
+  if (json === undefined) return undefined;
+  const bytes = byteLength(json) + saved;
   if (bytes <= max) return json;
 
   // Re-serialize the parsed JSON, not the original value, so tool-defined
   // toJSON methods and getters run only once.
-  const redacted = JSON.stringify(JSON.parse(json), redactBase64Replacer);
-  return byteLength(redacted) <= max
+  const redacted = omitted
+    ? undefined
+    : JSON.stringify(JSON.parse(json), redactBase64Replacer);
+  return redacted !== undefined && byteLength(redacted) <= max
     ? redacted
     : JSON.stringify({
         omitted: "tool payload exceeds trace attribute limit",
         // The original payload's size, not the redacted size.
         bytes
       });
-}
-
-function stringify(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return undefined;
-  }
-}
-
-function byteLength(value: string): number {
-  return new TextEncoder().encode(value).length;
 }

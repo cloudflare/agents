@@ -6,7 +6,15 @@
  * in which content attributes (themselves JSON) are escaped again.
  */
 import { TraceAttribute } from "../genai/attributes";
-import { type AttributeValue, byteLength } from "./otlp";
+import type { AttributeValue } from "./otlp";
+import {
+  byteLength,
+  escapedBytes,
+  jsonBytes,
+  measureJSON,
+  type SizedJSON
+} from "./sizing";
+export { escapedBytes } from "./sizing";
 
 const { GenAI, Cloudflare } = TraceAttribute;
 
@@ -44,14 +52,6 @@ export type ToolDefinition = {
   parameters?: unknown;
 };
 
-function stringify(value: unknown): string | undefined {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return undefined;
-  }
-}
-
 /** Tool definitions cut to `type` and `name`, as the conventions record them by default. */
 const namesOnly = (tools: readonly ToolDefinition[]): ToolDefinition[] =>
   tools.map(({ type, name }) => ({ type, name }));
@@ -79,40 +79,28 @@ export const MAX_SPAN_BYTES = 2_695_000;
  * `MAX_SPAN_BYTES` covers.
  */
 const SPAN_FRAME_BYTES = 1024;
-/**
- * Bytes a JSON text takes as an attribute's value in the span's JSON. Our content attributes
- * hold JSON, which the backend's `JSON.stringify(span)` escapes again, so every quote and
- * backslash in it counts twice.
- *
- * `limit` only saves work: a text with more characters than `limit` is over it (every
- * character takes at least a byte), so its length is returned without escaping it. A 5 MB tool
- * result isn't copied just to learn that it doesn't fit.
- */
-export function escapedBytes(
-  json: string,
-  limit = Number.POSITIVE_INFINITY
-): number {
-  if (json.length > limit) return json.length;
-
-  // Less the two quotes `JSON.stringify` puts around it.
-  return byteLength(JSON.stringify(json)) - 2;
-}
-
-/** One attribute as the backend's decoded span holds it, `{"key":…,"value":{…}}`, and a comma. */
-const attributeBytes = (key: string, value: AttributeValue) =>
-  byteLength(
-    JSON.stringify({
-      key,
-      value:
-        typeof value === "object"
-          ? {
-              arrayValue: {
-                values: value.map((item) => ({ stringValue: item }))
-              }
+/** The backend counts the decoded attribute plus a separator. */
+function attributeBytes(key: string, value: AttributeValue) {
+  if (typeof value === "object") {
+    return (
+      byteLength(
+        JSON.stringify({
+          key,
+          value: {
+            arrayValue: {
+              values: value.map((stringValue) => ({ stringValue }))
             }
-          : { stringValue: String(value) }
-    })
-  ) + 1;
+          }
+        })
+      ) + 1
+    );
+  }
+  return (
+    byteLength(JSON.stringify({ key, value: { stringValue: "" } })) +
+    escapedBytes(String(value)) +
+    1
+  );
+}
 
 type SpanAttributeValues = Readonly<Record<string, AttributeValue | undefined>>;
 
@@ -129,16 +117,14 @@ export function spanBytes(
   return bytes;
 }
 
-/**
- * Input messages as the host has them, with how to put each in the spec's shape. They're
- * converted only as `fitContent` reaches them; the ones it leaves out are converted only to be
- * counted, and never encoded.
- */
+/** Convert only the part of the history needed to fit the span. */
 export interface InputMessages<M> {
   /** Oldest first, as sent to the model. */
   messages: readonly M[];
   /** The message in the spec's shape, or undefined to leave it out. */
   convert: (message: M) => SemconvMessage | undefined;
+  /** Optional cheap equivalent of convert(message) !== undefined. */
+  counts?: (message: M) => boolean;
 }
 
 /** Messages already in the spec's shape. */
@@ -185,20 +171,37 @@ const jsonList = (items: readonly string[]) => `[${items.join(",")}]`;
 interface Group {
   /** The index of its first message in the host's list. */
   start: number;
-  /** Each message's JSON, oldest first. */
   json: string[];
-  /** What the messages add to the input attribute: each one escaped, and a comma. */
   bytes: number;
+  omittedBytes?: number;
 }
 
-/** The message at `index` in the spec's shape and as JSON, or undefined if it's left out. */
-function encodeAt<M>(input: InputMessages<M>, index: number) {
+// Groups are indivisible. Once one exceeds the entire span budget, retain
+// only its original JSON byte count, including brackets and separators.
+function append(group: Group, message: SemconvMessage, budget: number) {
+  const json = measureJSON(message, budget - group.bytes) ?? "null";
+  if (group.omittedBytes !== undefined) {
+    group.omittedBytes += 1 + jsonBytes(json);
+    return;
+  }
+  if (typeof json === "string") {
+    group.bytes += escapedBytes(json) + 1;
+    if (group.bytes <= budget) {
+      group.json.push(json);
+      return;
+    }
+  }
+  group.omittedBytes = group.json.reduce(
+    (n, item) => n + byteLength(item) + 1,
+    2 + jsonBytes(json)
+  );
+  group.bytes = Infinity;
+  group.json = [];
+}
+
+function messageAt<M>(input: InputMessages<M>, index: number) {
   const message = input.messages[index];
-  const semconv = message === undefined ? undefined : input.convert(message);
-
-  if (semconv === undefined) return undefined;
-
-  return { role: semconv.role, json: stringify(semconv) ?? "null" };
+  return message === undefined ? undefined : input.convert(message);
 }
 
 /**
@@ -213,15 +216,13 @@ function openingGroup<M>(
   let end = 0;
 
   for (; end < input.messages.length; end++) {
-    const message = encodeAt(input, end);
+    const message = messageAt(input, end);
 
     if (message === undefined) continue;
 
-    if (group.json.length > 0 && message.role !== "tool") break;
-
-    if (group.json.length === 0) group.start = end;
-    group.json.push(message.json);
-    group.bytes += escapedBytes(message.json, limit) + 1;
+    if (group.bytes && message.role !== "tool") break;
+    if (!group.bytes) group.start = end;
+    append(group, message, limit);
   }
 
   return { ...group, end };
@@ -238,15 +239,15 @@ function* laterGroups<M>(input: InputMessages<M>, end: number, limit: number) {
   let group: Group = { start: 0, json: [], bytes: 0 };
 
   for (let index = input.messages.length - 1; index >= end; index--) {
-    const message = encodeAt(input, index);
+    const message = messageAt(input, index);
 
     if (message === undefined) continue;
-    group.json.unshift(message.json);
-    group.bytes += escapedBytes(message.json, limit) + 1;
+    append(group, message, limit);
 
     // A tool result's group goes on back to the call that asked for it.
     if (message.role === "tool") continue;
     group.start = index;
+    group.json.reverse();
     yield group;
     group = { start: 0, json: [], bytes: 0 };
   }
@@ -254,10 +255,7 @@ function* laterGroups<M>(input: InputMessages<M>, end: number, limit: number) {
   // is left half read.
 }
 
-/**
- * How many messages from `from` up to `to` the host would have recorded: those it converts.
- * They're converted again, but not encoded, only to be counted.
- */
+/** Count recordable messages in the omitted range. */
 function countConverted<M>(
   input: InputMessages<M>,
   from: number,
@@ -268,7 +266,13 @@ function countConverted<M>(
   for (let index = from; index < to; index++) {
     const message = input.messages[index];
 
-    if (message !== undefined && input.convert(message) !== undefined) count++;
+    if (
+      message !== undefined &&
+      (input.counts
+        ? input.counts(message)
+        : input.convert(message) !== undefined)
+    )
+      count++;
   }
 
   return count;
@@ -311,8 +315,7 @@ function fitting(groups: readonly Group[], room: number): number {
  * an attribute is kept whole or replaced by its note.
  *
  * It encodes about the budget, not the history: the opening group, then groups from the newest
- * back until they're over the budget by themselves, and no further. The messages it leaves
- * out are only converted, to count them for `omitted_count`: about 0.05 µs a message.
+ * back until they're over the budget by themselves, and no further.
  *
  * `budget` is for tests, which fit into less.
  */
@@ -325,19 +328,27 @@ export function fitContent<M>(
   const input = content.input ?? { messages: [], convert: () => undefined };
 
   const instructions = content.instructions
-    ? JSON.stringify([{ type: "text", content: content.instructions }])
+    ? measureJSON([{ type: "text", content: content.instructions }], budget)
     : undefined;
-
-  const output = content.output?.length
-    ? jsonList(content.output.map((message) => stringify(message) ?? "null"))
-    : undefined;
-
+  let output: SizedJSON | undefined;
+  if (content.output?.length) {
+    // Serialize each message independently: one malformed tool call must
+    // not remove its siblings or change their array positions.
+    const group: Group = { start: 0, json: [], bytes: 0 };
+    for (const message of content.output) append(group, message, budget);
+    output =
+      group.omittedBytes === undefined
+        ? jsonList(group.json)
+        : { omittedBytes: group.omittedBytes };
+  }
   const fullTools = content.tools?.length
-    ? JSON.stringify(content.tools)
+    ? measureJSON(content.tools, budget)
     : undefined;
   const namedTools = content.tools?.length
     ? JSON.stringify(namesOnly(content.tools))
     : undefined;
+  const size = (key: string, json: SizedJSON) =>
+    typeof json === "string" ? attributeBytes(key, json) : Infinity;
 
   // The bytes left for input messages, once everything that's kept whatever happens is
   // counted: the span's other attributes, the instructions, the output, the input attribute's
@@ -347,14 +358,12 @@ export function fitContent<M>(
     attributeBytes(CONTENT_ATTR.inputMessages, "[]");
 
   if (instructions)
-    fixed += attributeBytes(CONTENT_ATTR.systemInstructions, instructions);
+    fixed += size(CONTENT_ATTR.systemInstructions, instructions);
 
-  if (output) fixed += attributeBytes(CONTENT_ATTR.outputMessages, output);
+  if (output) fixed += size(CONTENT_ATTR.outputMessages, output);
 
-  const roomWith = (tools: string | undefined) =>
-    budget -
-    fixed -
-    (tools ? attributeBytes(CONTENT_ATTR.toolDefinitions, tools) : 0);
+  const roomWith = (tools: SizedJSON | undefined) =>
+    budget - fixed - (tools ? size(CONTENT_ATTR.toolDefinitions, tools) : 0);
 
   // Once anything is left out, the attributes that say what was (`omitted_count`,
   // `omitted_index`, `names_only`) take room too: as much as they can, whatever's left out.
@@ -368,7 +377,7 @@ export function fitContent<M>(
   const room = roomWith(namedTools) - markers;
   const limit = Math.max(room, roomWith(fullTools));
 
-  const opening = openingGroup(input, limit);
+  const opening = openingGroup(input, budget);
   // The later groups, newest first, until they're over the limit by themselves: nothing older
   // could fit beside them. The one that went over is read too, since it's kept if it's the
   // newest.
@@ -376,7 +385,7 @@ export function fitContent<M>(
   let laterBytes = 0;
   let readAll = true;
 
-  for (const group of laterGroups(input, opening.end, limit)) {
+  for (const group of laterGroups(input, opening.end, budget)) {
     later.push(group);
     laterBytes += group.bytes;
 
@@ -389,33 +398,46 @@ export function fitContent<M>(
   // The attributes, keeping the opening group or not and the newest `count` later groups, in
   // the order they were sent.
   const fitted = (
-    tools: string | undefined,
+    tools: SizedJSON | undefined,
     withOpening: boolean,
     count: number
   ) => {
     const kept = later.slice(0, count).reverse();
 
     if (withOpening) kept.unshift(opening);
-    const messages = kept.flatMap((group) => group.json);
     const result: ContentAttributes = {};
-
-    if (messages.length > 0)
-      result[CONTENT_ATTR.inputMessages] = jsonList(messages);
-
-    if (instructions) result[CONTENT_ATTR.systemInstructions] = instructions;
-
-    if (tools) result[CONTENT_ATTR.toolDefinitions] = tools;
-
-    if (output) result[CONTENT_ATTR.outputMessages] = output;
+    let notes: Set<string> | undefined;
+    const record = (
+      key: (typeof NOTED)[number],
+      json: SizedJSON | undefined
+    ) => {
+      if (json === undefined) return;
+      if (typeof json === "string") result[key] = json;
+      else {
+        result[key] = omittedNote(json.omittedBytes);
+        (notes ??= new Set()).add(key);
+      }
+    };
+    // Only the newest group is mandatory when it cannot fit by itself.
+    const omittedBytes = kept[0]?.omittedBytes;
+    if (omittedBytes !== undefined)
+      record(CONTENT_ATTR.inputMessages, { omittedBytes });
+    else {
+      const messages = kept.flatMap((group) => group.json);
+      if (messages.length)
+        record(CONTENT_ATTR.inputMessages, jsonList(messages));
+    }
+    record(CONTENT_ATTR.systemInstructions, instructions);
+    record(CONTENT_ATTR.toolDefinitions, tools);
+    record(CONTENT_ATTR.outputMessages, output);
 
     // The messages between what's kept, which are left out whole: one run, so a reader can show
     // the gap where it was. Without the opening group, it's at the start.
     const oldestKept = later[count - 1]?.start ?? input.messages.length;
-    const omitted = countConverted(
-      input,
-      withOpening ? opening.end : 0,
-      oldestKept
-    );
+    const omitted =
+      omittedBytes !== undefined
+        ? 0
+        : countConverted(input, withOpening ? opening.end : 0, oldestKept);
 
     if (omitted > 0) {
       result[CONTENT_ATTR.omittedCount] = omitted;
@@ -424,12 +446,12 @@ export function fitContent<M>(
 
     if (tools !== fullTools) result[CONTENT_ATTR.toolNamesOnly] = true;
 
-    return result;
+    return { result, notes };
   };
 
   // Everything, with the full tool definitions, when it fits.
   if (readAll && opening.bytes + laterBytes <= roomWith(fullTools))
-    return fitted(fullTools, true, later.length);
+    return fitted(fullTools, true, later.length).result;
 
   // From here on, tool definitions are cut to names (step 1). With no later groups, the
   // opening group is the newest, so it's kept.
@@ -457,10 +479,10 @@ export function fitContent<M>(
 }
 
 /** What's kept in place of content that can't fit: a note of its size, as for a payload. */
-const omittedNote = (json: string) =>
+const omittedNote = (bytes: number) =>
   JSON.stringify({
     omitted: "content exceeds trace span limit",
-    bytes: byteLength(json)
+    bytes
   });
 
 /** The content attributes step 4 may replace by their notes. */
@@ -480,11 +502,11 @@ function noted(
   name: string,
   attributes: SpanAttributeValues,
   budget: number,
-  content: ContentAttributes
+  {
+    result,
+    notes: replaced = new Set()
+  }: { result: ContentAttributes; notes?: Set<string> }
 ): ContentAttributes {
-  const result = { ...content };
-  const replaced = new Set<string>();
-
   while (spanBytes(name, { ...attributes, ...result }) > budget) {
     const largest = NOTED.filter(
       (key) => result[key] !== undefined && !replaced.has(key)
@@ -493,7 +515,7 @@ function noted(
     )[0];
 
     if (largest === undefined) break;
-    result[largest] = omittedNote(result[largest] ?? "");
+    result[largest] = omittedNote(byteLength(result[largest] ?? ""));
     replaced.add(largest);
 
     if (largest === CONTENT_ATTR.inputMessages) {
@@ -526,15 +548,15 @@ export function fitPayloads(
 ): PayloadAttributes {
   let left = budget - spanBytes(name, attributes);
 
-  const fit = (key: string, json: string) => {
+  const fit = (key: string, json: SizedJSON) => {
     const room = left - attributeBytes(key, "");
 
     const kept =
-      escapedBytes(json, room) <= room
+      typeof json === "string" && escapedBytes(json, room) <= room
         ? json
         : JSON.stringify({
             omitted: "payload exceeds trace span limit",
-            bytes: byteLength(json)
+            bytes: jsonBytes(json)
           });
 
     left -= attributeBytes(key, kept);
@@ -546,7 +568,7 @@ export function fitPayloads(
   const args =
     payloads.arguments === undefined
       ? undefined
-      : stringify(payloads.arguments);
+      : measureJSON(payloads.arguments, left);
 
   if (args !== undefined)
     result[CONTENT_ATTR.toolArguments] = fit(CONTENT_ATTR.toolArguments, args);
