@@ -4,7 +4,9 @@ Start with a Worker that already answers a message. You will send one turn to th
 
 If you already collect traces, see [Migrate to OTLP tracing](./migration-to-otlp-tracing.md) for the changes to your integration.
 
-## 1. Configure the Worker
+## 1. Enable agent tracing and configure the Worker
+
+Enable agent tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
 
 Merge these settings into `wrangler.jsonc`. Keep your existing bindings and any other observability settings.
 
@@ -13,13 +15,12 @@ Merge these settings into `wrangler.jsonc`. Keep your existing bindings and any 
   "otlp": { "binding": "OTLP" },
   "observability": {
     "enabled": true,
-    "traces": { "enabled": true },
-    "agents": { "enabled": true }
+    "traces": { "enabled": true }
   }
 }
 ```
 
-The binding gives your code an exporter named `env.OTLP`. The `agents` setting makes the Worker eligible for the Agents view. Enabling Workers traces alone does not send model calls to that view.
+The binding gives your code an exporter named `env.OTLP`. Enabling Workers traces alone does not send model calls to that view.
 
 Regenerate your Worker types:
 
@@ -155,7 +156,7 @@ invoke_agent WeatherAgent
 
 A turn without a tool call may have only one `chat` span. Check the model name, duration, and token usage when reported by the provider. Message text is absent by default.
 
-If the trace is missing or incomplete, allow a few minutes for indexing. Check the account and time range, confirm the deployed Worker uses the binding from step 1, and verify that the model call goes through the integration you configured. In a plain Worker, check that you flush after the work finishes.
+If the trace is missing or incomplete, allow a few minutes for indexing. Check the account and time range. Confirm that agent tracing is enabled for the account, the deployed Worker has the OTLP binding, and the model call goes through the integration you configured. In a plain Worker, check that you flush after the work finishes.
 
 ## 4. Optionally record content
 

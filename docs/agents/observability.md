@@ -403,22 +403,10 @@ in; Think's legacy `storeMessages` and `storeTools` fields are still accepted
 as fallbacks, and `storeTools` maps only to `toolCalls`. These are wrapper
 settings, not span attributes.
 
-The Agents pages in the Cloudflare dashboard and the agent-traces API list a
-Worker's agent traces only when the Worker opts in. The opt-in is a setting of
-Workers Observability, not of this package: set `observability.agents.enabled`
-to `true` in the Wrangler configuration, beside `traces`:
-
-```jsonc
-{
-  "observability": {
-    "traces": { "enabled": true },
-    "agents": { "enabled": true }
-  }
-}
-```
-
-Wrangler may warn about the key (`Unexpected fields found in observability
-field: "agents"`) and still deploys it.
+To list traces in the Agents dashboard and the agent traces API, enable agent
+tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
+Configure the OTLP binding in Wrangler and pass it to your integration as the
+exporter. You do not need a per-Worker Agents setting.
 
 ### What an `AIChatAgent` trace shows
 

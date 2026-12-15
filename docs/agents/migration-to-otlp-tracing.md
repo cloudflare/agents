@@ -38,10 +38,10 @@ spans that end during a request, RPC call or alarm are flushed under
 instance so you can call `ctx.waitUntil(tracing.flush())` after the work that
 ends spans.
 
-To list a Worker's agent traces in the Agents pages of the Cloudflare dashboard
-and the agent-traces API, opt in through Workers Observability by setting
-`observability.agents.enabled` to `true` beside `traces` in the Wrangler
-configuration. For the full span and attribute reference, refer to
+Enable agent tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
+If you previously added an `agents` block under `observability` in Wrangler,
+remove that block. Keep the OTLP binding and your Workers trace settings.
+For the full span and attribute reference, refer to
 [AI SDK tracing](./observability.md#ai-sdk-tracing).
 
 ## Identity defaults
