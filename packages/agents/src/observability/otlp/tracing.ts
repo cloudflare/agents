@@ -100,10 +100,7 @@ export type OTLPSpans = {
   run<R>(span: OTLPSpanHandle, fn: () => R): R;
 };
 
-type AnchorContext = <R>(fn: () => R) => R;
-
 const spansOf = new WeakMap<OTLPTracing, OTLPSpans>();
-const anchorContexts = new WeakMap<OTLPSpanHandle, AnchorContext>();
 const otlpSpanHandles = new WeakSet<AgentSpan>();
 const resolvedTracings = new WeakMap<TracingConfig, OTLPTracing>();
 const recordings = new WeakMap<OTLPTracing, TracingContent>();
@@ -322,10 +319,6 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
       () => registerInvocationFlush(flush)
     );
     otlpSpanHandles.add(span);
-    if (parent !== undefined) {
-      const context = anchorContexts.get(parent);
-      if (context !== undefined) anchorContexts.set(span, context);
-    }
     return span;
   };
 
@@ -350,21 +343,24 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
       }
     };
 
+    let canLink: boolean;
     try {
       const active = runtime.getActiveSpan();
-      if (!active?.isTraced || typeof active.addLink !== "function") {
-        return runOnce();
-      }
+      canLink = !!active?.isTraced && typeof active.addLink === "function";
     } catch (error) {
       reportAnchor("anchor", error);
-      return runOnce();
+      return body();
     }
+    // Application exceptions must never trigger a tracing fallback.
+    if (!canLink) return body();
 
     try {
       const outer = AsyncLocalStorage.snapshot();
       const existing = anchorScope.getStore();
       if (existing?.ended) {
-        return existing.outer(() => withAnchor(span, name, body));
+        // Track execution in this frame too, so a synchronous throw in the
+        // outer context cannot cause this frame to retry the work.
+        return existing.outer(() => withAnchor(span, name, runOnce));
       }
       const root = existing?.root ?? outer;
       const returned = runtime.startActiveSpan(name, (anchor) => {
@@ -391,10 +387,7 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
         } catch (error) {
           reportAnchor("anchor", error);
         }
-        return anchorScope.run(opened, () => {
-          anchorContexts.set(span, AsyncLocalStorage.snapshot());
-          return runOnce();
-        });
+        return anchorScope.run(opened, runOnce);
       });
 
       if (outcome !== undefined) {
@@ -497,10 +490,9 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
       return withAnchor(span, name, () => span);
     },
     run(span, fn) {
-      const context = anchorContexts.get(span);
-      const run = () =>
-        current.run(span, () => withTracerLimits(OTLP_TRACER_LIMITS, fn));
-      return context === undefined ? run() : context(run);
+      // Activate only our span. Replaying the root's snapshot would also
+      // replace the caller's request context, including the requesting tab.
+      return current.run(span, () => withTracerLimits(OTLP_TRACER_LIMITS, fn));
     }
   };
 

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, expect, it, vi } from "vitest";
+import { anchorScope } from "../../observability/otlp/anchor-scope";
 import { runInInvocation } from "../../agent-invocation";
 import type { AgentContextStore } from "../../internal_context";
 import type {
@@ -410,6 +411,69 @@ describe("otlpTracing", () => {
 });
 
 describe("otlpTracing anchors", () => {
+  it.each(["untraced", "no links", "ended anchor", "linked"])(
+    "propagates synchronous failures exactly once (%s)",
+    async (mode) => {
+      const runtime = fakeRuntime();
+      runtime.state.traced = mode !== "untraced";
+      runtime.state.links = mode !== "no links";
+      const onError = vi.fn();
+      const tracing = otlpTracing({
+        exporter: memoryExporter(),
+        runtime: runtime.tracing,
+        onError
+      });
+      const cause = new Error("application failure");
+      const fail = vi.fn(() => {
+        throw cause;
+      });
+      const run = () => tracing.tracer.withSpan("root", {}, fail);
+      let caught: unknown;
+      try {
+        if (mode === "ended anchor") {
+          const outer = AsyncLocalStorage.snapshot();
+          anchorScope.run({ ended: true, outer, root: outer }, run);
+        } else {
+          run();
+        }
+      } catch (error) {
+        caught = error;
+      }
+      await tracing.flush();
+      expect(caught).toBe(cause);
+      expect(fail).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+    }
+  );
+
+  it("activates explicit children without restoring unrelated root context", async () => {
+    const runtime = fakeRuntime();
+    const exporter = memoryExporter();
+    const tracing = otlpTracing({ exporter, runtime: runtime.tracing });
+    const spans = otlpSpans(tracing);
+    const caller = new AsyncLocalStorage<string>();
+    const root = caller.run("original", () => spans.start("root", {}));
+    await Promise.all(
+      ["one", "two"].map((id) =>
+        caller.run(id, async () => {
+          const child = spans.start(id, {}, root);
+          await spans.run(child, async () => {
+            await Promise.resolve();
+            expect(caller.getStore()).toBe(id);
+            expect(spans.current()).toBe(child);
+          });
+          child.finish();
+        })
+      )
+    );
+    root.finish();
+    await tracing.flush();
+    expect(runtime.state.spans).toHaveLength(1);
+    expect(runtime.state.spans[0]?.links[0]?.spanId).toBe(root.spanId);
+    expect(
+      exporter.spans().filter((s) => s.parentSpanId === root.spanId)
+    ).toHaveLength(2);
+  });
   it("anchors roots and links them, not children, and ends the anchor with the span", async () => {
     const runtime = fakeRuntime();
     const exporter = memoryExporter();

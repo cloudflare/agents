@@ -1,4 +1,9 @@
 import * as ai from "ai";
+import { getCurrentAgent } from "../../lifecycle/current-agent";
+import {
+  __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
+  type AgentContextStore
+} from "../../internal_context";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -767,6 +772,61 @@ describe("cloudflareTelemetry with the real AI SDK v7", () => {
     expect(tool?.attributes).toMatchObject({
       "gen_ai.tool.name": "double"
     });
+  });
+
+  it("keeps the requesting connection in a tool when the host opened its anchor before the request context", async () => {
+    const exporter = memoryExporter();
+    const native = {
+      isTraced: true,
+      setAttribute() {},
+      recordException() {},
+      end() {},
+      addLink() {}
+    };
+    const tracing = otlpTracing({
+      exporter,
+      runtime: {
+        getActiveSpan: () => native,
+        startActiveSpan: (_name, run) => run(native)
+      }
+    });
+    const integration = cloudflareTelemetry({ tracing });
+    const connection = { id: "requesting-tab" } as NonNullable<
+      AgentContextStore["connection"]
+    >;
+    const requester = { connection } as AgentContextStore;
+    let toolConnection: unknown;
+    await tracing.tracer.withSpan(
+      "invoke_agent host",
+      { "gen_ai.operation.name": "invoke_agent" },
+      async () => {
+        const host = otlpSpans(tracing).current();
+        if (!host) throw new Error("Missing host span");
+        markHostOperationSpan(host);
+        await agentContext.run(requester, async () => {
+          expect(getCurrentAgent().connection).toBe(connection);
+          await ai.generateText({
+            model: twoStepToolModel(),
+            prompt: "Double 21",
+            telemetry: { integrations: [integration] },
+            tools: {
+              double: ai.tool({
+                inputSchema: z.object({ value: z.number() }),
+                execute: async ({ value }) => {
+                  toolConnection = getCurrentAgent().connection;
+                  return value * 2;
+                }
+              })
+            }
+          });
+        });
+      }
+    );
+    await tracing.flush();
+    expect(toolConnection).toBe(connection);
+    expect(spanFor(exporter.spans(), "execute_tool")?.parentSpanId).toBe(
+      spanFor(exporter.spans(), "invoke_agent")?.spanId
+    );
   });
 
   it("joins a host operation span instead of opening a second invoke_agent", async () => {
