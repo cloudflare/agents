@@ -1,9 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toolApprovalSpan, toolCallSpan } from "../../genai/telemetry";
 import type { SemanticContext } from "../../genai/telemetry";
+import { setErrorRecording } from "../../otlp/tracing";
+import { records } from "../../otlp/recording";
+import type { Recording } from "../../otlp/recording";
 import { toolInputAttributes, toolOutputAttributes } from "../content";
 import { readString } from "../read";
-import type { AgentSpan, AgentTracer } from "../../tracing/tracer";
+import type {
+  AgentSpan,
+  AgentTracer,
+  TracerLimits
+} from "../../tracing/tracer";
 
 /** Context snapshot type returned by AsyncLocalStorage.snapshot(). */
 type ContextSnapshot = <R>(fn: () => R) => R;
@@ -11,10 +18,11 @@ type ContextSnapshot = <R>(fn: () => R) => R;
 export function wrapTools(
   tracer: AgentTracer,
   tools: unknown,
-  storeTools: boolean,
+  storeTools: Recording,
   context: SemanticContext,
   boundToInvocation = false,
-  approvedToolCalls?: Map<string, string>
+  approvedToolCalls?: Map<string, string>,
+  recordErrors?: () => boolean
 ): unknown {
   if (typeof tools !== "object" || tools === null) {
     return tools;
@@ -31,7 +39,8 @@ export function wrapTools(
       storeTools,
       context,
       boundToInvocation,
-      approvedToolCalls
+      approvedToolCalls,
+      recordErrors
     );
   }
   return wrappedTools;
@@ -41,10 +50,11 @@ function wrapTool(
   tracer: AgentTracer,
   toolName: string,
   tool: unknown,
-  storeTools: boolean,
+  storeTools: Recording,
   context: SemanticContext,
   boundToInvocation: boolean,
-  approvedToolCalls: Map<string, string> | undefined
+  approvedToolCalls: Map<string, string> | undefined,
+  recordErrors?: () => boolean
 ): unknown {
   if (typeof tool !== "object" || tool === null) {
     return tool;
@@ -98,7 +108,11 @@ function wrapTool(
     });
     const attributes = {
       ...span.attributes,
-      ...toolInputAttributes(args[0], storeTools)
+      ...toolInputAttributes(
+        args[0],
+        records({ toolCalls: storeTools }, "toolCalls"),
+        tracer.limits
+      )
     };
     // The span may outlive this call frame (streaming tools yield after
     // returning), so the wrapper owns the span lifetime via openSpan.
@@ -106,6 +120,7 @@ function wrapTool(
       span.name,
       attributes,
       (toolSpan) => {
+        if (recordErrors) setErrorRecording(toolSpan, recordErrors);
         // Captured inside the activation so generator bodies (which resume at
         // the consumer's next() call sites) can be re-entered into the tool
         // span's async context.
@@ -132,7 +147,13 @@ function wrapTool(
         if (isPromiseLike(result)) {
           return Promise.resolve(result).then(
             (resolved) =>
-              settleToolResult(resolved, toolSpan, inSpanContext, storeTools),
+              settleToolResult(
+                resolved,
+                toolSpan,
+                inSpanContext,
+                storeTools,
+                tracer.limits
+              ),
             (cause: unknown) => {
               toolSpan.fail(cause);
               throw cause;
@@ -140,7 +161,13 @@ function wrapTool(
           );
         }
 
-        return settleToolResult(result, toolSpan, inSpanContext, storeTools);
+        return settleToolResult(
+          result,
+          toolSpan,
+          inSpanContext,
+          storeTools,
+          tracer.limits
+        );
       },
       boundToInvocation ? { boundToInvocation: true } : undefined
     );
@@ -436,13 +463,26 @@ function settleToolResult(
   result: unknown,
   span: AgentSpan,
   inSpanContext: ContextSnapshot,
-  storeTools: boolean
+  storeTools: Recording,
+  limits: TracerLimits | undefined
 ): unknown {
   if (isAsyncIterable(result)) {
-    return finishWhenIterableCompletes(result, span, inSpanContext, storeTools);
+    return finishWhenIterableCompletes(
+      result,
+      span,
+      inSpanContext,
+      storeTools,
+      limits
+    );
   }
 
-  span.finish(toolOutputAttributes(result, storeTools));
+  span.finish(
+    toolOutputAttributes(
+      result,
+      records({ toolCalls: storeTools }, "toolCalls"),
+      limits
+    )
+  );
   return result;
 }
 
@@ -450,7 +490,8 @@ function finishWhenIterableCompletes(
   iterable: AsyncIterable<unknown>,
   span: AgentSpan,
   inSpanContext: ContextSnapshot,
-  storeTools: boolean
+  storeTools: Recording,
+  limits: TracerLimits | undefined
 ): AsyncIterable<unknown> {
   return {
     async *[Symbol.asyncIterator]() {
@@ -487,7 +528,13 @@ function finishWhenIterableCompletes(
         }
         // Covers normal completion and early consumer return; a no-op after
         // fail() since span closure is idempotent.
-        span.finish(toolOutputAttributes(returnValue, storeTools));
+        span.finish(
+          toolOutputAttributes(
+            returnValue,
+            records({ toolCalls: storeTools }, "toolCalls"),
+            limits
+          )
+        );
       }
     }
   };

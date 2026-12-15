@@ -341,6 +341,8 @@ export function finishAttributes(input: {
   return {
     [TraceAttribute.Cloudflare.AIGatewayLogID]: input.aiGatewayLogId,
     [TraceAttribute.Cloudflare.ResponseFinishReason]: input.finishReason,
+    [TraceAttribute.GenAI.ResponseFinishReasons]:
+      input.finishReason === undefined ? undefined : [input.finishReason],
     [TraceAttribute.Cloudflare.ToolCount]: input.toolCallCount,
     [TraceAttribute.Cloudflare.UsageTotalTokens]: totalTokens(input.usage),
     [TraceAttribute.GenAI.ResponseID]: input.response?.id,

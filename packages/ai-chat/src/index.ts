@@ -14,7 +14,7 @@ import {
   type FiberRecoveryContext,
   type WSMessage
 } from "agents";
-import type { ObservabilityEvent } from "agents/observability";
+import type { ObservabilityEvent, TracingConfig } from "agents/observability";
 
 import { MessageType, type OutgoingMessage } from "./types";
 import {
@@ -69,6 +69,7 @@ import {
 import {
   agentTracer,
   openAISDKOperation,
+  resolveTracing,
   turnTelemetryV6,
   type AgentTracer
 } from "agents/internal";
@@ -554,6 +555,14 @@ export class AIChatAgent<
    */
   waitForMcpConnections: boolean | { timeout: number } = { timeout: 10_000 };
 
+  /**
+   * GenAI spans of this agent's turns go through it; set it to
+   * `otlpTracing({ exporter: this.env.OTLP })`, or to the options
+   * (`{ exporter: this.env.OTLP }`). Left unset, spans go to Workers'
+   * native tracing.
+   */
+  tracing?: TracingConfig;
+
   /** This agent as the chat module's host: the app's hooks, called. */
   private readonly _turns: TurnHost = new TurnHost(this._forTurns());
 
@@ -582,7 +591,9 @@ export class AIChatAgent<
    * @internal What a turn's `invoke_agent` span is written with.
    */
   protected _chatTracer(): AgentTracer {
-    return agentTracer;
+    return this.tracing === undefined
+      ? agentTracer
+      : resolveTracing(this.tracing).tracer;
   }
 
   /** What the chat module is given: the agent's capabilities and its tabs. */
@@ -681,9 +692,9 @@ export class AIChatAgent<
           { tracer: this._chatTracer() },
           {
             experimental_telemetry: turnTelemetryV6(undefined, {
-              className: this.constructor.name,
-              agentId: this.name,
-              conversationId: this.name,
+              className: this.tracing?.agentName ?? this.constructor.name,
+              agentId: this.tracing?.agentId ?? this.name,
+              conversationId: this.tracing?.conversationId ?? this.name,
               turn: { ...turn, admission: "queue" }
             })
           }

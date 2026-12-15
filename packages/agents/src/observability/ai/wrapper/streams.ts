@@ -3,10 +3,15 @@ import {
   finishAttributes
 } from "../../genai/telemetry";
 import type { ResponseSummary, TokenUsageSummary } from "../../genai/telemetry";
-import { writeSpanAttributes } from "../../tracing/tracer";
-import type { TraceAttributes, AgentSpan } from "../../tracing/tracer";
+import { currentTracerLimits, writeSpanAttributes } from "../../tracing/tracer";
+import type {
+  TraceAttributes,
+  AgentSpan,
+  TracerLimits
+} from "../../tracing/tracer";
 import { extractAIGatewayLogId } from "../ai-gateway";
 import { createStreamMessages, outputMessageAttributesFrom } from "../content";
+import type { MessageContentOptions } from "../recording";
 import {
   extractAISDKTokenUsage,
   extractFinishReason,
@@ -30,10 +35,18 @@ export function finishWhenStreamCompletes(
     readonly aiGatewayLogId?: string;
     readonly includeAIGatewayLog?: boolean;
     readonly includeResponse?: boolean;
-    readonly storeMessages?: boolean;
+    readonly limits?: TracerLimits;
+    readonly storeMessages?: boolean | (() => boolean);
+    readonly messageOptions?: () => MessageContentOptions;
     readonly startedAtMs?: number;
   } = {}
 ): unknown {
+  const limits = options.limits ?? currentTracerLimits();
+  const storeMessages = options.storeMessages;
+  const recordsMessages = () =>
+    typeof storeMessages === "function"
+      ? storeMessages() === true
+      : storeMessages === true;
   return patchStreamFields(
     result,
     {
@@ -44,7 +57,8 @@ export function finishWhenStreamCompletes(
             options.includeResponse === true,
             options.includeAIGatewayLog === true,
             options.aiGatewayLogId,
-            options.storeMessages === true
+            recordsMessages(),
+            limits
           )
         );
       },
@@ -71,7 +85,8 @@ export function finishWhenStreamCompletes(
               options.includeResponse === true,
               options.includeAIGatewayLog === true,
               options.aiGatewayLogId,
-              options.storeMessages === true
+              recordsMessages(),
+              limits
             )
           );
         }
@@ -80,7 +95,8 @@ export function finishWhenStreamCompletes(
     },
     options.startedAtMs,
     options.includeAIGatewayLog ? options.aiGatewayLogId : undefined,
-    options.storeMessages === true
+    storeMessages ?? false,
+    options.messageOptions
   );
 }
 
@@ -89,7 +105,8 @@ function finishAttributesFromStreamSummary(
   includeResponse: boolean,
   includeAIGatewayLog: boolean,
   initialAIGatewayLogId: string | undefined,
-  storeMessages: boolean
+  storeMessages: boolean,
+  limits: TracerLimits | undefined
 ): TraceAttributes {
   return {
     ...finishAttributes({
@@ -103,7 +120,8 @@ function finishAttributesFromStreamSummary(
       usage: summary?.usage
     }),
     ...outputMessageAttributesFrom(
-      storeMessages ? summary?.outputMessages : undefined
+      storeMessages ? summary?.outputMessages : undefined,
+      limits
     )
   };
 }
@@ -120,7 +138,8 @@ function patchStreamFields(
   },
   startedAtMs: number | undefined,
   aiGatewayLogId: string | undefined,
-  storeMessages: boolean
+  storeMessages: boolean | (() => boolean),
+  messageOptions?: () => MessageContentOptions
 ): unknown {
   if (typeof result !== "object" || result === null) {
     hooks.onComplete(undefined);
@@ -169,7 +188,8 @@ function patchStreamFields(
           },
           startedAtMs,
           aiGatewayLogId,
-          storeMessages
+          storeMessages,
+          messageOptions
         ),
         writable: true
       });
@@ -197,7 +217,8 @@ function patchStreamFields(
                 },
                 startedAtMs,
                 aiGatewayLogId,
-                storeMessages
+                storeMessages,
+                messageOptions
               )
             : wrapAsyncIterable(
                 streamField.stream,
@@ -207,7 +228,8 @@ function patchStreamFields(
                 },
                 startedAtMs,
                 aiGatewayLogId,
-                storeMessages
+                storeMessages,
+                messageOptions
               ),
         writable: true
       });
@@ -269,14 +291,16 @@ function wrapReadableStream(
   },
   startedAtMs: number | undefined,
   aiGatewayLogId: string | undefined,
-  storeMessages: boolean
+  storeMessages: boolean | (() => boolean),
+  messageOptions?: () => MessageContentOptions
 ): ReadableStream<unknown> {
   let reader: ReadableStreamDefaultReader<unknown> | undefined;
   const state = createStreamState(
     hooks,
     startedAtMs,
     aiGatewayLogId,
-    storeMessages
+    storeMessages,
+    messageOptions
   );
 
   return new ReadableStream<unknown>({
@@ -350,7 +374,8 @@ function wrapAsyncIterable(
   },
   startedAtMs: number | undefined,
   aiGatewayLogId: string | undefined,
-  storeMessages: boolean
+  storeMessages: boolean | (() => boolean),
+  messageOptions?: () => MessageContentOptions
 ): AsyncIterable<unknown> {
   return {
     async *[Symbol.asyncIterator]() {
@@ -358,7 +383,8 @@ function wrapAsyncIterable(
         hooks,
         startedAtMs,
         aiGatewayLogId,
-        storeMessages
+        storeMessages,
+        messageOptions
       );
       try {
         for await (const chunk of stream) {
@@ -388,7 +414,8 @@ function createStreamState(
   },
   startedAtMs: number | undefined,
   initialAIGatewayLogId: string | undefined,
-  storeMessages: boolean
+  storeMessages: boolean | (() => boolean),
+  messageOptions?: () => MessageContentOptions
 ): {
   readonly closed: boolean;
   cancel(): void;
@@ -396,6 +423,12 @@ function createStreamState(
   fail(cause: unknown): void;
   observeChunk(chunk: unknown): void;
 } {
+  const observeMessages =
+    typeof storeMessages === "function" || storeMessages === true;
+  const recordsMessages = () =>
+    typeof storeMessages === "function"
+      ? storeMessages() === true
+      : storeMessages === true;
   let closed = false;
   let aiGatewayLogId = initialAIGatewayLogId;
   let finishReason: string | undefined;
@@ -412,7 +445,9 @@ function createStreamState(
     streamSummaryFromParts({
       aiGatewayLogId,
       finishReason,
-      outputMessages: storeMessages ? output.messages(finishReason) : undefined,
+      outputMessages: recordsMessages()
+        ? output.messages(finishReason, messageOptions?.())
+        : undefined,
       response,
       timeToFirstChunkSeconds:
         firstChunkAtMs === undefined || startedAtMs === undefined
@@ -470,8 +505,8 @@ function createStreamState(
         streamSummaryFromParts({
           aiGatewayLogId,
           finishReason,
-          outputMessages: storeMessages
-            ? output.messages(finishReason)
+          outputMessages: recordsMessages()
+            ? output.messages(finishReason, messageOptions?.())
             : undefined,
           response,
           timeToFirstChunkSeconds:
@@ -495,7 +530,7 @@ function createStreamState(
       firstChunkAtMs ??= Date.now();
       const chunk = unwrapChunkEnvelope(rawChunk);
       aiGatewayLogId = extractAIGatewayLogId(chunk) ?? aiGatewayLogId;
-      if (storeMessages) output.observe(chunk);
+      if (observeMessages) output.observe(chunk);
       // AI SDK v6 signals mid-stream provider failures as an in-band
       // `{ type: "error" }` chunk rather than rejecting the stream, so the
       // stream still reaches normal completion afterward. Record it here and

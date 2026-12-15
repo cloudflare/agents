@@ -19,11 +19,11 @@ import {
   type AISDKOperationTrace
 } from "../../observability/ai/wrapper/wrap";
 import { tracer } from "../../observability/tracing/cloudflare";
-import { agentSpanAttributes } from "../../observability/agent-span-attributes";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
+
 import * as aiSdk from "ai";
 import { createToolCallErrorText } from "./stream-errors";
-import { turnAttributes, turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
+import { turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
 
 /** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
 const USES_AI_SDK_V7_TELEMETRY = "registerTelemetry" in aiSdk;
@@ -390,11 +390,6 @@ type ParkedCall = {
   readonly provisional?: readonly string[];
 };
 
-/** A submission's attempt, among those running in an isolate. */
-function submissionAttemptKey(session: ThinkSessionId, operationId: string) {
-  return `${session}\u0000${operationId}`;
-}
-
 /** What an attempt's model calls used so far, as its span reports it. */
 function tracedTotals(live: LiveRun) {
   const { traced, toolCalls } = live;
@@ -572,6 +567,7 @@ type LiveRun = {
    * answered: `beforeTurn` runs before the answered calls do.
    */
   toolAnswer?: boolean;
+  submission?: boolean;
   /**
    * The host abandoned this attempt's recovery itself (a turn too stale to
    * recover), which is not the app declining to continue it.
@@ -1641,9 +1637,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   run.id
                 );
               }
-              return definition === SUBMISSION_DEFINITION
-                ? this.#asSubmission(run, () => this.#operate(input, run))
-                : this.#operate(input, run);
+              return this.#operate(
+                input,
+                run,
+                definition === SUBMISSION_DEFINITION
+              );
             }
             const session = this.#operationOf(run.id)[0];
             // Once, when the request is placed (a later attempt has them):
@@ -3599,12 +3597,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   async #operate(
     stored: OperationRunInput,
-    run: TaskStep
+    run: TaskStep,
+    submission = false
   ): Promise<OperationOutcome | TaskSettlement> {
     const [session, operationId] = this.#operationOf(run.id);
     let finish = () => {};
     const live: LiveRun = {
       operationId,
+      submission,
       ...(stored.dispatched && { dispatched: true }),
       ...(stored.toolAnswer && { toolAnswer: true }),
       partial: [],
@@ -3624,29 +3624,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const legacy = run.checkpoint.get<TurnState>(TURN_KEY);
         placed = legacy
           ? await this.#carryTurn(run, session, legacy, live)
-          : stored.input.kind === "messages" && stored.input.messages.length > 0
-            ? // The request's messages are stored here, as the turn starts.
-              await this.#groupedNow(
-                "persist_incoming_messages",
-                "turn",
-                {
-                  session,
-                  operationId,
-                  continuation: false,
-                  // As `chat_turn` is told below: a submission's store is
-                  // the submission's.
-                  ...(stored.toolAnswer === true
-                    ? { origin: "tool-answer" as const }
-                    : this.#submissionAttempts.has(
-                          submissionAttemptKey(session, operationId)
-                        )
-                      ? { origin: "submission" as const }
-                      : {})
-                },
-                {},
-                () => this.#place(run, session, operationId, stored, live)
-              )
-            : await this.#place(run, session, operationId, stored, live);
+          : await this.#place(run, session, operationId, stored, live);
       }
       if ("ended" in placed) {
         this.#endUnrunChatTurn(run.id, placed.ended);
@@ -3665,17 +3643,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           recorded?.outcome ?? { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
         );
       }
-      let built =
-        live.built ??
-        (await this.#prepared(
-          session,
-          operationId,
-          placed.continues,
-          () => this.#build(session),
-          // A tab's answer through the chat dispatch places a continuing
-          // turn: its setup is named as the turn a tool's answer starts.
-          stored.toolAnswer === true || placed.trigger === "tool-answer"
-        ));
+      let built = live.built ?? (await this.#build(session));
       // Tools a caller lent this turn, with the function that runs them:
       // client tools, so they go last, as in Think: one with the name of a
       // server tool, or of a tool a tab declared, is the tool for this
@@ -3740,31 +3708,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // at the newest of those messages gives the model them, and
             // does not read the stored path again.
             ...(host?.heldMessages && { heldMessages: host.heldMessages }),
-            ...(host?.heldIsWhole && { heldIsWhole: host.heldIsWhole }),
-            // The chat module's grouping spans around the turn's steps
-            // (`chat_turn`, the store of the reply), with what this
-            // harness says of the turn: its trigger, channel and
-            // continuation, as its own spans carry them.
-            span: (name, phase, attributes, work) =>
-              this.#groupedNow(
-                name,
-                phase,
-                {
-                  session,
-                  operationId,
-                  continuation: placed.continues,
-                  ...(stored.toolAnswer === true ||
-                  placed.trigger === "tool-answer"
-                    ? { origin: "tool-answer" as const }
-                    : this.#submissionAttempts.has(
-                          submissionAttemptKey(session, operationId)
-                        )
-                      ? { origin: "submission" as const }
-                      : {})
-                },
-                attributes,
-                work
-              )
+            ...(host?.heldIsWhole && { heldIsWhole: host.heldIsWhole })
           },
           this.#chatHost(run, session, operationId, built, placed, live),
           // The transcript a turn sends names the waiting requests' messages.
@@ -4429,13 +4373,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       case "answer": {
         const history = asUIMessages(await handle.getHistory());
         // A continuation's setup: its attempt finds it built (`live.built`).
-        const built = await this.#prepared(
-          session,
-          operationId,
-          true,
-          () => this.#build(session),
-          true
-        );
+        const built = await this.#build(session);
         const { tools } = built;
         // The answered message is published before the model loop runs, if
         // it runs at all: watches read its client tools from these. The
@@ -4708,12 +4646,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       return ended;
     }
-    const built = await this.#prepared(
-      session,
-      this.#operationOf(run.id)[1],
-      true,
-      () => this.#build(session)
-    );
+    const built = await this.#build(session);
     live.built = built;
     if (reply) {
       for (const toolCallId of state.started ?? []) {
@@ -7582,7 +7515,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const tracing = this.#options.tracing?.({
       session: turn.session,
       operationId: turn.operationId,
-      continuation: turn.placed.continues
+      continuation: turn.placed.continues,
+      origin:
+        turn.live.toolAnswer || turn.placed.trigger === "tool-answer"
+          ? "tool-answer"
+          : turn.live.submission
+            ? "submission"
+            : undefined
     });
     const telemetry: Record<string, unknown> = {};
     if (tracing === undefined && given === undefined) {
@@ -7613,167 +7552,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * `work` as a grouping span the chat module (or this harness) names, with
-   * `given` and then the turn's attributes as this harness's own spans
-   * carry them. With no tracing asked for, `work` alone. `work` may answer
-   * at once or later: what it returns is returned.
-   */
-  #groupedNow<T>(
-    name: string,
-    phase: string,
-    turn: {
-      session: ThinkSessionId;
-      operationId: string;
-      continuation: boolean;
-      origin?: "submission" | "tool-answer";
-    },
-    given: Readonly<Record<string, string | number | boolean | undefined>>,
-    work: () => T
-  ): T {
-    const tracing = this.#options.tracing?.(turn);
-    if (tracing === undefined) return work();
-    const attributes: Record<string, string | number | boolean> = {};
-    for (const [key, value] of Object.entries(given)) {
-      if (value !== undefined) attributes[key] = value;
-    }
-    // SAFETY: `withSpan` returns what `work` returns, or its promise.
-    return (tracing.tracer ?? tracer).withSpan(
-      name,
-      {
-        ...agentSpanAttributes({
-          agentClassName: tracing.agentName ?? "",
-          sessionId: tracing.conversationId ?? "",
-          sessionName: tracing.agentId
-        }),
-        "cloudflare.agents.operation.name": name,
-        "cloudflare.agents.storage.grouped": true,
-        "cloudflare.agents.storage.system": "durable_object",
-        "cloudflare.agents.storage.phase": phase,
-        "cloudflare.agents.component": "think",
-        ...attributes,
-        ...turnAttributes(tracing.turn)
-      },
-      work
-    ) as T;
-  }
-
-  /**
-   * `work` as a grouping span of the SDK's own, with the attributes the
-   * Agent's spans of that kind carry (the storage phase they group, the
-   * agent's name) and no operation name. With no tracing asked for,
-   * `work` alone.
-   */
-  #grouped<T>(
-    name: string,
-    phase: string,
-    turn: {
-      session: ThinkSessionId;
-      operationId: string;
-      continuation: boolean;
-      origin?: "submission" | "tool-answer";
-    },
-    attributes: (
-      tracing: ThinkTracing
-    ) => Record<string, string | number | boolean>,
-    work: () => Promise<T>
-  ): Promise<T> {
-    const tracing = this.#options.tracing?.(turn);
-    if (tracing === undefined) return work();
-    return Promise.resolve(
-      (tracing.tracer ?? tracer).withSpan(
-        name,
-        {
-          // What the Agent's own grouping spans carry, from what the host
-          // says of itself.
-          ...agentSpanAttributes({
-            agentClassName: tracing.agentName ?? "",
-            sessionId: tracing.conversationId ?? "",
-            sessionName: tracing.agentId
-          }),
-          "cloudflare.agents.operation.name": name,
-          "cloudflare.agents.storage.grouped": true,
-          "cloudflare.agents.storage.system": "durable_object",
-          "cloudflare.agents.storage.phase": phase,
-          "cloudflare.agents.component": "think",
-          ...attributes(tracing)
-        },
-        work
-      )
-    );
-  }
-
-  /**
-   * A submission's attempt as think 0.24 grouped it: `chat_submission`
-   * with `execute_chat_submission` inside it, around the whole attempt.
-   */
-  /** The submissions whose attempt is running in this isolate. */
-  readonly #submissionAttempts = new Set<string>();
-
-  #asSubmission<T>(run: TaskStep, work: () => Promise<T>): Promise<T> {
-    const [session, operationId] = this.#operationOf(run.id);
-    const turn = {
-      session,
-      operationId,
-      continuation: false,
-      origin: "submission" as const
-    };
-    // Held while the attempt runs, for the spans opened inside it.
-    const key = submissionAttemptKey(session, operationId);
-    this.#submissionAttempts.add(key);
-    const attempt = () =>
-      work().finally(() => this.#submissionAttempts.delete(key));
-    const attributes = () => ({
-      "cloudflare.agents.turn.request_id": operationId,
-      "cloudflare.agents.turn.trigger": "submission",
-      "cloudflare.agents.turn.admission": "execute-submission"
-    });
-    return this.#grouped(
-      "chat_submission",
-      "submission",
-      turn,
-      attributes,
-      () =>
-        this.#grouped(
-          "execute_chat_submission",
-          "submission",
-          turn,
-          attributes,
-          attempt
-        )
-    );
-  }
-
-  /**
-   * `work`, which builds an attempt before its first model call (its
-   * tools, its prompt), as a `prepare_agent` span with the turn's
-   * attributes: a reader sees the setup apart from the model call.
-   */
-  #prepared<T>(
-    session: ThinkSessionId,
-    operationId: string,
-    continuation: boolean,
-    work: () => Promise<T>,
-    /** A tool's answer started it (its placement knows). */
-    answered = false
-  ): Promise<T> {
-    // Opened before the host has heard of the turn: it is told what
-    // started the operation, so it names the turn as it will. Known from
-    // the attempt that is running (no read of the run).
-    const origin = answered
-      ? ("tool-answer" as const)
-      : this.#submissionAttempts.has(submissionAttemptKey(session, operationId))
-        ? ("submission" as const)
-        : undefined;
-    return this.#grouped(
-      "prepare_agent",
-      "turn",
-      { session, operationId, continuation, ...(origin && { origin }) },
-      (tracing) => turnAttributes(tracing.turn),
-      work
-    );
-  }
-
-  /**
    * The attempt's operation span, opened at its first use: a tool the
    * attempt runs before its first model call (an approved call a
    * continuation starts with) is under it too. Named for the agent; its
@@ -7791,8 +7569,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       { wrapLanguageModel },
       {
         options: {
-          storeMessages: tracing?.storeMessages ?? false,
-          storeTools: tracing?.storeTools ?? false
+          ...tracing?.recording,
+          storeMessages: tracing?.storeMessages,
+          storeTools: tracing?.storeTools
         },
         tracer: tracing?.tracer ?? tracer
       },
@@ -7837,7 +7616,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       wrapTools(
         tracing?.tracer ?? tracer,
         { [toolName]: tool },
-        tracing?.storeTools ?? false,
+        tracing?.recording?.toolCalls ??
+          tracing?.recording?.content ??
+          tracing?.storeTools ??
+          false,
         {
           agentName: tracing?.agentName,
           agentId: tracing?.agentId ?? text(metadata?.agentId),

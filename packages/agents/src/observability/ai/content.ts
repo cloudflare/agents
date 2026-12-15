@@ -1,10 +1,15 @@
 import { redactBase64Replacer } from "../../core/base64-redaction";
 import { TraceAttribute } from "../genai/attributes";
-import type { TraceAttributes } from "../tracing/tracer";
+import type { TraceAttributes, TracerLimits } from "../tracing/tracer";
+import type { AISDKRecording, MessageContentOptions } from "./recording";
 
 // Two payload attributes plus scalar metadata stay under workerd's 64 KiB cap.
 const MAX_ATTRIBUTE_BYTES = 28 * 1024;
 const PROTECTED_HEAD_MESSAGES = 2;
+
+function maxAttributeBytes(limits: TracerLimits | undefined): number {
+  return limits?.maxAttributeBytes ?? MAX_ATTRIBUTE_BYTES;
+}
 
 type GenAIMessagePart = Record<string, unknown>;
 type GenAIInputMessage = {
@@ -16,11 +21,57 @@ type GenAIOutputMessage = GenAIInputMessage & {
   readonly finish_reason: string;
 };
 
-export function inputMessageAttributes(
+function isInstruction(message: unknown): boolean {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    "role" in message &&
+    (message.role === "system" || message.role === "developer")
+  );
+}
+
+function instructionAttributes(
   value: unknown,
-  enabled: boolean
+  limits?: TracerLimits
 ): TraceAttributes {
-  if (!enabled || typeof value !== "object" || value === null) return {};
+  const parts: GenAIMessagePart[] = [];
+  for (const entry of Array.isArray(value) ? value : [value]) {
+    if (typeof entry === "string") parts.push({ type: "text", content: entry });
+    else if (isInstruction(entry)) {
+      const message = formatInputMessage(entry, { includeToolCalls: false });
+      if (message)
+        parts.push(...message.parts.filter((part) => part.type === "text"));
+    }
+  }
+  if (!parts.length) return {};
+  const json = stringify(parts);
+  if (!json) return {};
+  const bytes = byteLength(json);
+  return {
+    [TraceAttribute.GenAI.SystemInstructions]:
+      bytes <= maxAttributeBytes(limits)
+        ? json
+        : JSON.stringify({
+            omitted: "system instructions exceed trace attribute limit",
+            bytes
+          })
+  };
+}
+
+/** v7 supplies instructions separately; provider middleware sees them in the prompt. */
+export function modelInputAttributes(
+  value: unknown,
+  recording: AISDKRecording,
+  limits?: TracerLimits
+): TraceAttributes {
+  const enabled = recording.messages();
+  const captureInstructions = recording.systemInstructions();
+  if (
+    (!enabled && !captureInstructions) ||
+    typeof value !== "object" ||
+    value === null
+  )
+    return {};
   const record = value as Record<string, unknown>;
   const messages = Array.isArray(record.prompt)
     ? record.prompt
@@ -29,64 +80,107 @@ export function inputMessageAttributes(
       : typeof record.prompt === "string"
         ? [{ role: "user", content: record.prompt }]
         : undefined;
+  const instructions = captureInstructions
+    ? instructionAttributes(
+        record.instructions ?? record.system ?? messages?.filter(isInstruction),
+        limits
+      )
+    : {};
+  if (!enabled) return instructions;
+  // Legacy storeMessages alone preserves the original provider prompt.
+  const history = recording.newPolicy
+    ? messages?.filter((m) => !isInstruction(m))
+    : messages;
+  const serialized = serializeMessages(
+    history === undefined
+      ? undefined
+      : formatInputMessages(history, recording.messageOptions()),
+    limits
+  );
   return {
-    [TraceAttribute.GenAI.InputMessages]: serializeMessages(
-      messages === undefined ? undefined : formatInputMessages(messages)
-    )
+    ...instructions,
+    [TraceAttribute.GenAI.InputMessages]: serialized.value,
+    [TraceAttribute.Cloudflare.InputMessagesOmittedCount]:
+      serialized.omittedCount,
+    [TraceAttribute.Cloudflare.InputMessagesOmittedIndex]:
+      serialized.omittedIndex
   };
 }
 
 export function outputMessageAttributes(
   value: unknown,
-  enabled: boolean
+  enabled: boolean,
+  limits?: TracerLimits,
+  options: MessageContentOptions = {}
 ): TraceAttributes {
   if (!enabled || typeof value !== "object" || value === null) return {};
   const record = value as Record<string, unknown>;
-  const parts = outputParts(record);
+  const parts = outputParts(record, options);
   const finishReason = readFinishReason(record);
   return outputMessageAttributesFrom(
     parts.length > 0 || finishReason !== undefined
       ? [outputMessage(parts, finishReason)]
-      : undefined
+      : undefined,
+    limits
   );
 }
 
 export function outputMessageAttributesFrom(
-  messages: readonly unknown[] | undefined
+  messages: readonly unknown[] | undefined,
+  limits?: TracerLimits
 ): TraceAttributes {
   return {
-    [TraceAttribute.GenAI.OutputMessages]: serializeMessages(messages)
+    [TraceAttribute.GenAI.OutputMessages]: serializeMessages(messages, limits)
+      .value
   };
 }
 
 export function toolInputAttributes(
   value: unknown,
-  enabled: boolean
+  enabled: boolean,
+  limits?: TracerLimits
 ): TraceAttributes {
   return enabled
-    ? { [TraceAttribute.GenAI.ToolCallArguments]: serializeToolPayload(value) }
+    ? {
+        [TraceAttribute.GenAI.ToolCallArguments]: serializeToolPayload(
+          value,
+          limits
+        )
+      }
     : {};
 }
 
 export function toolOutputAttributes(
   value: unknown,
-  enabled: boolean
+  enabled: boolean,
+  limits?: TracerLimits
 ): TraceAttributes {
   return enabled
-    ? { [TraceAttribute.GenAI.ToolCallResult]: serializeToolPayload(value) }
+    ? {
+        [TraceAttribute.GenAI.ToolCallResult]: serializeToolPayload(
+          value,
+          limits
+        )
+      }
     : {};
 }
 
 export function createStreamMessages(): {
-  messages(finishReason?: string): unknown[] | undefined;
+  messages(
+    finishReason?: string,
+    options?: MessageContentOptions
+  ): unknown[] | undefined;
   observe(chunk: unknown): void;
 } {
   let text = "";
   let reasoning = "";
-  const toolParts: GenAIMessagePart[] = [];
+  const toolChunks: unknown[] = [];
 
   return {
-    messages(finishReason) {
+    messages(finishReason, options = {}) {
+      const toolParts = toolChunks
+        .map((chunk) => formatMessagePart(chunk, options))
+        .filter((part): part is GenAIMessagePart => part !== undefined);
       const parts = [
         ...(reasoning
           ? [{ type: "reasoning", content: reasoning } as GenAIMessagePart]
@@ -110,25 +204,28 @@ export function createStreamMessages(): {
       ) {
         reasoning += delta;
       } else if (record.type === "tool-call" || record.type === "tool-result") {
-        const part = formatMessagePart(record);
-        if (part !== undefined) toolParts.push(part);
+        toolChunks.push(record);
       }
     }
   };
 }
 
 function formatInputMessages(
-  messages: readonly unknown[]
+  messages: readonly unknown[],
+  options: MessageContentOptions
 ): GenAIInputMessage[] {
   const formatted: GenAIInputMessage[] = [];
   for (const message of messages) {
-    const next = formatInputMessage(message);
+    const next = formatInputMessage(message, options);
     if (next !== undefined) formatted.push(next);
   }
   return formatted;
 }
 
-function formatInputMessage(value: unknown): GenAIInputMessage | undefined {
+function formatInputMessage(
+  value: unknown,
+  options: MessageContentOptions
+): GenAIInputMessage | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const record = value as Record<string, unknown>;
   if (typeof record.role !== "string") return undefined;
@@ -141,7 +238,7 @@ function formatInputMessage(value: unknown): GenAIInputMessage | undefined {
         ? [record.content]
         : [];
   const parts = rawParts
-    .map(formatMessagePart)
+    .map((part) => formatMessagePart(part, options))
     .filter((part): part is GenAIMessagePart => part !== undefined);
   const name = typeof record.name === "string" ? record.name : undefined;
 
@@ -152,10 +249,13 @@ function formatInputMessage(value: unknown): GenAIInputMessage | undefined {
   };
 }
 
-function outputParts(record: Record<string, unknown>): GenAIMessagePart[] {
+function outputParts(
+  record: Record<string, unknown>,
+  options: MessageContentOptions
+): GenAIMessagePart[] {
   if (Array.isArray(record.content)) {
     return record.content
-      .map(formatMessagePart)
+      .map((part) => formatMessagePart(part, options))
       .filter((part): part is GenAIMessagePart => part !== undefined);
   }
 
@@ -166,7 +266,7 @@ function outputParts(record: Record<string, unknown>): GenAIMessagePart[] {
   }
   if (Array.isArray(record.toolCalls)) {
     for (const toolCall of record.toolCalls) {
-      const part = formatMessagePart(toolCall);
+      const part = formatMessagePart(toolCall, options);
       if (part !== undefined) parts.push(part);
     }
   }
@@ -192,7 +292,10 @@ function appendReasoningParts(
   }
 }
 
-function formatMessagePart(value: unknown): GenAIMessagePart | undefined {
+function formatMessagePart(
+  value: unknown,
+  options: MessageContentOptions
+): GenAIMessagePart | undefined {
   if (typeof value === "string") {
     return { type: "text", content: value };
   }
@@ -211,11 +314,11 @@ function formatMessagePart(value: unknown): GenAIMessagePart | undefined {
     }
     case "tool-call":
     case "tool_call":
-      return formatToolCall(record);
+      return formatToolCall(record, options.includeToolCalls !== false);
     case "tool-result":
     case "tool_result":
     case "tool_call_response":
-      return formatToolCallResponse(record);
+      return formatToolCallResponse(record, options);
     default:
       // The OTel schema permits extensible generic parts. Keep their type but
       // do not leak AI SDK-native property names into known semantic parts.
@@ -224,7 +327,8 @@ function formatMessagePart(value: unknown): GenAIMessagePart | undefined {
 }
 
 function formatToolCall(
-  record: Record<string, unknown>
+  record: Record<string, unknown>,
+  includeToolCalls: boolean
 ): GenAIMessagePart | undefined {
   const name = record.name ?? record.toolName;
   if (typeof name !== "string") return undefined;
@@ -235,20 +339,32 @@ function formatToolCall(
     type: "tool_call",
     ...(typeof id === "string" ? { id } : {}),
     name,
-    ...(args !== undefined ? { arguments: parseJson(args) } : {})
+    ...(includeToolCalls && args !== undefined
+      ? { arguments: parseJson(args) }
+      : {})
   };
 }
 
 function formatToolCallResponse(
-  record: Record<string, unknown>
+  record: Record<string, unknown>,
+  options: MessageContentOptions
 ): GenAIMessagePart {
   const id = record.id ?? record.toolCallId;
   const rawResponse = record.response ?? record.output ?? record.result ?? null;
+  // A failed tool's message can reappear in the next step's prompt.
+  const isError =
+    typeof rawResponse === "object" &&
+    rawResponse !== null &&
+    "type" in rawResponse &&
+    (rawResponse.type === "error-text" || rawResponse.type === "error-json");
+  const includeToolCalls =
+    options.includeToolCalls !== false &&
+    (!isError || options.includeErrors?.() !== false);
 
   return {
     type: "tool_call_response",
     ...(typeof id === "string" ? { id } : {}),
-    response: toolResponse(rawResponse)
+    ...(includeToolCalls ? { response: toolResponse(rawResponse) } : {})
   };
 }
 
@@ -270,6 +386,119 @@ function toolResponse(value: unknown): unknown {
     default:
       return value;
   }
+}
+
+type GenAIToolDefinition = {
+  readonly type: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly parameters?: unknown;
+};
+
+/**
+ * `gen_ai.tool.definitions` for a model call's tools: prepared provider tool
+ * arrays (`{ type, name, description, inputSchema }`) or a tool record
+ * (`{ [name]: { description, inputSchema } }`). `tools` selects full
+ * definitions; with it off, the conventions' type-and-name default is kept.
+ */
+export function toolDefinitionsAttributes(
+  value: unknown,
+  enabled: boolean,
+  limits?: TracerLimits,
+  options: { readonly namesOnly?: boolean } = {}
+): TraceAttributes {
+  if (!enabled) return {};
+  const definitions = formatToolDefinitions(value);
+  if (definitions.length === 0) return {};
+
+  const namesOnly = options.namesOnly === true;
+  let json = stringify(namesOnly ? definitions.map(toolNameOnly) : definitions);
+  if (json === undefined) return {};
+
+  let cut = false;
+  if (byteLength(json) > maxAttributeBytes(limits)) {
+    if (namesOnly) return {};
+    cut = true;
+    json = stringify(definitions.map(toolNameOnly));
+    if (json === undefined || byteLength(json) > maxAttributeBytes(limits)) {
+      return {};
+    }
+  }
+
+  return {
+    [TraceAttribute.GenAI.ToolDefinitions]: json,
+    ...(cut
+      ? { [TraceAttribute.Cloudflare.ToolDefinitionsNamesOnly]: true }
+      : {})
+  };
+}
+
+function toolNameOnly(definition: GenAIToolDefinition): {
+  readonly type: string;
+  readonly name: string;
+} {
+  return { type: definition.type, name: definition.name };
+}
+
+function formatToolDefinitions(value: unknown): GenAIToolDefinition[] {
+  if (Array.isArray(value)) {
+    const definitions: GenAIToolDefinition[] = [];
+    for (const entry of value) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const definition = formatToolDefinition(entry as Record<string, unknown>);
+      if (definition !== undefined) definitions.push(definition);
+    }
+    return definitions;
+  }
+  if (typeof value !== "object" || value === null) return [];
+
+  const definitions: GenAIToolDefinition[] = [];
+  for (const [name, entry] of Object.entries(
+    value as Record<string, unknown>
+  )) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const definition = formatToolDefinition(
+      entry as Record<string, unknown>,
+      name
+    );
+    if (definition !== undefined) definitions.push(definition);
+  }
+  return definitions;
+}
+
+function formatToolDefinition(
+  record: Record<string, unknown>,
+  fallbackName?: string
+): GenAIToolDefinition | undefined {
+  const name =
+    typeof record.name === "string"
+      ? record.name
+      : typeof fallbackName === "string"
+        ? fallbackName
+        : undefined;
+  if (name === undefined) return undefined;
+
+  const type =
+    typeof record.type === "string" && record.type.length > 0
+      ? record.type
+      : "function";
+  const description =
+    typeof record.description === "string" ? record.description : undefined;
+  const parameters = toolParameters(record);
+
+  return {
+    type,
+    name,
+    ...(description !== undefined ? { description } : {}),
+    ...(parameters !== undefined ? { parameters } : {})
+  };
+}
+
+function toolParameters(record: Record<string, unknown>): unknown {
+  const schema = record.parameters ?? record.inputSchema ?? record.schema;
+  if (typeof schema !== "object" || schema === null) return schema;
+  const schemaRecord = schema as Record<string, unknown>;
+  return schemaRecord.jsonSchema ?? schema;
 }
 
 function outputMessage(
@@ -318,18 +547,36 @@ function parseJson(value: unknown): unknown {
   }
 }
 
-function serializeMessages(
-  messages: readonly unknown[] | undefined
-): string | undefined {
-  if (messages === undefined) return undefined;
+type SerializedMessages = {
+  readonly value?: string;
+  readonly omittedCount?: number;
+  readonly omittedIndex?: number;
+};
 
+function serializeMessages(
+  messages: readonly unknown[] | undefined,
+  limits: TracerLimits | undefined
+): SerializedMessages {
+  if (messages === undefined) return {};
+
+  const max = maxAttributeBytes(limits);
   const kept = [...messages];
+  let omittedCount = 0;
   while (true) {
     const json = stringify(kept);
-    if (json === undefined) return undefined;
-    if (byteLength(json) <= MAX_ATTRIBUTE_BYTES) return json;
-    if (kept.length <= PROTECTED_HEAD_MESSAGES) return undefined;
+    if (json === undefined) return {};
+    if (byteLength(json) <= max) {
+      return limits !== undefined && omittedCount > 0
+        ? {
+            value: json,
+            omittedCount,
+            omittedIndex: PROTECTED_HEAD_MESSAGES
+          }
+        : { value: json };
+    }
+    if (kept.length <= PROTECTED_HEAD_MESSAGES) return {};
     kept.splice(PROTECTED_HEAD_MESSAGES, 1);
+    omittedCount += 1;
   }
 }
 
@@ -341,16 +588,20 @@ function serializeMessages(
  * payload existed rather than leaving the attribute indistinguishable from
  * `storeTools: false`. Values JSON cannot serialize record nothing, as before.
  */
-function serializeToolPayload(value: unknown): string | undefined {
+function serializeToolPayload(
+  value: unknown,
+  limits: TracerLimits | undefined
+): string | undefined {
   const json = stringify(value);
   if (json === undefined) return undefined;
+  const max = maxAttributeBytes(limits);
   const bytes = byteLength(json);
-  if (bytes <= MAX_ATTRIBUTE_BYTES) return json;
+  if (bytes <= max) return json;
 
   // Re-serialize the parsed JSON, not the original value, so tool-defined
   // toJSON methods and getters run only once.
   const redacted = JSON.stringify(JSON.parse(json), redactBase64Replacer);
-  return byteLength(redacted) <= MAX_ATTRIBUTE_BYTES
+  return byteLength(redacted) <= max
     ? redacted
     : JSON.stringify({
         omitted: "tool payload exceeds trace attribute limit",

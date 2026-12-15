@@ -21,12 +21,11 @@ export type AttributeValue = string | number | boolean | readonly string[];
 /** Attributes as the tracer builds them; `undefined` values are skipped. */
 export type Attributes = Record<string, AttributeValue | undefined>;
 
-/**
- * The instrumentation scope of every span. The version is the span shapes'
- * own, not the package's: bump it when they change, so queries can tell old
- * spans from new.
- */
-export const SCOPE = { name: "agents/observability/pi", version: "1" } as const;
+/** The instrumentation scope of a span: the name and version queries group by. */
+export type InstrumentationScope = {
+  readonly name: string;
+  readonly version?: string;
+};
 
 /** OpenTelemetry's span kinds, as OTLP numbers them. */
 export const SpanKind = { INTERNAL: 1, CLIENT: 3 } as const;
@@ -82,7 +81,7 @@ export type OTLPTraceRequest = {
   readonly resourceSpans: readonly {
     readonly resource: { readonly attributes: readonly OTLPKeyValue[] };
     readonly scopeSpans: readonly {
-      readonly scope: { readonly name: string; readonly version?: string };
+      readonly scope?: InstrumentationScope;
       readonly schemaUrl?: string;
       readonly spans: readonly OTLPSpan[];
     }[];
@@ -348,6 +347,10 @@ const traceIdsOf = (batch: readonly OTLPSpan[]) =>
 export type ExporterOptions = {
   readonly sink: OTLPSink;
   readonly warn: (warning: TracingWarning) => void;
+  /** The `service.name` resource attribute every span carries. */
+  readonly serviceName: string;
+  /** The instrumentation scope every span carries. Default: no scope. */
+  readonly scope?: InstrumentationScope;
   /** Tests only. */
   readonly timeoutMs?: number;
   /** Tests only. */
@@ -370,7 +373,7 @@ export class Exporter {
 
   constructor(private readonly options: ExporterOptions) {
     // The `otlp` binding sets the Worker's name in its place.
-    this.resource = keyValues({ "service.name": "pi" });
+    this.resource = keyValues({ "service.name": options.serviceName });
   }
 
   start(start: SpanStart): SpanRecord {
@@ -412,7 +415,12 @@ export class Exporter {
       resourceSpans: [
         {
           resource: { attributes: this.resource },
-          scopeSpans: [{ scope: SCOPE, spans }]
+          scopeSpans: [
+            {
+              ...(this.options.scope ? { scope: this.options.scope } : {}),
+              spans
+            }
+          ]
         }
       ]
     };
@@ -571,7 +579,7 @@ export function memoryExporter(): MemoryExporter {
               attributes: attributesOf(span.attributes),
               status: span.status,
               resource,
-              scope: scopeSpans.scope.name
+              scope: scopeSpans.scope?.name ?? ""
             }))
           );
         })

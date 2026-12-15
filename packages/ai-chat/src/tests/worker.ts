@@ -73,6 +73,12 @@ import {
   type ReplyStreams
 } from "agents/chat";
 import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { memoryExporter, otlpTracing } from "agents/observability";
+import type {
+  ExportedSpan,
+  MemoryExporter,
+  TracingConfig
+} from "agents/observability";
 import { wrapAISDK } from "agents/observability/ai";
 
 /** The agent's parent side of agent tools (an internal module). */
@@ -123,8 +129,8 @@ const wrappedTestModel = {
   })
 };
 
-/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
-const wrappedTestSDK = wrapAISDK({
+/** The AI SDK as an app has it: `generateText` calls the model once. */
+const wrappedTestAI = {
   generateText: async (params: { model: unknown; prompt: string }) =>
     (params.model as typeof wrappedTestModel).doGenerate({
       prompt: params.prompt
@@ -152,7 +158,15 @@ const wrappedTestSDK = wrapAISDK({
           : model.doGenerate()
     };
   }
-});
+};
+
+/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
+const wrappedTestSDK = wrapAISDK(wrappedTestAI);
+
+/** The same, wired with the agent's tracing so the call joins the turn's span. */
+function wrappedTestSDKWith(tracing: TracingConfig) {
+  return wrapAISDK(wrappedTestAI, { tracing });
+}
 
 /**
  * A language model for the real `streamText`: it calls `getUserLocation`
@@ -2547,6 +2561,8 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   private readonly _recordingTracer = new RecordingTracer();
   /** The grouping span each `invoke_agent` span was opened under. */
   private readonly _operationsUnder: (string | undefined)[] = [];
+  /** Where the OTLP spans of the turns go, once enabled. */
+  private _otlpExporter: MemoryExporter | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -2583,7 +2599,28 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
 
   protected override _chatTracer() {
     this._operationsUnder.push(this._spanStack.at(-1));
-    return this._recordingTracer;
+    return this.tracing === undefined
+      ? this._recordingTracer
+      : super._chatTracer();
+  }
+
+  /** Route the turns' GenAI spans through an OTLP memory exporter. */
+  enableOtlpTracingForTest(): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = otlpTracing({ exporter, runtime: null });
+  }
+
+  /** The same, with a tracing configuration object rather than an instance. */
+  enableOtlpTracingConfigForTest(agentName?: string): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = { exporter, runtime: null, agentName };
+  }
+
+  /** The spans the OTLP memory exporter received. */
+  otlpSpansForTest(): ExportedSpan[] {
+    return this._otlpExporter?.spans() ?? [];
   }
 
   /** The chat's grouping spans, in the order they were opened. */
@@ -2894,7 +2931,11 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     // The app makes a model call through the wrapped AI SDK, as an app
     // that uses `wrapAISDK` does.
     if ((options?.body as { wrappedCall?: boolean } | undefined)?.wrappedCall) {
-      await wrappedTestSDK.generateText({
+      const sdk =
+        this.tracing === undefined
+          ? wrappedTestSDK
+          : wrappedTestSDKWith(this.tracing);
+      await sdk.generateText({
         model: wrappedTestModel,
         prompt: "Say hello"
       });

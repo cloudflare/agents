@@ -145,6 +145,7 @@
     "AIChatAgent.taskDefinitions",
     "AIChatAgent.tasks",
     "AIChatAgent.terminateWorkflow",
+    "AIChatAgent.tracing",
     "AIChatAgent.validateStateChange",
     "AIChatAgent.waitForMcpConnections",
     "AIChatAgent.waitUntilStable",
@@ -733,6 +734,7 @@
     "Think.taskDefinitions",
     "Think.tasks",
     "Think.terminateWorkflow",
+    "Think.tracing",
     "Think.truncationStep",
     "Think.updateMessageInHistory",
     "Think.validateStateChange",
@@ -3616,11 +3618,24 @@
   "agents/observability": [
     "ChannelEventMap",
     "channels",
+    "ExportedSpan",
     "experimental_registerOpenTelemetry",
     "genericObservability",
+    "MemoryExporter",
+    "memoryExporter",
     "Observability",
     "ObservabilityEvent",
-    "subscribe"
+    "OTLPSink",
+    "OTLPTraceRequest",
+    "OTLPTracing",
+    "OTLPTracingOptions",
+    "otlpTracing",
+    "Recording",
+    "subscribe",
+    "TracingConfig",
+    "TracingContent",
+    "TracingWarning",
+    "TracingWarningName"
   ],
   "agents/observability/pi": [
     "ExportedSpan",
@@ -3642,6 +3657,8 @@
   "agents/observability/ai": [
     "AISDKInstrumentationOptions",
     "AISDKStorageOptions",
+    "CloudflareTelemetryOptions",
+    "cloudflareTelemetry",
     "wrapAISDK"
   ],
   "agents/queue": [

@@ -247,7 +247,9 @@ import {
   registerDeliverySink,
   sendDelivery,
   moveReleaseStreams,
-  originContext
+  originContext,
+  recordingOf,
+  resolveTracing
 } from "agents/internal";
 import {
   WORKFLOW_NOTIFICATION_SINK,
@@ -283,6 +285,7 @@ import {
   type SubmitMessagesResult,
   type ThinkSubmissionInspection
 } from "./submissions";
+import type { TracingConfig } from "agents/observability";
 import type { TaskJson, TaskStatus } from "agents/tasks";
 import type { CreateFetchToolsOptions } from "./tools/fetch";
 import {
@@ -1033,6 +1036,14 @@ export class Think<
    */
   contextOverflow?: ContextOverflowConfig;
 
+  /**
+   * GenAI spans of this agent's turns go through it; set it to
+   * `otlpTracing({ exporter: this.env.OTLP })`, or to the options
+   * (`{ exporter: this.env.OTLP }`). Left unset, spans go to Workers'
+   * native tracing.
+   */
+  tracing?: TracingConfig;
+
   /** Store model input/output on `chat` spans. */
   storeMessages = false;
 
@@ -1466,44 +1477,48 @@ export class Think<
       // The replies a tab's request sent, for the reconciling of its list.
       // As in 0.24: traced out of the box, named by the class, the
       // instance and the Durable Object; payloads only when opted in.
-      tracing: (call) => ({
-        agentName: this.constructor.name,
-        agentId: this.name,
-        conversationId: this.ctx.id.toString(),
-        ...(call !== undefined && {
-          turn: turnTraceOf({
-            requestId: call.operationId,
-            // What admitted the turn, as its hooks are told.
-            // A span opened before the turn's first hook (its setup) is
-            // named as the turn will be: a tab's request, a submission.
-            trigger:
-              this.#turns.get(call.operationId)?.trigger ??
-              (this.#webRequests.has(call.operationId)
-                ? "ws-chat"
-                : call.origin === "submission"
-                  ? "submission"
-                  : call.origin === "tool-answer" ||
-                      call.operationId.startsWith(DECISION_CONTINUE_PREFIX)
-                    ? "auto-continuation"
-                    : "programmatic"),
-            // A tool's answer continues its turn on that turn's channel.
-            ...(this.#turnChannel?.operationId === call.operationId &&
-            this.#turnChannel.channelId !== undefined
-              ? { channel: this.#turnChannel.channelId }
-              : this.#webRequests.has(call.operationId)
-                ? { channel: "web" }
-                : (call.origin === "tool-answer" ||
-                    call.operationId.startsWith(DECISION_CONTINUE_PREFIX)) &&
-                  this.#lastTurnChannel !== undefined && {
-                    channel: this.#lastTurnChannel
-                  }),
-            continuation: call.continuation,
-            generation: this.#clears
-          })
-        }),
-        storeMessages: this.storeMessages,
-        storeTools: this.storeTools
-      }),
+      tracing: (call) => {
+        const tracing =
+          this.tracing === undefined ? undefined : resolveTracing(this.tracing);
+        return {
+          agentName: tracing?.agentName ?? this.constructor.name,
+          agentId: tracing?.agentId ?? this.name,
+          conversationId: tracing?.conversationId ?? this.ctx.id.toString(),
+          ...(call !== undefined && {
+            turn: turnTraceOf({
+              requestId: call.operationId,
+              // What admitted the turn, as its hooks are told.
+              trigger:
+                this.#turns.get(call.operationId)?.trigger ??
+                (this.#webRequests.has(call.operationId)
+                  ? "ws-chat"
+                  : call.origin === "submission"
+                    ? "submission"
+                    : call.origin === "tool-answer" ||
+                        call.operationId.startsWith(DECISION_CONTINUE_PREFIX)
+                      ? "auto-continuation"
+                      : "programmatic"),
+              // A tool's answer continues its turn on that turn's channel.
+              ...(this.#turnChannel?.operationId === call.operationId &&
+              this.#turnChannel.channelId !== undefined
+                ? { channel: this.#turnChannel.channelId }
+                : this.#webRequests.has(call.operationId)
+                  ? { channel: "web" }
+                  : (call.origin === "tool-answer" ||
+                      call.operationId.startsWith(DECISION_CONTINUE_PREFIX)) &&
+                    this.#lastTurnChannel !== undefined && {
+                      channel: this.#lastTurnChannel
+                    }),
+              continuation: call.continuation,
+              generation: this.#clears
+            })
+          }),
+          tracer: tracing?.tracer,
+          recording: tracing === undefined ? undefined : recordingOf(tracing),
+          storeMessages: this.storeMessages,
+          storeTools: this.storeTools
+        };
+      },
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
       hydrationByteBudget: () => this.hydrationByteBudget,
       // As in 0.24: a browser's new user message is stored with its
@@ -2147,58 +2162,47 @@ export class Think<
       takeUp: (data) => this.#takeUpReleasedRecovery(data)
     });
     const onStart = this.onStart.bind(this);
-    // The start's steps as spans, under the names think 0.24 gave them: a
-    // reader of a trace sees each step's storage work as one block.
-    const startSpan = <T>(name: string, run: () => T): T =>
-      this._withAgentSpan(
-        name,
-        "startup",
-        { "cloudflare.agents.component": "think" },
-        run
-      );
-    const startThink = async (props: Props | undefined) => {
+    this.onStart = async (props?: Props) => {
       // What this start degrades is counted from its first step.
       this.#onStartDegradations = [];
       if (!this.workspace) {
         this.workspace = new Workspace({ storage: this.ctx.storage });
       }
-      const context = await startSpan("initialize_think_session", async () => {
-        const handle = await this.#rootHandle();
-        this.session = await this.configureSession(
-          new ThinkSession(handle, () => this.context)
-        );
-        const sessionId = this.session.sessionId;
-        this.#context = new Context(handle, {
-          blocks: [
-            ...(await this.configureContext()),
-            ...this.session.internal_takePendingContext()
-          ],
-          sql: this,
-          // As in 0.24: the prompt a release froze (a custom store, or the
-          // `_system_prompt` row) is read, never written, so the turns sent
-          // before the upgrade are sent it.
-          promptStore:
-            this.session.internal_promptStore() ??
-            new AgentContextProvider(
-              this,
-              sessionId ? `_system_prompt_${sessionId}` : "_system_prompt"
-            )
-        });
-        await this.#context.load();
-        // TEMPORARY: remove in the next minor. The recovered replies
-        // think@0.24.0 kept, delivered as deliveries: on the root, and in any
-        // sub-agent, where 0.24 kept them by default.
-        await this.#bestEffortStartStep(
-          "durable-work-recovery",
-          () => this.#importReleasedReplies(),
-          "Messenger replies an earlier version kept were not carried " +
-            "forward on this wake; the next successful wake will carry them."
-        );
-        // As in 0.24: the catalog is a block of the app's context from
-        // the start, so `this.context` shows it before any turn has run.
-        await this.#skills.initialize(() => this.getSkills(), this.#context);
-        return this.#context;
+      const handle = await this.#rootHandle();
+      this.session = await this.configureSession(
+        new ThinkSession(handle, () => this.context)
+      );
+      const sessionId = this.session.sessionId;
+      this.#context = new Context(handle, {
+        blocks: [
+          ...(await this.configureContext()),
+          ...this.session.internal_takePendingContext()
+        ],
+        sql: this,
+        // As in 0.24: the prompt a release froze (a custom store, or the
+        // `_system_prompt` row) is read, never written, so the turns sent
+        // before the upgrade are sent it.
+        promptStore:
+          this.session.internal_promptStore() ??
+          new AgentContextProvider(
+            this,
+            sessionId ? `_system_prompt_${sessionId}` : "_system_prompt"
+          )
       });
+      await this.#context.load();
+      // TEMPORARY: remove in the next minor. The recovered replies
+      // think@0.24.0 kept, delivered as deliveries: on the root, and in any
+      // sub-agent, where 0.24 kept them by default.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#importReleasedReplies(),
+        "Messenger replies an earlier version kept were not carried " +
+          "forward on this wake; the next successful wake will carry them."
+      );
+      // As in 0.24: the catalog is a block of the app's context from
+      // the start, so `this.context` shows it before any turn has run.
+      await this.#skills.initialize(() => this.getSkills(), this.#context);
+      const context = this.#context;
       this.harness.observe((session, event) => {
         if (session !== this.harness.session().id) return;
         if (event.type === "reset") {
@@ -2315,13 +2319,11 @@ export class Think<
       // the stored chat without reading that again.
       const heldTrust = this.harness.heldTrust();
       const heldEpoch = heldTrust.epoch;
-      const hydrated = await startSpan("hydrate_think_session", () =>
-        this.#bestEffortStartStep(
-          "transcript-hydration",
-          () => this.#sync(),
-          "The agent is starting with an empty in-memory message view; " +
-            "persisted history is untouched."
-        )
+      const hydrated = await this.#bestEffortStartStep(
+        "transcript-hydration",
+        () => this.#sync(),
+        "The agent is starting with an empty in-memory message view; " +
+          "persisted history is untouched."
       );
       if (!hydrated) {
         // The view is empty, not the stored path: a read can have covered
@@ -2372,7 +2374,7 @@ export class Think<
         }
         this.#messengers = slot && slot.ids.length > 0 ? slot : undefined;
       }
-      startSpan("initialize_think_chat", () => this.#installProtocol());
+      this.#installProtocol();
       // What a release left, carried before the app's onStart (it may read a
       // submission): the request context; the submissions, a running one
       // with its own turn's run; the chat turns left; the agent-tool runs,
@@ -2447,59 +2449,32 @@ export class Think<
         "Approvals an earlier version parked were not parked again."
       );
       await onStart(props);
-      await startSpan("recover_think_durable_work", async () => {
-        await this.#runOwedHooksAfterStart();
-        // Best-effort, as in 0.24: a getScheduledTasks() that throws must
-        // not stop the agent from starting.
-        // As 0.24 did at the next interaction: the durable pauses a release
-        // had resolved but not yet written into the transcript.
-        await this.#bestEffortStartStep(
-          "durable-work-recovery",
-          () => this.#writeReleasedResolvedPauses(),
-          "Resolved durable pauses an earlier version kept were not written."
-        );
-        // Decisions a reset left waiting for their parking reply: that turn
-        // is recovered or gone now, so each is reported again.
-        this.#reportAwaitingDecisions();
-        // As in 0.24: expired action ledger rows are deleted at start.
-        try {
-          await this.#sweepActionLedger();
-        } catch (error) {
-          console.error("[Think] The action ledger was not swept", error);
-        }
-      });
-      await startSpan("reconcile_think_schedules", () =>
-        this.#bestEffortStartStep(
-          "scheduled-task-reconcile",
-          () => this.internal_reconcileScheduledTasks(),
-          "Declared scheduled tasks were not reconciled on this wake; the " +
-            "next successful wake will reconcile them."
-        )
+      await this.#runOwedHooksAfterStart();
+      // Best-effort, as in 0.24: a getScheduledTasks() that throws must
+      // not stop the agent from starting.
+      // As 0.24 did at the next interaction: the durable pauses a release
+      // had resolved but not yet written into the transcript.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#writeReleasedResolvedPauses(),
+        "Resolved durable pauses an earlier version kept were not written."
+      );
+      // Decisions a reset left waiting for their parking reply: that turn
+      // is recovered or gone now, so each is reported again.
+      this.#reportAwaitingDecisions();
+      // As in 0.24: expired action ledger rows are deleted at start.
+      try {
+        await this.#sweepActionLedger();
+      } catch (error) {
+        console.error("[Think] The action ledger was not swept", error);
+      }
+      await this.#bestEffortStartStep(
+        "scheduled-task-reconcile",
+        () => this.internal_reconcileScheduledTasks(),
+        "Declared scheduled tasks were not reconciled on this wake; the " +
+          "next successful wake will reconcile them."
       );
     };
-    this.onStart = (props?: Props) =>
-      this._withAgentSpan(
-        "think_start",
-        "startup",
-        { "cloudflare.agents.component": "think" },
-        async (update) => {
-          await startThink(props);
-          // As 0.24 reported it: what the transcript's read hydrated, and
-          // how many start steps were degraded.
-          const hydration = this.#transcript.lastHydration;
-          update({
-            ...(hydration && {
-              "cloudflare.agents.hydration.messages":
-                hydration.hydratedMessages,
-              "cloudflare.agents.hydration.content_bytes":
-                hydration.totalContentBytes,
-              "cloudflare.agents.hydration.truncated": hydration.truncated
-            }),
-            "cloudflare.agents.start.degradations":
-              this.#onStartDegradations.length
-          });
-        }
-      );
   }
 
   /**
@@ -6389,42 +6364,19 @@ export class Think<
         );
       }
     }
-    // As in 0.24: the channel is stamped on the user messages, so the
-    // turn that runs them resolves it. Accepting it is a span of its own,
-    // under the names 0.24 gave it.
-    const accepting = {
-      "cloudflare.agents.component": "think",
-      "cloudflare.agents.turn.trigger": "submission",
-      "cloudflare.agents.turn.admission": "submit",
-      ...(options?.channel !== undefined && {
-        "cloudflare.agents.turn.channel": options.channel
-      })
-    };
-    const receipt = await this._withAgentSpan(
-      "chat_submission",
-      "submission",
-      accepting,
-      () =>
-        this._withAgentSpan(
-          "accept_chat_submission",
-          "submission",
-          accepting,
-          () =>
-            this.harness
-              .session()
-              .submit(stampTurnContext(messages, options?.channel), {
-                ...(options?.submissionId !== undefined && {
-                  operationId: options.submissionId
-                }),
-                submission: true,
-                // An empty key is no key, as in 0.24.
-                ...(options?.idempotencyKey && {
-                  idempotencyKey: options.idempotencyKey
-                }),
-                ...(metadata !== undefined && { metadata })
-              })
-        )
-    );
+    const receipt = await this.harness
+      .session()
+      .submit(stampTurnContext(messages, options?.channel), {
+        ...(options?.submissionId !== undefined && {
+          operationId: options.submissionId
+        }),
+        submission: true,
+        // An empty key is no key, as in 0.24.
+        ...(options?.idempotencyKey && {
+          idempotencyKey: options.idempotencyKey
+        }),
+        ...(metadata !== undefined && { metadata })
+      });
     const inspection = await this.inspectSubmission(receipt.operationId);
     return {
       ...(inspection ?? {
@@ -8441,26 +8393,6 @@ export class Think<
       // Offered only when the view is the whole stored path (above): so a
       // transcript that ends at an older message may be cut from it.
       heldIsWhole: () => this.#transcript.coversActivePath,
-      // The chat dispatch's span around a tab's request
-      // (`chat_interaction`) is this agent's. A turn's own spans
-      // (`chat_turn`, the stores) are the harness's, with the turn's
-      // attributes.
-      span: <T>(
-        name: string,
-        phase: string,
-        attributes: Readonly<
-          Record<string, string | number | boolean | undefined>
-        >,
-        run: () => T
-      ): T => {
-        const given: Record<string, string | number | boolean> = {
-          "cloudflare.agents.component": "think"
-        };
-        for (const [key, value] of Object.entries(attributes)) {
-          if (value !== undefined) given[key] = value;
-        }
-        return this._withAgentSpan(name, phase, given, run);
-      },
       webSockets: {
         getConnections: () => this.getConnections(),
         // Frames are made with no tab connected when something else reads

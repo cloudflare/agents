@@ -154,3 +154,4 @@ export {
 export { tracer as agentTracer } from "../observability/tracing/cloudflare";
 export type { AgentTracer } from "../observability/tracing/tracer";
 export { turnTelemetryV6 } from "../harness/think/telemetry";
+export { recordingOf, resolveTracing } from "../observability/otlp/tracing";

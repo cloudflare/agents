@@ -275,23 +275,133 @@ no-op when the runtime has no native tracing capability.
 
 ## AI SDK tracing
 
-`agents/observability/ai` instruments the Vercel AI SDK with Workers' native
-custom spans. It projects the scalar subset supported by the Workers `Span` API
-onto the current
-[OpenTelemetry GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai).
-Spans flow to Workers Observability and configured OTLP destinations. The
-integration is a no-op when the runtime has no native tracing capability.
+For Wrangler configuration, integration examples, and dashboard verification, see [Trace your first agent turn](./getting-started-with-tracing.md).
 
-**Think agents are traced out of the box.** Enable
-`observability.traces.enabled` in `wrangler.jsonc`; no Think option is required.
-A turn gets an `invoke_agent {agent class}` operation span, `chat {model}` model
-spans, and `execute_tool {tool}` spans. Think always supplies its durable
+`agents/observability/ai` records GenAI spans for the Vercel AI SDK and sends
+them through the `otlp` binding. It projects the current
+[OpenTelemetry GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai).
+Spans carry their own start and end times, so a stream that ends after the
+response is one complete span. To move an existing application to this
+configuration, refer to [Migrating AI SDK tracing to the OTLP binding](./migration-to-otlp-tracing.md).
+
+Every surface that accepts `tracing` — `Think`, `AIChatAgent`, `wrapAISDK` and
+`cloudflareTelemetry` — accepts either a configuration object with an explicit
+`exporter`, or an `otlpTracing()` instance from `agents/observability`:
+
+```ts
+import { otlpTracing } from "agents/observability";
+
+// A configuration object: pass it where tracing is accepted.
+const config = {
+  exporter: env.OTLP,
+  content: true
+};
+
+// Or create the tracing yourself, for example to flush it in a plain Worker.
+const tracing = otlpTracing({ exporter: env.OTLP, content: true });
+```
+
+The SDK does not discover a binding. `exporter` is always required: pass the
+`otlp` binding (`env.OTLP`) or anything with its `ingest()`, such as
+`memoryExporter()` from `agents/observability` in tests. Configuration objects
+are cached by identity, so pass the same object when wiring more than one
+surface; a copy or a new object creates a separate tracing. `otlpTracing`
+returns `{ tracer, flush() }`. `onError` receives tracing's own warnings, such
+as a failed export; the default writes a JSON line on `console.warn`. Tracing
+never fails the instrumented work; a failed export is reported and dropped, not
+retried.
+
+Inside an Agent, spans that end during a request, RPC call or alarm are flushed
+under the agent's `ctx.waitUntil` automatically. Outside an Agent, call
+`ctx.waitUntil(tracing.flush())` after the work that ends them. A plain Worker
+that needs to flush must create an `otlpTracing()` instance itself, because a
+configuration object passed to `wrapAISDK` or `cloudflareTelemetry` has no
+`flush()` handle.
+
+Content is off by default. The tracing configuration accepts these content
+options: `content`, `messages`, `systemInstructions`, `tools`, `toolCalls` and
+`errors`. Each is a `boolean` or a function returning a
+boolean, read as spans are written; a callback that throws records nothing for
+that category. `messages` records model input and output messages on `chat`
+spans. `systemInstructions` records each request’s instructions on its `chat`
+span, so changes between model calls are visible within a turn.
+`errors` includes error text in failed OTLP span statuses. Both can contain
+sensitive information. `tools` records tool definitions, including descriptions and parameter
+schemas; when any content option is set, tool definitions record only type and
+name unless `tools` allows the full definition. Tool calls always record their
+tool name. `toolCalls` records tool arguments and results on `execute_tool`
+spans. `content` sets every category that is not set on its own. Precedence for
+a category is its own option, then `content`, then
+the legacy `storeMessages` or `storeTools` option where one exists, then
+`false`. The legacy `storeTools` option maps only to `toolCalls`, not to
+`tools`.
+
+To trace direct AI SDK calls, pass `tracing` to `wrapAISDK`:
+
+```ts
+import * as ai from "ai";
+import { wrapAISDK } from "agents/observability/ai";
+
+const { generateText, streamText } = wrapAISDK(ai, {
+  tracing: { exporter: env.OTLP, content: true }
+});
+```
+
+`wrapAISDK` supports AI SDK v6 and v7. Without `tracing`, it keeps writing
+Workers custom spans as before; those GenAI custom spans no longer reach the
+agent traces view.
+
+On AI SDK v7, you can use the `cloudflareTelemetry()` Telemetry integration
+instead of wrapping the namespace. Register it globally, or pass it in a call's
+`telemetry.integrations` array:
+
+```ts
+import { registerTelemetry } from "ai";
+import { cloudflareTelemetry } from "agents/observability/ai";
+
+registerTelemetry(
+  cloudflareTelemetry({
+    tracing: { exporter: env.OTLP, content: true }
+  })
+);
+```
+
+`cloudflareTelemetry` accepts the same `tracing` values and content options.
+Its legacy `storeMessages` and `storeTools` options are still accepted as
+fallbacks.
+
+To trace an `AIChatAgent` or `Think` agent's turns, set its `tracing` property:
+
+```ts
+import { AIChatAgent } from "@cloudflare/ai-chat";
+
+class ChatAgent extends AIChatAgent<Env> {
+  tracing = { exporter: this.env.OTLP, content: true };
+}
+```
+
+`Think` has the same `tracing` property. Without `tracing`, their GenAI spans
+are Workers custom spans as before and do not reach the agent traces view. When
+`onChatMessage` calls `wrapAISDK`, pass the same `tracing` value (the same
+configuration object or the same `otlpTracing()` instance) so the wrapped call
+joins the turn's span.
+
+Agent spans are in their own trace, separate from the Worker's. With Workers
+tracing on, each root span also has an anchor span in the Worker's trace, with
+the same name and a span link to the OTLP span, when the runtime supports span
+links.
+
+A Think turn gets an `invoke_agent {agent class}` operation span, `chat {model}`
+model spans, and `execute_tool {tool}` spans. By default, Think supplies its durable
 identity: `gen_ai.agent.name` is the class name, `gen_ai.agent.id` is the named
-instance, and `gen_ai.conversation.id` is the opaque Durable Object ID. These
-are defaults; `beforeTurn` can override `functionId` or the corresponding
+instance, and `gen_ai.conversation.id` is the opaque Durable Object ID. Set
+`agentName`, `agentId` or `conversationId` on `tracing` to change individual
+defaults. `beforeTurn` can override `functionId` or the corresponding
 metadata fields for applications with a different identity model. Payload
-storage is off by default. Set `storeMessages` and/or `storeTools` on the Think
-agent to opt in; these are wrapper settings, not span attributes.
+storage is off by default. Set content options on the `tracing` value to opt
+in; Think's legacy `storeMessages` and `storeTools` fields are still accepted
+as fallbacks, and `storeTools` maps only to `toolCalls`. These are wrapper
+settings, not span attributes.
 
 The Agents pages in the Cloudflare dashboard and the agent-traces API list a
 Worker's agent traces only when the Worker opts in. The opt-in is a setting of
@@ -312,21 +422,27 @@ field: "agents"`) and still deploys it.
 
 ### What an `AIChatAgent` trace shows
 
-Each call of `onChatMessage` is an `invoke_agent` span named for your class.
+Each call of `onChatMessage` is an `invoke_agent` span named for your class by default.
 It opens before the call and ends when the reply's stream ends. It carries
-`gen_ai.agent.name`, `gen_ai.agent.id` and `gen_ai.conversation.id` (the
-instance name) and the turn's `cloudflare.agents.turn.*` attributes. A stop
+`gen_ai.agent.name`, `gen_ai.agent.id`, `gen_ai.conversation.id` and the turn's
+`cloudflare.agents.turn.*` attributes. Both IDs default to the instance name.
+Set `agentName`, `agentId` or `conversationId` on `tracing` to override them. A stop
 ends it at the stop, marked `cloudflare.agents.canceled`. A turn recovered
 after a reset has one span for each attempt.
 
-In an agent that is not a sub-agent, the spans of a turn that is stopped, or
-that another message arrives during, reach an exporter with their names
-only, as on the previous release.
+With `tracing`, the GenAI spans are OTLP spans with explicit start and end
+times: a stopped turn ends at the stop, marked `cloudflare.agents.canceled`,
+and a stream that ends after the response is one complete span. Without
+`tracing`, in an agent that is not a sub-agent, the spans of a turn that is
+stopped, or that another message arrives during, reach an exporter with their
+names only, as on the previous release.
 
-When `onChatMessage` calls a wrapped `streamText` or `generateText`
-(`wrapAISDK`), that call's `chat` and `execute_tool` spans are children of
-this span, and its model, usage and finish reason are written on it. The
-wrapped call opens no `invoke_agent` span of its own.
+When `onChatMessage` calls `wrapAISDK`'s `streamText` or `generateText`, that
+call joins this span: its model, usage and finish reason are written on it, and
+the wrapped call opens no `invoke_agent` span of its own. Pass the same
+`tracing` value (the same configuration object or the same `otlpTracing()`
+instance) to `wrapAISDK` for the call's `chat` and `execute_tool` spans to be
+children of this span in the agent trace.
 
 The turn's other work is grouped under spans that are not GenAI operations.
 Each carries `cloudflare.agents.component` set to `ai_chat`.
@@ -341,70 +457,64 @@ Each carries `cloudflare.agents.component` set to `ai_chat`.
 
 ### What a Think trace shows
 
-Beside the `invoke_agent`, `chat` and `execute_tool` spans, Think groups its
-own work under spans that are not GenAI operations. Each carries
-`cloudflare.agents.component` set to `think`.
-
-- **A turn.** A `prepare_agent` span, with the turn's
-  `cloudflare.agents.turn.*` attributes, covers building the turn before its
-  `invoke_agent` span opens. When the turn called tools, the `invoke_agent`
-  span carries `cloudflare.agents.tool.count`. It also carries the token
-  details the model reported, summed over the turn's model calls
-  (`gen_ai.usage.cache_creation.input_tokens`,
-  `gen_ai.usage.cache_read.input_tokens` and
-  `gen_ai.usage.reasoning.output_tokens`). When a turn is stopped, its span ends
-  at the stop. In an agent that is not a sub-agent, the stopped turn's
-  spans reach an exporter with their names only, as on the previous release.
-- **A chat request.** As for `AIChatAgent`, a request from a client is
-  accepted inside `chat_interaction`. Think stores the request's messages as
-  its turn starts, inside `persist_incoming_messages`, and each attempt of
-  the turn then runs inside `chat_turn`, with the `invoke_agent` span and
-  `persist_chat_result` (the store of the reply) under it. These carry the
-  turn's `cloudflare.agents.turn.*` attributes.
-- **A submission.** `submitMessages()` accepts inside `chat_submission`, with
-  `accept_chat_submission` under it. The submission's run is a `chat_submission`
-  span with `execute_chat_submission` under it.
-- **A start.** `think_start` covers Think's start. Under it, in order:
-  `initialize_think_session`, `hydrate_think_session`, `initialize_think_chat`,
-  the Agent's own `agent_start` (which has no `think` component attribute),
-  `recover_think_durable_work` and `reconcile_think_schedules`.
+Think records one `invoke_agent` per turn attempt, with `chat` and
+`execute_tool` children. It does not create separate spans for startup,
+submission, preparation or message storage. The operation carries
+`cloudflare.agents.turn.*` attributes and, when tools ran,
+`cloudflare.agents.tool.count`. It sums the model calls' reported token
+details (`gen_ai.usage.cache_creation.input_tokens`,
+`gen_ai.usage.cache_read.input_tokens` and
+`gen_ai.usage.reasoning.output_tokens`). A stopped turn's span ends at the stop.
 
 ### Limits of a chat trace
 
+These limits describe the native custom spans the agent records when `tracing`
+is not set. With `tracing`, the GenAI spans are OTLP spans: they keep their
+attributes and are not marked `cloudflare.agents.span.truncated`, and a stopped
+turn's `invoke_agent` span is exported with `cloudflare.agents.canceled`. The
+grouping spans specific to `AIChatAgent` remain native custom spans.
+
 - **The tree of a turn.** On `AIChatAgent`, a request from a client gives
   `chat_interaction`, with `chat_turn` under it and the turn's other spans
-  under `chat_turn`. On Think, `prepare_agent` and `chat_turn` are both
-  directly under `chat_interaction`, and so is `persist_incoming_messages`
-  when the turn stores messages the request brought: `prepare_agent` is beside
-  `chat_turn`, not under it.
-- **A turn cut at a root.** In an agent that is not a sub-agent, a later
-  message from a client (such as a stop, or a request from a second tab) cuts the
-  running turn's spans: they reach an exporter with their names only, and the
-  turn has no `persist_chat_result` span. A stopped `AIChatAgent` turn at a
-  root is not listed in the Agents pages of the dashboard. In a sub-agent the
-  same turns are exported whole, with the turn's attributes, and a stopped
-  turn is marked `cloudflare.agents.canceled`.
+  under `chat_turn`.
+- **A turn cut at a root.** Without `tracing`, in an agent that is not a
+  sub-agent, a later message from a client (such as a stop, or a request from a
+  second tab) cuts the running turn's spans: they reach an exporter with their
+  names only. On `AIChatAgent`, the turn has no `persist_chat_result` span. A stopped
+  `AIChatAgent` turn at a root is not listed in the Agents pages of the
+  dashboard. In a sub-agent the same turns are exported whole, with the turn's
+  attributes, and a stopped turn is marked `cloudflare.agents.canceled`.
 - **`chat_turn` at a root.** On an `AIChatAgent` that is not a sub-agent, the
-  `chat_turn` of a turn that starts as a client's request is accepted ends
-  at that acceptance, and is marked `cloudflare.agents.span.truncated` =
-  `true`. Its
-  `invoke_agent` child runs on and keeps its attributes. The `chat_turn` of a
-  continuation is not truncated.
+  `chat_turn` of a turn that starts as a client's request is accepted ends at
+  that acceptance, and is marked `cloudflare.agents.span.truncated` = `true`.
+  Its `invoke_agent` child runs on and keeps its attributes. The `chat_turn` of
+  a continuation is not truncated.
 
 ### AI SDK v6 and v7
 
-Wrap the SDK namespace and call the wrapped functions:
+Create the tracing, wrap the SDK namespace, and call the wrapped functions. In
+a plain Worker, create the tracing yourself so you can flush it:
 
 ```ts
 import * as ai from "ai";
+import { otlpTracing } from "agents/observability";
 import { wrapAISDK } from "agents/observability/ai";
 
-const { generateText, streamText } = wrapAISDK(ai);
+const tracing = otlpTracing({ exporter: env.OTLP, content: true });
+const { generateText, streamText } = wrapAISDK(ai, { tracing });
+
+// After the work that ends spans, in a plain Worker:
+ctx.waitUntil(tracing.flush());
 ```
 
+Inside an Agent, you can pass a configuration object such as
+`{ exporter: this.env.OTLP, content: true }` directly instead; it flushes under
+`ctx.waitUntil` automatically.
+
 `wrapAISDK` supports AI SDK v6 and v7. It instruments `generateText`,
-`streamText`, `generateObject`, and `streamObject`. You do not need to register a
-telemetry integration for Agents tracing on AI SDK v7.
+`streamText`, `generateObject`, and `streamObject`. You do not need to register
+a telemetry integration for Agents tracing on AI SDK v7 when you use
+`wrapAISDK`.
 
 Span names use `{operation} {target}` and fall back to the bare operation past
 64 UTF-8 bytes; the full target remains on its semantic attribute. A model
@@ -418,18 +528,32 @@ They never remain open while waiting for a human across invocations. Stream
 spans close on completion, cancellation, an in-band error, or early consumer
 return. Async-generator tools stay open until iteration ends.
 
-Pass `storeMessages: true` to write full input/output message arrays to `chat`.
-The JSON follows the OpenTelemetry GenAI schemas: messages use `{ role, parts }`,
-text and reasoning parts use `{ type, content }`, tool parts use `tool_call` /
-`tool_call_response`, and every output message includes `finish_reason`. Pass
-`storeTools: true` to write tool arguments and results to `execute_tool`:
+Set content options on `tracing` to record payloads. `messages: true` writes
+input/output message arrays to `chat`; tool call arguments and results inside
+those messages are included only when `toolCalls` records them. `tools: true`
+writes full tool definitions to `chat` (when any content option is set,
+definitions record only type and name unless `tools` allows them; tool calls
+always record their tool name). `toolCalls: true` writes tool arguments and
+results to `execute_tool`. `content: true` enables all five categories, including
+system instructions and error text. Each option is a
+boolean or a function returning a boolean, read as spans are written. Legacy
+`storeMessages` and `storeTools` options on `wrapAISDK` are still accepted as
+fallbacks, with `storeTools` mapping only to `toolCalls`.
 
 ```ts
 const traced = wrapAISDK(ai, {
-  storeMessages: true,
-  storeTools: true
+  tracing: {
+    exporter: env.OTLP,
+    content: true,
+    systemInstructions: false,
+    errors: false
+  }
 });
 ```
+
+The JSON follows the OpenTelemetry GenAI schemas: messages use `{ role, parts }`,
+text and reasoning parts use `{ type, content }`, tool parts use `tool_call` /
+`tool_call_response`, and every output message includes `finish_reason`.
 
 When a gateway-backed provider exposes its AI Gateway log ID through response
 headers, provider metadata, or the Workers AI binding, the corresponding
@@ -438,6 +562,26 @@ when no actual response exposes an ID; the wrapper does not infer one or make an
 extra request.
 
 ### Identity
+
+Set identity once on the tracing configuration or `otlpTracing()` instance
+you pass to `wrapAISDK`, `cloudflareTelemetry`, Think or `AIChatAgent`:
+
+```ts
+const tracing = otlpTracing({
+  exporter: env.OTLP,
+  agentName: "booking-agent",
+  agentId: "asst_123",
+  conversationId: session.id
+});
+const { generateText } = wrapAISDK(ai, { tracing });
+```
+
+All three fields are optional. `agentName` names a kind of agent, `agentId`
+identifies an instance and `conversationId` groups related calls. Each field
+is resolved independently: per-call identity overrides the configured value,
+which overrides the host default. The defaults apply to model and tool spans
+as well as the operation. For a stateless call, omit `conversationId`. Do not
+share a fixed conversation ID across unrelated requests.
 
 The AI SDK's canonical OpenTelemetry integration maps `functionId` to
 `gen_ai.agent.name`. For direct `wrapAISDK` calls, `functionId` should therefore
@@ -454,7 +598,12 @@ gen_ai.agent.id        = this.name
 gen_ai.conversation.id = this.ctx.id.toString()
 ```
 
-For direct v6 wrapper calls, supply identity explicitly:
+When an AI SDK call joins an `AIChatAgent` turn, its model and tool spans
+inherit the turn's agent name, agent ID and conversation ID unless the call
+supplies its own values. The Agents overview aggregates model calls, so
+identity on the root span alone is not enough.
+
+To override defaults for one call in AI SDK v6:
 
 ```ts
 await generateText({
@@ -472,7 +621,7 @@ await generateText({
 });
 ```
 
-AI SDK v7 has no telemetry metadata bag. Put additional identity in
+AI SDK v7 has no telemetry metadata bag. Put per-call identity in
 `runtimeContext` and explicitly include those fields:
 
 ```ts
@@ -480,11 +629,13 @@ await generateText({
   model,
   prompt: "...",
   runtimeContext: {
+    agentId: "asst_123",
     conversationId: "conversation-123"
   },
   telemetry: {
     functionId: "booking-agent",
     includeRuntimeContext: {
+      agentId: true,
       conversationId: true
     }
   }
@@ -513,9 +664,11 @@ await generateText({
 | `gen_ai.tool.name`, `gen_ai.tool.type`, `gen_ai.tool.call.id`                      | Tool identity; call ID also correlates approval lifecycle segments                           |
 | `cloudflare.agents.tool.approval.state`                                            | Approval lifecycle segment: `requested`, `approved`, or `denied`                             |
 | `gen_ai.input.messages`, `gen_ai.output.messages`                                  | Opt-in OTel-schema model messages on `chat`, including tool parts and output finish reasons  |
+| `gen_ai.system_instructions`                                                       | Opt-in system instruction text parts on `chat`                                               |
+| `gen_ai.tool.definitions`                                                          | Opt-in full tool definitions on `chat`                                                       |
 | `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`                            | Opt-in tool arguments/results on `execute_tool`                                              |
 | `user.id`                                                                          | Explicit v6 metadata key `user.id`                                                           |
-| `error.type`                                                                       | Low-cardinality error class; raw error messages are never recorded                           |
+| `error.type`                                                                       | Low-cardinality error class, independent of `errors`                                         |
 
 The wrapper also emits a small vendor namespace where no standard equivalent
 exists:
@@ -534,33 +687,43 @@ exists:
 | `cloudflare.agents.canceled`                                                            | Recognized cancellation, not a failure                                  |
 | `cloudflare.agents.span.truncated`                                                      | Span closed by its invocation ending before the work finished           |
 
-`gen_ai.response.finish_reasons` and `gen_ai.request.stop_sequences` are arrays
-in OTel. Workers' custom `Span.setAttribute` currently accepts only a string,
-number, or boolean, so the wrapper omits those attributes rather than placing
-JSON text under an array-typed key. Failures emit `error.type` and, on runtimes
-with `Span.setStatus()` (the 2026-10-26 release or later), set span status
-`error` without a description. Status is span state, exported to OpenTelemetry
-destinations, not an attribute; the raw error message is never recorded.
-Cancellations leave the status unset.
+List-valued attributes such as `gen_ai.response.finish_reasons` are written as
+lists on OTLP spans and as JSON strings on native custom spans, whose
+`Span.setAttribute` accepts only a string, number, or boolean. Failures emit
+`error.type`. Native spans on runtimes with `Span.setStatus()` (the 2026-10-26
+release or later) set span status `error` without a description; OTLP spans
+always set error status on failure. With `errors: true`, the OTLP status also
+includes up to 500 characters of error text, not a stack trace. Cancellations
+leave the status unset.
 
 ### Context and safety
 
-Payload storage is explicit and off by default. `storeMessages` writes only
-`gen_ai.input.messages` / `gen_ai.output.messages` on `chat`; when the message
-attribute exceeds its budget, the wrapper repeatedly drops the oldest
-unprotected message (index 2), preserving the first two messages and newest
-tail. `storeTools` writes only `gen_ai.tool.call.arguments` /
-`gen_ai.tool.call.result` on `execute_tool`. The flags themselves are never
-written to telemetry metadata or spans.
+Payload storage is explicit and off by default. With the new recording options,
+`messages` excludes system and developer instructions. Set `systemInstructions`
+to record them in `gen_ai.system_instructions` independently. Legacy
+`storeMessages` alone keeps the original prompt format, which may include
+system messages. `messages` writes only
+`gen_ai.input.messages` / `gen_ai.output.messages` on `chat`; `tools` writes
+only `gen_ai.tool.definitions` on `chat`; `toolCalls` writes only
+`gen_ai.tool.call.arguments` / `gen_ai.tool.call.result` on `execute_tool`.
+When a content attribute exceeds its budget, the wrapper drops messages from
+the middle, preserving the first messages and the newest tail, and records
+omission markers when it cuts messages or tool definitions. OTLP spans fit
+content to the span budget and write list attributes as lists; native custom
+spans keep the 28 KiB per-attribute limit and scalar attributes. The tracing
+content options follow the precedence described above, and legacy
+`storeMessages`/`storeTools` map to `messages`/`toolCalls`. The flags themselves
+are never written to telemetry metadata or spans.
 
-System instructions that the AI SDK presents to the model as a system-role chat
-message remain in `gen_ai.input.messages`, which OTel explicitly permits for
-instructions that are part of chat history. The wrapper does not separately
-copy the raw `system` parameter into `gen_ai.system_instructions`. Schemas,
-request headers, provider options, and raw error messages are never recorded.
-The optional AI Gateway reference is a bounded opaque log ID; response headers
-and provider metadata themselves are not recorded. Metadata and context values
-must be scalar; objects and arrays are dropped.
+The wrapper extracts instruction text from the effective prompt or the AI SDK's
+separate instructions field. The same instructions are not copied into both
+attributes. Tool schemas require `tools`. Set `errors: false` to omit error
+descriptions from OTLP status and typed tool errors from recorded messages.
+These options cannot remove sensitive text that the model repeats in a reply.
+Request headers and provider options are not recorded. The optional AI Gateway
+reference is a bounded opaque log ID; response headers and provider metadata
+themselves are not recorded. Metadata and context values must be scalar; objects
+and arrays are dropped.
 
 For v6, only `experimental_context` exists. Configure its allowlist on the
 wrapper:
@@ -602,7 +765,7 @@ filtering reduces accidental exposure; it is not a security boundary.
 
 ## Pi tracing
 
-`agents/observability/pi` traces a [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) `Harness` as [OpenTelemetry GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), built from Pi's own telemetry, and sends them to an OTLP sink such as the `otlp` binding. It is experimental. With `PiHarness`, set its `tracing` option instead (refer to [Trace runs](./harnesses/pi.md#trace-runs)): the harness fills in the identity and flushes for you.
+`agents/observability/pi` traces a [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) `Harness` as [OpenTelemetry GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), built from Pi's own telemetry, and sends them to an OTLP sink such as the `otlp` binding. It is experimental. With `PiHarness`, set its `tracing` option instead (refer to [Trace runs](./harnesses/pi.md#trace-runs)): the harness fills in the identity and flushes for you. Pi's tracing options are unchanged by the AI SDK tracing migration; refer to [Migrating AI SDK tracing to the OTLP binding](./migration-to-otlp-tracing-pi.md).
 
 To trace a `Harness` you open yourself, pass its options through `instrument` and flush after the work:
 

@@ -460,6 +460,8 @@ With `keep`, the kept inputs are not work to Pi: its `wake()` counts tasks, not 
 
 ## Trace runs
 
+For the Worker binding and dashboard setup, see [Trace your first agent turn](../getting-started-with-tracing.md).
+
 Set `tracing` to send Pi's runs to an OpenTelemetry backend as [GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), and pass the factory's options through `instrument`:
 
 ```ts
@@ -475,7 +477,7 @@ harness = new PiHarness({
 });
 ```
 
-`exporter` is required: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` from `agents/observability/pi` in tests. If `tracing` is set but the factory does not use `instrument`, nothing is traced, and the harness logs a warning.
+`exporter` is required: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` from `agents/observability/pi` in tests. If `tracing` is set but the factory does not use `instrument`, nothing is traced, and the harness logs a warning. Pi's tracing options are unchanged by the AI SDK tracing migration; refer to [Migrating AI SDK tracing to the OTLP binding](../migration-to-otlp-tracing-pi.md).
 
 Each run is one `invoke_agent` span, with a `chat` span for each model request and an `execute_tool` span for each tool call. A subagent's run nests under the tool call that started it. A run that the object's eviction or a crash interrupts keeps its trace: the object that resumes it continues the same spans. Token usage and cost are on the `chat` spans. The harness sends spans in the background and flushes them as each step of its job ends, so you do not call `flush()`.
 
