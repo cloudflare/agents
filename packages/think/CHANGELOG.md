@@ -1,5 +1,11 @@
 # @cloudflare/think
 
+## 0.25.3
+
+### Patch Changes
+
+- [#4085](https://github.com/cloudflare/agents/pull/4085) [`2198c75`](https://github.com/cloudflare/agents/commit/2198c75c29ac3219d3ade1cc0fa2aacf74a9cf83) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `approveExecution()` and `rejectExecution()` throw `Error("Connection is readonly")` when called from a readonly connection, as `setState()` does, and the call stays pending. See [Readonly connections](https://developers.cloudflare.com/agents/agent-class/readonly-connections/).
+
 ## 0.25.2
 
 ### Patch Changes

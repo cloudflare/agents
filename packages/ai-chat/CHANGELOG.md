@@ -1,5 +1,11 @@
 # @cloudflare/ai-chat
 
+## 0.12.7
+
+### Patch Changes
+
+- [#4083](https://github.com/cloudflare/agents/pull/4083) [`ddeafed`](https://github.com/cloudflare/agents/commit/ddeafedcc9878ba36f7ad63342d4872ab2c73a5d) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `AIChatAgent` stores only the tool calls its model made: a call a client's chat request or pushed transcript adds is left out while open, a tool part without a string `toolCallId` is left out, and a stored call keeps its tool, its input and an approval answer it already has, while a client can still give a held call its result. See [Reconcile tool calls across transcript updates](https://developers.cloudflare.com/agents/agent-class/communication-channels/chat/chat-agents/#reconcile-tool-calls-across-transcript-updates).
+
 ## 0.12.6
 
 ### Patch Changes
