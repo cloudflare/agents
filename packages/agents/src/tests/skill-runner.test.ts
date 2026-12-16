@@ -79,6 +79,23 @@ describe("skill script runner", () => {
     ).rejects.toThrow("before failure");
   });
 
+  it("surfaces script failures with an empty error message", async () => {
+    const runner = createRunner({
+      loader: env.LOADER
+    });
+
+    await expect(
+      runner.run({
+        skill: testSkill("broken", "Broken skill.", "Run broken script."),
+        path: "scripts/broken.js",
+        input: {},
+        source: `export default async function run() {
+  throw "";
+}`
+      })
+    ).rejects.toThrow();
+  });
+
   it("requires a default-exported function for JS/TS scripts", async () => {
     const runner = createRunner({
       loader: env.LOADER

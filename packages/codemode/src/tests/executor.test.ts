@@ -58,6 +58,18 @@ describe("ToolDispatcher", () => {
     expect(data.error).toBe("something broke");
   });
 
+  it("should report the error name when a tool throws an empty message", async () => {
+    const dispatcher = new ToolDispatcher({
+      broken: async () => {
+        throw new Error("");
+      }
+    });
+
+    const data = JSON.parse(await dispatcher.call("broken", "{}"));
+
+    expect(data.error).toBe("Error");
+  });
+
   it("should dispatch omitted args as no arguments", async () => {
     const noArgs = vi.fn(async (...args: unknown[]) => args);
     const fns: ToolFns = { noArgs };
@@ -86,6 +98,45 @@ describe("ToolDispatcher", () => {
 });
 
 describe("DynamicWorkerExecutor", () => {
+  it("should report an error thrown with an empty message", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const failed = await executor.execute(
+      'async () => { throw new Error(""); }',
+      [codemodeProvider({})]
+    );
+    expect(failed.error).toBe("Error");
+    const ok = await executor.execute("async () => { return undefined; }", [
+      codemodeProvider({})
+    ]);
+    expect(ok.error).toBeUndefined();
+  });
+
+  it("should report an empty string thrown by code", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const result = await executor.execute('async () => { throw ""; }', [
+      codemodeProvider({})
+    ]);
+    expect(result.error).toBe("");
+  });
+
+  it("should fail the run when a tool throws an empty message", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    for (const thrown of [new Error(""), ""]) {
+      const result = await executor.execute(
+        'async () => { const v = await codemode.boom({}); return { got: v === undefined ? "undefined" : v }; }',
+        [
+          codemodeProvider({
+            boom: async () => {
+              throw thrown;
+            }
+          })
+        ]
+      );
+      expect(result.result).toBeUndefined();
+      expect(result.error).toBe("Error");
+    }
+  });
+
   it("should execute simple code that returns a value", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
 
