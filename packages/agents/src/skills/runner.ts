@@ -1020,7 +1020,7 @@ async function runJavaScriptScript(
     resolveProvider(hostProvider(bridge))
   ]);
 
-  if (result.error) {
+  if (result.error !== undefined) {
     const logs = result.logs?.length
       ? `\n\nConsole output:\n${result.logs.join("\n")}`
       : "";
