@@ -505,7 +505,7 @@ export class DynamicWorkerExecutor implements Executor {
       ...preludeInits,
       "",
       "    try {",
-      "      const result = await Promise.race([",
+      "      const __result = await Promise.race([",
       "        ("
     ]
       .concat([normalized])
@@ -515,7 +515,7 @@ export class DynamicWorkerExecutor implements Executor {
           timeoutMs +
           "))",
         "      ]);",
-        "      return { result, logs: __logs };",
+        "      return { result: __result, logs: __logs };",
         "    } catch (err) {",
         "      return { result: undefined, error: err instanceof Error ? err.message : String(err), logs: __logs };",
         "    }",
