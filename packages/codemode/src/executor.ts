@@ -612,7 +612,7 @@ export class DynamicWorkerExecutor implements Executor {
           connectorBindings
         );
 
-        if (response.error) {
+        if (response.error !== undefined) {
           return {
             result: undefined,
             error: response.error,

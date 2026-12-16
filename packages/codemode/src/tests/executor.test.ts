@@ -86,6 +86,19 @@ describe("ToolDispatcher", () => {
 });
 
 describe("DynamicWorkerExecutor", () => {
+  it("should report an error thrown with an empty message", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const failed = await executor.execute(
+      'async () => { throw new Error(""); }',
+      [codemodeProvider({})]
+    );
+    expect(failed.error).toBe("");
+    const ok = await executor.execute("async () => { return undefined; }", [
+      codemodeProvider({})
+    ]);
+    expect(ok.error).toBeUndefined();
+  });
+
   it("should execute simple code that returns a value", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
 
