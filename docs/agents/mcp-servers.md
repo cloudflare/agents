@@ -5,10 +5,10 @@ Build an MCP server on Workers with `createMcpHandler` from `agents/mcp/server` 
 ## Install
 
 ```sh
-pnpm add agents @modelcontextprotocol/server@2.4.0 zod
+pnpm add agents @modelcontextprotocol/server@^2.4.0 zod
 ```
 
-`@modelcontextprotocol/server` is an optional peer dependency of `agents`, so your package manager does not install it for you. Use the exact version required by your installed Agents release.
+`@modelcontextprotocol/server` is an optional peer dependency of `agents`, so your package manager does not install it for you. Any 2.x release from 2.4.0 works.
 
 Upgrading a server that uses `McpAgent`? See [Upgrading an existing `McpAgent` server](#upgrading-an-existing-mcpagent-server).
 
