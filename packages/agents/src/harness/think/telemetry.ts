@@ -4,7 +4,77 @@
  * `beforeTurn` win.
  */
 
-import type { streamText } from "ai";
+import { wrapLanguageModel, type streamText } from "ai";
+import {
+  openAISDKOperation,
+  type AISDKOperationTrace
+} from "../../observability/ai/wrapper/wrap";
+import { tracer as nativeTracer } from "../../observability/tracing/cloudflare";
+import type { AgentTracer } from "../../observability/tracing/tracer";
+import { newSpanId, newTraceId, SpanKind } from "../../observability/otlp/otlp";
+import { spansForTracer } from "../../observability/otlp/tracing";
+import type { ThinkTracing } from "./types";
+
+export type TurnIdentity = {
+  readonly traceId: string;
+  readonly spanId: string;
+  readonly parentSpanId?: string;
+  readonly startTime: number;
+};
+
+export type TurnOperation = AISDKOperationTrace & {
+  readonly identity?: TurnIdentity;
+};
+
+/** A turn can only resume when the host still uses OTLP. */
+export function canResumeTurn(tracing?: ThinkTracing): boolean {
+  return !!tracing?.tracer && spansForTracer(tracing.tracer) !== undefined;
+}
+
+export function openTurnTrace(
+  tracing: ThinkTracing | undefined,
+  telemetry: Record<string, unknown>,
+  kept?: TurnIdentity
+): TurnOperation {
+  const tracer = tracing?.tracer ?? nativeTracer;
+  const spans = spansForTracer(tracer);
+  const open = (tracer: AgentTracer) =>
+    openAISDKOperation(
+      { wrapLanguageModel },
+      {
+        tracer,
+        options: {
+          ...tracing?.recording,
+          storeMessages: tracing?.storeMessages,
+          storeTools: tracing?.storeTools
+        }
+      },
+      // SAFETY: only the telemetry settings used to name the operation.
+      telemetry as never
+    );
+  if (!spans) return open(tracer);
+
+  const parent = spans.current();
+  const identity = kept ?? {
+    traceId: parent?.traceId ?? newTraceId(),
+    spanId: newSpanId(),
+    parentSpanId: parent?.spanId,
+    startTime: Date.now()
+  };
+  // Only the operation gets the turn's identity. Its model and tool calls
+  // use the original tracer, including its current span and native anchor.
+  const adapter: AgentTracer = {
+    ...tracer,
+    openSpan(name, attributes, activate) {
+      adapter.openSpan = tracer.openSpan;
+      return spans.open(
+        { ...identity, name, attributes, kind: SpanKind.INTERNAL },
+        activate
+      );
+    }
+  };
+  return { ...open(adapter), identity };
+}
 
 /** @internal */
 type TurnTelemetrySettings = Parameters<
