@@ -58,6 +58,315 @@
         "react/globals": "off",
         "react/immutability": "off"
       }
+    },
+    {
+      // An override's no-restricted-imports replaces the options of earlier
+      // ones for the files it matches (the last match wins), so each one below
+      // repeats the @cloudflare/shell ban and the bans of the broader globs.
+      "files": ["packages/agents/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/agents/src/harness/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "name": "workers-ai-provider",
+                "allowTypeImports": true,
+                "message": "A harness under packages/agents/src/harness/ must not eagerly import workers-ai-provider: the application picks and imports its own AI SDK provider (design/rfc-harness-model-provider-boundary.md). A type-only import is fine."
+              },
+              {
+                "name": "@earendil-works/pi-ai/providers/all",
+                "message": "A harness under packages/agents/src/harness/ must not import every pi-ai provider family (@earendil-works/pi-ai/providers/all): import the one provider module it needs, or take models from agents/models/pi-ai (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/agents/src/models/pi-ai/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "name": "ai",
+                "message": "packages/agents/src/models/pi-ai/ (agents/models/pi-ai) must not import the AI SDK (ai, @ai-sdk/*, workers-ai-provider): Pi takes native pi-ai models, and AI SDK models belong in agents/models/ai-sdk (design/rfc-harness-model-provider-boundary.md)."
+              },
+              {
+                "name": "workers-ai-provider",
+                "message": "packages/agents/src/models/pi-ai/ (agents/models/pi-ai) must not import the AI SDK (ai, @ai-sdk/*, workers-ai-provider): Pi takes native pi-ai models, and AI SDK models belong in agents/models/ai-sdk (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "group": ["ai/**", "@ai-sdk/**"],
+                "message": "packages/agents/src/models/pi-ai/ (agents/models/pi-ai) must not import the AI SDK (ai, @ai-sdk/*, workers-ai-provider): Pi takes native pi-ai models, and AI SDK models belong in agents/models/ai-sdk (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/agents/src/experimental/channels/index.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "group": [
+                  "./slack",
+                  "./slack/**",
+                  "./telegram",
+                  "./telegram/**",
+                  "./email",
+                  "./email/**",
+                  "./web",
+                  "./web/**"
+                ],
+                "message": "packages/agents/src/experimental/channels/index.ts must not re-export or import an individual channel (Slack, Telegram, Email, Web): each has its own subpath export, so importing the channels core does not load every channel's code."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Baseline: these files predate the self-import ban and import the
+      // Connection type from "agents", so here the ban allows type imports
+      // only. Remove a file from this list once it imports by relative path.
+      "files": [
+        "packages/agents/src/chat/chat-functions.ts",
+        "packages/agents/src/chat/chat-host.ts",
+        "packages/agents/src/chat/replay-frames.ts",
+        "packages/agents/src/chat/reply-stream.ts",
+        "packages/agents/src/chat/stream-rows.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "name": "agents",
+                "allowTypeImports": true,
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": ["agents/**"],
+                "allowTypeImports": true,
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/agents/src/tests/**",
+        "packages/agents/src/tests-d/**",
+        "packages/agents/src/*-tests/**",
+        "packages/agents/src/**/tests/**",
+        "packages/agents/src/**/__tests__/**",
+        "packages/agents/src/**/*.test.ts",
+        "packages/agents/src/**/*.test.tsx",
+        "packages/agents/src/**/*.test-d.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": [
+                  "**/lifecycle",
+                  "**/lifecycle/**",
+                  "agents/lifecycle",
+                  "agents/lifecycle/**"
+                ],
+                "importNames": ["bindLifecycleCapability"],
+                "message": "Tests must not call bindLifecycleCapability to give a capability fake LifecycleServices: install it with a real Lifecycle on a Durable Object (withCapabilityHarness in src/tests/shared/, or a harness object in src/tests/capabilities/); fakes drift from Lifecycle semantics."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/agents/src/tests/capabilities/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "name": "cloudflare:test",
+                "message": "src/tests/capabilities/ is part of the shared test worker, which the React tests boot outside the vitest pool under wrangler dev, so nothing here may import cloudflare:test: put drivers that need it in src/tests/shared/."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": [
+                  "**/lifecycle",
+                  "**/lifecycle/**",
+                  "agents/lifecycle",
+                  "agents/lifecycle/**"
+                ],
+                "importNames": ["bindLifecycleCapability"],
+                "message": "Tests must not call bindLifecycleCapability to give a capability fake LifecycleServices: install it with a real Lifecycle on a Durable Object (withCapabilityHarness in src/tests/shared/, or a harness object in src/tests/capabilities/); fakes drift from Lifecycle semantics."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["examples/next/harnesses/codex/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@cloudflare/shell",
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "name": "@earendil-works/pi-ai",
+                "message": "The Codex harness takes AI SDK LanguageModelV4 models and must not import pi-ai (@earendil-works/pi-ai or agents/models/pi-ai) (design/rfc-harness-model-provider-boundary.md)."
+              },
+              {
+                "name": "agents/models/pi-ai",
+                "message": "The Codex harness takes AI SDK LanguageModelV4 models and must not import pi-ai (@earendil-works/pi-ai or agents/models/pi-ai) (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@cloudflare/shell/**"],
+                "message": "@cloudflare/shell is removed from this repository (its last source is the git tag @cloudflare/shell@0.5.0): give an agent a Workspace from @cloudflare/computer instead."
+              },
+              {
+                "group": ["@earendil-works/pi-ai/**"],
+                "message": "The Codex harness takes AI SDK LanguageModelV4 models and must not import pi-ai (@earendil-works/pi-ai or agents/models/pi-ai) (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }
