@@ -13,6 +13,7 @@ import {
   isOTLPSpanHandle,
   setErrorRecording,
   resolveTracing,
+  type OTLPSpanHandle,
   type TracingConfig
 } from "../../otlp/tracing";
 import {
@@ -23,7 +24,11 @@ import {
 import type { SemanticContext } from "../../genai/telemetry";
 import { writeSpanAttributes } from "../../tracing/tracer";
 import type { TraceAttributes } from "../../tracing/tracer";
-import type { AgentSpan, AgentTracer } from "../../tracing/tracer";
+import type {
+  AgentSpan,
+  AgentTracer,
+  SpanIdentity
+} from "../../tracing/tracer";
 import {
   extractModelInfo,
   extractRequestSummary,
@@ -161,6 +166,12 @@ export type AISDKOperationTrace = {
   readonly context?: SemanticContext;
   /** Whether anything is listening: a host can skip work only a span needs. */
   readonly traced: boolean;
+  /**
+   * The span's IDs and start time, on an OTLP span: what a host keeps to
+   * open the same span in a later invocation (`openAISDKOperation`'s
+   * `resumes`). Absent on native tracing, which can't set IDs.
+   */
+  readonly identity?: SpanIdentity;
   /** Run `work` with the operation span active: what it traces is a child. */
   run<R>(work: () => R): R;
   /** `model` with each call traced as a `chat` span. */
@@ -203,12 +214,15 @@ export type AISDKOperationTrace = {
  * from {@link createAISDKWrapper}. The span is named from `params` (the
  * agent's name in its telemetry settings) and described from them; a host
  * that opens it before its first model call describes it again then
- * (`describe`). The caller MUST call `finish` or `fail`.
+ * (`describe`). The caller MUST call `finish` or `fail`, unless the work goes
+ * on in a later invocation: that one opens the span again with `resumes`
+ * (the `identity` this one had), and ends it, so the operation is one span.
  */
 export function openAISDKOperation(
   ai: Record<string, unknown>,
   instrumentation: AISDKWrapperInstrumentation,
-  params: AISDKCallParams
+  params: AISDKCallParams,
+  resumes?: SpanIdentity
 ): AISDKOperationTrace {
   const operationName: AISDKOperationName = "streamText";
   const wrapLanguageModel = readWrapLanguageModel(ai);
@@ -257,6 +271,9 @@ export function openAISDKOperation(
       const counted = new Map<string, number>();
       return {
         traced: true,
+        ...(isOTLPSpanHandle(operationSpan) && {
+          identity: identityOf(operationSpan)
+        }),
         context,
         run: (work) => active(work),
         model: <M>(model: M): M =>
@@ -319,8 +336,17 @@ export function openAISDKOperation(
           operationSpan.fail(cause);
         }
       };
-    }
+    },
+    resumes && { resumes }
   );
+}
+
+function identityOf(span: OTLPSpanHandle): SpanIdentity {
+  return {
+    traceId: span.traceId,
+    spanId: span.spanId,
+    startTime: span.startTime
+  };
 }
 
 function readWrapLanguageModel(

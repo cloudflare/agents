@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { getAgentByName } from "../../../index";
 import type { ModelMessage } from "ai";
 import type { ThinkHarnessTestObject } from "./worker";
+import type { ExportedSpan } from "../../../observability";
 import { storedHeldAnswers, storeHeldAnswer } from "../../../chat/chat-host";
 
 function fresh(
@@ -3900,6 +3901,133 @@ describe("ThinkHarness: a reply that waits", () => {
 });
 
 describe("ThinkHarness: tracing", () => {
+  /** The OTLP spans of one turn, by operation, checked to be one trace. */
+  function oneTurn(spans: readonly ExportedSpan[]) {
+    const of = (operation: string) =>
+      spans.filter(
+        (span) => span.attributes["gen_ai.operation.name"] === operation
+      );
+    const [turn, ...more] = of("invoke_agent");
+    expect(more).toEqual([]);
+    if (!turn) throw new Error("Missing invoke_agent span");
+    expect(turn.parentSpanId).toBeUndefined();
+    expect(new Set(spans.map((span) => span.traceId))).toEqual(
+      new Set([turn?.traceId])
+    );
+    return { turn, of };
+  }
+
+  it("ends the original span as failed when recovery declines before inference", async () => {
+    const stub = fresh();
+    await stub.useOTLPTracing();
+    await stub.answerRecovery({ continue: false });
+    const receipt = await stub.submit("transient then gate-safe");
+    expect((await stub.wait(receipt.operationId)).status).toBe("unanswered");
+    const { turn, of } = oneTurn(await stub.otlpSpans());
+    expect(turn.status.code).toBe(2);
+    expect(of("chat")[0].parentSpanId).toBe(turn.spanId);
+  });
+
+  it("fails the original span when recovery gives up after multiple attempts", async () => {
+    const stub = fresh();
+    await stub.useOTLPTracing();
+    await stub.setStallTimeout(50);
+    await stub.abandonRecoveryAt(2);
+    const receipt = await stub.submit("stall empty, then in input");
+    expect((await stub.wait(receipt.operationId)).status).toBe("unanswered");
+    const { turn } = oneTurn(await stub.otlpSpans());
+    expect(turn.status.code).toBe(2);
+  });
+
+  it("ends the original span when stopped between attempts", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.useOTLPTracing();
+    const receipt = await stub.submit("compose gate");
+    await stub.gateStarted(1);
+    await stub.flushTracing();
+    stub = await crash(name);
+    await stub.abort(receipt.operationId);
+    await stub.wait(receipt.operationId);
+    const { turn } = oneTurn(await stub.otlpSpans());
+    expect(turn.attributes["cloudflare.agents.canceled"]).toBe(true);
+  });
+
+  it("starts separate traces for approvals, explicit continuations and new prompts", async () => {
+    const stub = fresh();
+    await stub.useOTLPTracing();
+    await stub.prompt("compose key order");
+    const [call] = await stub.lastToolCalls();
+    const approved = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(approved.operationId);
+    await stub.prompt("hello");
+    await stub.wait((await stub.continueCallingTool()).operationId);
+    const spans = await stub.otlpSpans();
+    const ids = new Set(spans.map((span) => span.traceId));
+    expect(ids.size).toBe(4);
+    for (const id of ids) oneTurn(spans.filter((span) => span.traceId === id));
+  });
+
+  it("keeps a turn a crash cut off as one invoke_agent, in one trace", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.useOTLPTracing();
+    const receipt = await stub.submit("compose gate");
+    await stub.gateStarted(1);
+    // What ended before the crash was exported, as an invocation's end does.
+    await stub.flushTracing();
+    const before = await stub.otlpSpans();
+    expect(
+      before.some((s) => s.attributes["gen_ai.operation.name"] === "chat")
+    ).toBe(true);
+    // The turn's span was not: the turn had not ended.
+    expect(
+      before.some(
+        (s) => s.attributes["gen_ai.operation.name"] === "invoke_agent"
+      )
+    ).toBe(false);
+
+    stub = await crash(name);
+    await stub.release();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.wait(receipt.operationId)).toMatchObject({
+      status: "done"
+    });
+
+    const { turn, of } = oneTurn(await stub.otlpSpans());
+    // The model calls of both attempts are under the one span, which
+    // starts with the first attempt.
+    const chats = of("chat");
+    expect(chats.length).toBeGreaterThanOrEqual(2);
+    for (const chat of chats) expect(chat.parentSpanId).toBe(turn.spanId);
+    expect(turn.startMs).toBeLessThanOrEqual(
+      Math.min(...chats.map((chat) => chat.startMs))
+    );
+    // Its totals are every attempt's.
+    expect(turn.attributes["gen_ai.usage.input_tokens"]).toBe(
+      chats.reduce(
+        (sum, chat) =>
+          sum + Number(chat.attributes["gen_ai.usage.input_tokens"]),
+        0
+      )
+    );
+  });
+
+  it("keeps a turn its recovery tried again as one invoke_agent, in one trace", async () => {
+    const stub = fresh();
+    await stub.useOTLPTracing();
+    await stub.setStallTimeout(50);
+    const receipt = await stub.submit("slow");
+    expect((await stub.wait(receipt.operationId)).status).toBe("done");
+    const { turn, of } = oneTurn(await stub.otlpSpans());
+    for (const chat of of("chat")) expect(chat.parentSpanId).toBe(turn.spanId);
+    expect(turn.status.code).not.toBe(2);
+  });
+
   it("writes a span for the turn's model calls, each model call and each tool run, named for the agent", async () => {
     const stub = fresh();
     await stub.prompt("compose");

@@ -17,6 +17,12 @@ import { openHarnessStore, type JsonValue } from "../../store/store";
 import type { ClientToolSchema } from "../../../chat/client-tools";
 import { Streams } from "../../../streams/streams";
 import { RecordingTracer } from "../../../tests/observability/recording-tracer";
+import {
+  memoryExporter,
+  otlpTracing,
+  type ExportedSpan,
+  type OTLPTracing
+} from "../../../observability";
 import { submitTurn } from "../../../chat/chat-functions";
 import { CHAT_REQUEST_CONTEXT_KEY } from "../../../chat/chat-host";
 import { Tasks } from "../../../tasks/tasks";
@@ -224,6 +230,11 @@ function storageSql(storage: DurableObjectStorage) {
 }
 
 /** Real Durable Object fixture: a ThinkHarness over a scripted model. */
+/** Set once a test asks for OTLP tracing (`useOTLPTracing`). */
+const OTLP_TRACING_KEY = "test:otlp-tracing";
+/** The OTLP spans the object exported, across crashes. */
+const OTLP_SPANS_KEY = "test:otlp-spans";
+
 export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Every model call's prompt, in order, for this isolate. */
   readonly prompts: PromptMessage[][] = [];
@@ -249,6 +260,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   readonly tasks = new Tasks();
   /** The spans this object's model calls and tool runs wrote. */
   readonly #tracer = new RecordingTracer();
+  /**
+   * OTLP tracing, once a test asks for it (`useOTLPTracing`): its spans are
+   * kept in storage, so a test reads what was exported before a crash too.
+   */
+  #otlp: OTLPTracing | undefined;
   #storeTracePayloads = false;
   readonly harness = new ThinkHarness({
     tasks: this.tasks,
@@ -290,7 +306,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       }),
       storeMessages: this.#storeTracePayloads,
       storeTools: this.#storeTracePayloads,
-      tracer: this.#tracer
+      tracer: this.ctx.storage.kv.get<boolean>(OTLP_TRACING_KEY)
+        ? this.#otlpTracing().tracer
+        : this.#tracer
     }),
     recovery: this.#recovery,
     // What this host says of a call asked for approval: its own id.
@@ -2622,6 +2640,41 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** From now on, spans keep the model's and the tools' payloads. */
   storeTracePayloads(): void {
     this.#storeTracePayloads = true;
+  }
+
+  /** From now on, and after a restart, spans go to OTLP tracing. */
+  useOTLPTracing(): void {
+    this.ctx.storage.kv.put(OTLP_TRACING_KEY, true);
+  }
+
+  /** Export the OTLP spans that ended, as an invocation's end does. */
+  async flushTracing(): Promise<void> {
+    await this.#otlp?.flush();
+  }
+
+  /** Every OTLP span exported so far, in this isolate or before a crash. */
+  async otlpSpans(): Promise<ExportedSpan[]> {
+    await this.flushTracing();
+    return this.ctx.storage.kv.get<ExportedSpan[]>(OTLP_SPANS_KEY) ?? [];
+  }
+
+  #otlpTracing(): OTLPTracing {
+    const kv = this.ctx.storage.kv;
+    this.#otlp ??= otlpTracing({
+      runtime: null,
+      exporter: {
+        async ingest(payload) {
+          const sink = memoryExporter();
+          const response = await sink.ingest(payload);
+          kv.put(OTLP_SPANS_KEY, [
+            ...(kv.get<ExportedSpan[]>(OTLP_SPANS_KEY) ?? []),
+            ...sink.spans()
+          ]);
+          return response;
+        }
+      }
+    });
+    return this.#otlp;
   }
 
   /** Every span written so far (JSON): its operation and its attributes. */
