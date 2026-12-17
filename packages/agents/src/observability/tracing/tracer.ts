@@ -50,24 +50,6 @@ export type SpanLifetime = {
    * that owns its tracing context. Ignored outside such a scope.
    */
   readonly boundToInvocation?: boolean;
-  /**
-   * @internal The span an earlier attempt opened and didn't end: an OTLP
-   * tracer opens it again under the same IDs and start time, as a root, so
-   * the work is one span in one trace however many invocations it takes.
-   * Native tracing can't set IDs and ignores it.
-   */
-  readonly resumes?: SpanIdentity;
-};
-
-/**
- * @internal A span's IDs and start time: what a host keeps to open the same
- * span again in a later invocation (`SpanLifetime.resumes`).
- */
-export type SpanIdentity = {
-  readonly traceId: string;
-  readonly spanId: string;
-  /** Epoch ms. */
-  readonly startTime: number;
 };
 
 /** AgentTracer seam used by integrations. */

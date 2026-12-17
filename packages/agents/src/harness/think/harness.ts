@@ -6,7 +6,6 @@ import {
   readUIMessageStream,
   stepCountIs,
   streamText,
-  wrapLanguageModel,
   type LanguageModelUsage,
   type ModelMessage,
   type Tool,
@@ -14,18 +13,21 @@ import {
   type UIMessage,
   type UIMessageChunk
 } from "ai";
-import {
-  openAISDKOperation,
-  type AISDKOperationTrace
-} from "../../observability/ai/wrapper/wrap";
+import type { AISDKOperationTrace } from "../../observability/ai/wrapper/wrap";
 import { tracer } from "../../observability/tracing/cloudflare";
-import { isOTLPTracer } from "../../observability/otlp/tracing";
-import type { SpanIdentity } from "../../observability/tracing/tracer";
+
 import { wrapTools } from "../../observability/ai/wrapper/tools";
 
 import * as aiSdk from "ai";
 import { createToolCallErrorText } from "./stream-errors";
-import { turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
+import {
+  canResumeTurn,
+  openTurnTrace,
+  turnTelemetryV6,
+  turnTelemetryV7,
+  type TurnIdentity,
+  type TurnOperation
+} from "./telemetry";
 
 /** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
 const USES_AI_SDK_V7_TELEMETRY = "registerTelemetry" in aiSdk;
@@ -311,11 +313,7 @@ const CARRY_BATCH = 50;
 /** The checkpoint key a placed operation's progress is kept under. */
 /** The run checkpoint a released version's progress was carried into. */
 const TURN_KEY = "turn";
-/**
- * The run checkpoint holding the turn's operation span (`TurnTrace`): an
- * attempt after a reset or a retry opens the same span again, so a turn is
- * one `invoke_agent`, in one trace, however many attempts it takes.
- */
+/** OTLP root identity and usage across attempts of one operation. */
 const TRACE_KEY = "think:trace";
 /** The run checkpoint holding how a placed operation's turn runs. */
 const PLACED_KEY = "think:placed";
@@ -539,7 +537,7 @@ type LiveRun = {
   /** Whether the shared chat dispatch submitted the operation. */
   dispatched?: true;
   /** The attempt's operation span: its model calls and tool runs are under it. */
-  trace?: AISDKOperationTrace;
+  trace?: TurnOperation;
   /** Whether the span was described from a model call yet. */
   described?: true;
   /**
@@ -627,26 +625,13 @@ type LiveRun = {
   outputValue?: unknown;
   /** Settles when the attempt has returned. */
   readonly done: Promise<void>;
-  /**
-   * The run goes on in a later attempt (a retry its recovery scheduled, a
-   * suspension, a platform failure Tasks retries, or another claim of the
-   * run): an OTLP operation span is that attempt's to end, not this one's.
-   */
-  handedOn?: true;
-  /** Stops a stop of this attempt from ending the span. */
-  untrace?: () => void;
 };
 
-/**
- * The turn's operation span as its run keeps it (`TRACE_KEY`): its IDs and
- * start, and what the model calls of earlier attempts used, which the span's
- * totals go on from.
- */
-type TurnTrace = SpanIdentity & {
-  readonly continuation?: boolean;
+/** Only the fields needed to resume a turn, never prompts or tool payloads. */
+type TurnTrace = Pick<LiveRun, "traced" | "toolCalls"> & {
+  readonly identity: TurnIdentity;
+  readonly continuation: boolean;
   readonly origin?: "submission" | "tool-answer";
-  readonly traced?: LiveRun["traced"];
-  readonly toolCalls?: number;
 };
 
 /** How a placed operation's turn runs. */
@@ -3651,6 +3636,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     this.#live.set(session, live);
     // Whether the chat turn started: from then on it frames its own end.
     let turned = false;
+    let retrying = false;
     try {
       let placed = run.checkpoint.get<Placed>(PLACED_KEY);
       if (!placed) {
@@ -3801,7 +3787,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
         if (result instanceof TaskSettlement) {
           // A retry is this run's next attempt: the turn's span goes on.
-          if (result.kind === "retry") live.handedOn = true;
+          retrying = result.kind === "retry";
           return result;
         }
         const ended = await this.#outcome(run, session, result, live);
@@ -3829,9 +3815,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     } catch (error) {
       live.failure ??= error;
       if (endsAttempt(error, run)) {
-        // Anything but a stop runs again: the turn's span goes on.
-        if (!run.signal.aborted && !isTaskCancellation(error))
-          live.handedOn = true;
+        retrying = !run.signal.aborted && !isTaskCancellation(error);
         throw error;
       }
       console.error(`ThinkHarness operation ${operationId} failed`, error);
@@ -3870,35 +3854,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           console.warn("ThinkHarness could not record a kept reply", error);
         }
       }
-      // The turn's operation span ends with its last attempt. A stopped
-      // attempt is cancelled, and one whose last model call (or the attempt
-      // itself) failed is failed, as a wrapped `streamText` call ends its
-      // span. What its model calls used is on the span however it ends. An
-      // attempt the run goes on from leaves an OTLP span to the next, which
-      // opens it again (`TRACE_KEY`); native tracing can't, so each attempt
-      // there ends its own.
-      const totals = tracedTotals(live);
-      if (live.handedOn && live.trace?.identity !== undefined) {
-        live.untrace?.();
-        live.trace = undefined;
-      } else if (run.signal.aborted) {
-        live.trace?.fail(
-          new DOMException("The operation was aborted.", "AbortError"),
-          totals
-        );
-      } else if (live.failure !== undefined) {
-        live.trace?.fail(live.failure, totals);
-      }
-      // Otherwise its totals, or nothing when no model call finished.
-      // Ending a span twice is a no-op.
-      live.trace?.finish(totals);
-      if (live.trace?.identity) {
-        // A terminal status report only needs to close a span left open.
-        try {
-          run.checkpoint.set(TRACE_KEY, null);
-        } catch (error) {
-          console.warn("ThinkHarness could not clear the turn's trace", error);
-        }
+      // Native spans end per attempt. Only OTLP can resume the same root.
+      if (retrying && live.trace?.identity) live.trace = undefined;
+      else if (live.trace) {
+        const totals = tracedTotals(live);
+        if (run.signal.aborted)
+          live.trace.fail(
+            new DOMException("The operation was aborted.", "AbortError"),
+            totals
+          );
+        else if (live.failure !== undefined)
+          live.trace.fail(live.failure, totals);
+        else live.trace.finish(totals);
+        if (live.trace.identity) this.#writeTrace(run, null);
       }
       if (this.#live.get(session) === live) this.#live.delete(session);
       finish();
@@ -7064,8 +7032,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         session,
         operationId,
         result.status === "unanswered"
-          ? (result.reason ?? "unanswered")
-          : undefined
       );
     }
     let message: UIMessage | undefined;
@@ -7631,7 +7597,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     record: TaskRecord,
     session: ThinkSessionId,
     operationId: string,
-    failure?: string
+    failed: boolean
   ): void {
     try {
       const kept = this.#tasks.checkpointOf<TurnTrace | null>(
@@ -7645,44 +7611,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         continuation: kept.continuation ?? false,
         origin: kept.origin
       });
-      if (!isOTLPTracer(tracing?.tracer)) return;
+      if (!canResumeTurn(tracing)) return;
       const { telemetry } = this.#traceSettings(tracing);
-      const trace = this.#openTrace(tracing, telemetry, kept);
+      const trace = openTurnTrace(tracing, telemetry, kept.identity);
       const totals = tracedTotals(kept);
       if (record.status === "aborted")
         trace.fail(
           new DOMException("The operation was aborted.", "AbortError"),
           totals
         );
-      else if (failure !== undefined) trace.fail(new Error(failure), totals);
+      else if (failed) trace.fail(new Error("Turn failed"), totals);
       else trace.finish(totals);
       // Terminal reports can be redelivered. The run is no longer claimed,
       // so mark it in metadata rather than writing an attempt checkpoint.
       this.#tasks.patchMetadata(record.runId, TRACE_KEY, { ended: true });
-    } catch (error) {
-      console.warn("ThinkHarness could not finish the turn's trace", error);
+    } catch {
+      console.warn("ThinkHarness could not finish the turn's trace");
     }
-  }
-
-  #openTrace(
-    tracing: ThinkTracing | undefined,
-    telemetry: Record<string, unknown>,
-    kept?: TurnTrace
-  ): AISDKOperationTrace {
-    return openAISDKOperation(
-      { wrapLanguageModel },
-      {
-        options: {
-          ...tracing?.recording,
-          storeMessages: tracing?.storeMessages,
-          storeTools: tracing?.storeTools
-        },
-        tracer: tracing?.tracer ?? tracer
-      },
-      // SAFETY: the telemetry settings alone: what names the span.
-      telemetry as never,
-      kept
-    );
   }
 
   /**
@@ -7701,23 +7646,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const telemetry = given ?? own;
     // The span an earlier attempt of the turn opened, when one did.
     let kept: TurnTrace | undefined;
-    if (turn.run.attempt > 1 && isOTLPTracer(tracing?.tracer)) {
+    if (turn.run.attempt > 1 && canResumeTurn(tracing)) {
       try {
         kept =
           turn.run.checkpoint.get<TurnTrace | null>(TRACE_KEY) ?? undefined;
-      } catch (error) {
-        console.warn("ThinkHarness could not read the turn's trace", error);
+      } catch {
+        console.warn("ThinkHarness could not read the turn's trace");
       }
     }
-    const trace = this.#openTrace(tracing, telemetry, kept);
+    const trace = openTurnTrace(tracing, telemetry, kept?.identity);
     turn.live.trace = trace;
-    if (kept === undefined) {
-      if (trace.identity !== undefined) this.#keepTrace(turn);
-    } else if (trace.identity !== undefined) {
-      // What the earlier attempts' model calls used, which the totals go on from.
-      if (kept.traced) turn.live.traced ??= { ...kept.traced };
-      if (kept.toolCalls !== undefined) turn.live.toolCalls ??= kept.toolCalls;
-    }
+    if (kept && trace.identity) {
+      turn.live.traced = kept.traced;
+      turn.live.toolCalls = kept.toolCalls;
+    } else this.#keepTrace(turn);
     // A stop ends the span at the stop itself, cancelled, as a wrapped
     // `streamText` call ends its own: not when the attempt has cleaned up
     // after it (the kept reply is read first), which can be after the
@@ -7725,42 +7667,33 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // reaches an exporter with its name alone. Ending it again later is a
     // no-op.
     const cancelled = () =>
-      trace.fail(
+      turn.live.trace?.fail(
         new DOMException("The operation was aborted.", "AbortError"),
         tracedTotals(turn.live)
       );
     if (turn.run.signal.aborted) cancelled();
-    else {
-      turn.run.signal.addEventListener("abort", cancelled, { once: true });
-      turn.live.untrace = () =>
-        turn.run.signal.removeEventListener("abort", cancelled);
-    }
+    else turn.run.signal.addEventListener("abort", cancelled, { once: true });
     return trace;
   }
 
-  /**
-   * Keep the turn's operation span with its run, and what its model calls
-   * used so far, for an attempt after this one (`TRACE_KEY`). Best-effort:
-   * a later attempt that finds nothing opens a span of its own.
-   */
   #keepTrace(turn: TurnContext): void {
-    const identity = turn.live.trace?.identity;
-    if (identity === undefined) return;
-    const kept: TurnTrace = {
-      traceId: identity.traceId,
-      spanId: identity.spanId,
-      startTime: identity.startTime,
+    const { trace, traced, toolCalls } = turn.live;
+    if (!trace?.identity) return;
+    this.#writeTrace(turn.run, {
+      identity: trace.identity,
       continuation: turn.placed.continues,
       origin: traceOrigin(turn),
-      ...(turn.live.traced && { traced: { ...turn.live.traced } }),
-      ...(turn.live.toolCalls !== undefined && {
-        toolCalls: turn.live.toolCalls
-      })
-    };
+      // Persist usage, not the provider's finish reason.
+      traced: traced && { ...traced, finishReason: undefined },
+      toolCalls
+    });
+  }
+
+  #writeTrace(run: TaskStep, value: TurnTrace | null): void {
     try {
-      turn.run.checkpoint.set(TRACE_KEY, kept);
-    } catch (error) {
-      console.warn("ThinkHarness could not keep the turn's trace", error);
+      run.checkpoint.set(TRACE_KEY, value);
+    } catch {
+      console.warn("ThinkHarness could not update the turn's trace");
     }
   }
 

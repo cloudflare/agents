@@ -17,7 +17,6 @@ import {
   type AgentSpan,
   type AgentTracer,
   type MaybePromise,
-  type SpanIdentity,
   type SpanLifetime,
   type TraceAttributes,
   type TracerLimits
@@ -33,6 +32,7 @@ import {
   warnToConsole,
   type OTLPSink,
   type SpanRecord,
+  type SpanStart,
   type TracingWarning
 } from "./otlp";
 import { records, type TracingContent } from "./recording";
@@ -87,13 +87,13 @@ export type OTLPSpanHandle = AgentSpan & {
   writeAttributes(attributes: TraceAttributes): void;
   readonly traceId: string;
   readonly spanId: string;
-  /** Epoch ms. */
-  readonly startTime: number;
 };
 
 /** @internal For the AI SDK v7 integration. */
 export type OTLPSpans = {
   current(): OTLPSpanHandle | undefined;
+  /** Activate an explicitly described span. The caller owns its lifetime. */
+  open<T>(start: SpanStart, activate: (span: OTLPSpanHandle) => T): T;
   /** Opens a span under `parent` (default: current; null = new root). Does not make it current. */
   start(
     name: string,
@@ -103,19 +103,18 @@ export type OTLPSpans = {
   run<R>(span: OTLPSpanHandle, fn: () => R): R;
 };
 
-const spansOf = new WeakMap<OTLPTracing, OTLPSpans>();
-const otlpSpanHandles = new WeakSet<AgentSpan>();
-const otlpTracers = new WeakSet<AgentTracer>();
+const spansOf = new WeakMap<AgentTracer, OTLPSpans>();
 
-/** Only OTLP tracers can resume a span under a saved identity. */
-export function isOTLPTracer(tracer: AgentTracer | undefined): boolean {
-  return tracer !== undefined && otlpTracers.has(tracer);
+/** @internal Low-level span operations for a tracer created by otlpTracing(). */
+export function spansForTracer(tracer: AgentTracer): OTLPSpans | undefined {
+  return spansOf.get(tracer);
 }
+const otlpSpanHandles = new WeakSet<AgentSpan>();
 const resolvedTracings = new WeakMap<TracingConfig, OTLPTracing>();
 const recordings = new WeakMap<OTLPTracing, TracingContent>();
 
 /** @internal Whether `span` is a handle opened by `otlpTracing()`. */
-export function isOTLPSpanHandle(span: AgentSpan): span is OTLPSpanHandle {
+export function isOTLPSpanHandle(span: AgentSpan): boolean {
   return otlpSpanHandles.has(span);
 }
 
@@ -130,7 +129,6 @@ class OTLPSpan implements OTLPSpanHandle {
     private readonly record: SpanRecord | undefined,
     readonly traceId: string,
     readonly spanId: string,
-    readonly startTime: number,
     private readonly report: (operation: string, error: unknown) => void,
     public recordErrors: () => boolean,
     private readonly onEnd: () => void
@@ -293,33 +291,31 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
       }
     };
 
-  const startHandle = (
+  const describe = (
     name: string,
     attributes: TraceAttributes,
-    parent: OTLPSpanHandle | undefined,
-    /** A root span an earlier invocation opened, opened again under its IDs. */
-    resumes?: SpanIdentity
-  ): OTLPSpan => {
-    const traceId = resumes?.traceId ?? parent?.traceId ?? newTraceId();
-    const spanId = resumes?.spanId ?? newSpanId();
-    const startTime = resumes?.startTime ?? Date.now();
-    const reportFailed = report(traceId, spanId);
+    parent: OTLPSpanHandle | undefined
+  ): SpanStart => {
     const kind =
       name.startsWith("chat ") || attributes["gen_ai.operation.name"] === "chat"
         ? SpanKind.CLIENT
         : SpanKind.INTERNAL;
 
+    return {
+      name,
+      kind,
+      attributes,
+      traceId: parent?.traceId ?? newTraceId(),
+      parentSpanId: parent?.spanId
+    };
+  };
+
+  const startHandle = (start: SpanStart): OTLPSpan => {
+    const { traceId, spanId = newSpanId() } = start;
+    const reportFailed = report(traceId, spanId);
     let record: SpanRecord | undefined;
     try {
-      record = exporter.start({
-        name,
-        kind,
-        traceId,
-        spanId,
-        startTime,
-        ...(parent !== undefined ? { parentSpanId: parent.spanId } : {}),
-        attributes
-      });
+      record = exporter.start({ ...start, spanId });
     } catch (error) {
       reportFailed("start", error);
     }
@@ -328,7 +324,6 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
       record,
       traceId,
       spanId,
-      startTime,
       reportFailed,
       recordErrors,
       () => registerInvocationFlush(flush)
@@ -430,20 +425,20 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
     }
   };
 
-  const runSpan = <T>(
-    name: string,
-    attributes: TraceAttributes,
-    body: (span: OTLPSpanHandle) => T,
-    resumes?: SpanIdentity
-  ): T => {
-    // A resumed span is the root it was when it was first opened.
-    const parent = resumes === undefined ? current.getStore() : undefined;
-    const span = startHandle(name, attributes, parent, resumes);
-    const runBody = () =>
-      current.run(span, () =>
-        withTracerLimits(OTLP_TRACER_LIMITS, () => body(span))
-      );
-    return parent === undefined ? withAnchor(span, name, runBody) : runBody();
+  const open: OTLPSpans["open"] = (start, activate) => {
+    const span = startHandle(start);
+    const run = () =>
+      spans.run(span, () => {
+        try {
+          return activate(span);
+        } catch (cause) {
+          span.fail(cause);
+          throw cause;
+        }
+      });
+    return start.parentSpanId === undefined
+      ? withAnchor(span, start.name, run)
+      : run();
   };
 
   const tracer: AgentTracer = {
@@ -454,14 +449,8 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
       run: (span: AgentSpan) => MaybePromise<T>,
       _lifetime?: SpanLifetime
     ): T | Promise<T> {
-      return runSpan(name, attributes, (span) => {
-        let result: MaybePromise<T>;
-        try {
-          result = run(span);
-        } catch (cause) {
-          span.fail(cause);
-          throw cause;
-        }
+      return open(describe(name, attributes, current.getStore()), (span) => {
+        const result = run(span);
 
         if (isPromiseLike(result)) {
           return Promise.resolve(result).then(
@@ -484,30 +473,19 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
       name: string,
       attributes: TraceAttributes,
       activate: (span: AgentSpan) => T,
-      lifetime?: SpanLifetime
+      _lifetime?: SpanLifetime
     ): T {
-      return runSpan(
-        name,
-        attributes,
-        (span) => {
-          try {
-            return activate(span);
-          } catch (cause) {
-            span.fail(cause);
-            throw cause;
-          }
-        },
-        lifetime?.resumes
-      );
+      return open(describe(name, attributes, current.getStore()), activate);
     }
   };
 
   const spans: OTLPSpans = {
+    open,
     current: () => current.getStore(),
     start(name, attributes, parent) {
       const resolved =
         parent === null ? undefined : (parent ?? current.getStore());
-      const span = startHandle(name, attributes, resolved);
+      const span = startHandle(describe(name, attributes, resolved));
       if (resolved !== undefined) return span;
       return withAnchor(span, name, () => span);
     },
@@ -525,8 +503,7 @@ export function otlpTracing(options: OTLPTracingOptions): OTLPTracing {
     tracer,
     flush
   };
-  otlpTracers.add(tracer);
-  spansOf.set(tracing, spans);
+  spansOf.set(tracer, spans);
   recordings.set(tracing, recording);
   return tracing;
 }
@@ -557,7 +534,7 @@ export function recordingOf(tracing: OTLPTracing): TracingContent {
 
 /** @internal */
 export function otlpSpans(tracing: OTLPTracing): OTLPSpans {
-  const spans = spansOf.get(tracing);
+  const spans = spansOf.get(tracing.tracer);
   if (spans === undefined) {
     throw new TypeError("Not an OTLPTracing created by otlpTracing()");
   }

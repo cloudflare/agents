@@ -3925,6 +3925,8 @@ describe("ThinkHarness: tracing", () => {
     expect((await stub.wait(receipt.operationId)).status).toBe("unanswered");
     const { turn, of } = oneTurn(await stub.otlpSpans());
     expect(turn.status.code).toBe(2);
+    // Recovery reasons can contain application data. Don't copy them to the root.
+    expect(turn.status.message).toBe("Turn failed");
     expect(of("chat")[0].parentSpanId).toBe(turn.spanId);
   });
 
@@ -3945,11 +3947,11 @@ describe("ThinkHarness: tracing", () => {
     await stub.useOTLPTracing();
     const receipt = await stub.submit("compose gate");
     await stub.gateStarted(1);
-    await stub.flushTracing();
+    const before = await stub.otlpSpans();
     stub = await crash(name);
     await stub.abort(receipt.operationId);
     await stub.wait(receipt.operationId);
-    const { turn } = oneTurn(await stub.otlpSpans());
+    const { turn } = oneTurn([...before, ...(await stub.otlpSpans())]);
     expect(turn.attributes["cloudflare.agents.canceled"]).toBe(true);
   });
 
@@ -3979,7 +3981,6 @@ describe("ThinkHarness: tracing", () => {
     const receipt = await stub.submit("compose gate");
     await stub.gateStarted(1);
     // What ended before the crash was exported, as an invocation's end does.
-    await stub.flushTracing();
     const before = await stub.otlpSpans();
     expect(
       before.some((s) => s.attributes["gen_ai.operation.name"] === "chat")
@@ -3998,7 +3999,7 @@ describe("ThinkHarness: tracing", () => {
       status: "done"
     });
 
-    const { turn, of } = oneTurn(await stub.otlpSpans());
+    const { turn, of } = oneTurn([...before, ...(await stub.otlpSpans())]);
     // The model calls of both attempts are under the one span, which
     // starts with the first attempt.
     const chats = of("chat");
