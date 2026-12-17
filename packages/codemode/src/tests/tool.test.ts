@@ -538,3 +538,81 @@ describe("createCodeTool", () => {
     expect(counter).toBe(2);
   });
 });
+
+describe("createCodeTool output cap", () => {
+  it("truncates oversized logs and keeps the result", async () => {
+    const { executor } = createMockExecutor({
+      result: "RETURNED",
+      logs: ["A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const out = (await t.execute!(
+      { code: "async () => 1" },
+      {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+    )) as { result: unknown; logs: string[] };
+    expect(out.result).toBe("RETURNED");
+    expect(JSON.stringify(out).length).toBeLessThan(25_000);
+    expect(JSON.stringify(out)).toContain("--- TRUNCATED ---");
+  });
+
+  it("truncates console output in the failure message", async () => {
+    const { executor } = createMockExecutor({
+      result: undefined,
+      error: "boom",
+      logs: ["A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const err = await Promise.resolve(
+      t.execute!(
+        { code: "async () => 1" },
+        {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+      )
+    ).catch((e: Error) => e);
+    expect((err as Error).message.length).toBeLessThan(25_000);
+    expect((err as Error).message).toContain("--- TRUNCATED ---");
+  });
+});
+
+describe("createCodeTool output cap with no return value", () => {
+  it("keeps the result key when logs are truncated", async () => {
+    const { executor } = createMockExecutor({
+      result: undefined,
+      logs: ["A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const out = (await t.execute!(
+      { code: "async () => {}" },
+      {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+    )) as { result: unknown; logs: string[] };
+    expect(out).toHaveProperty("result");
+    expect(out.result).toBeUndefined();
+    expect(JSON.stringify(out)).toContain("--- TRUNCATED ---");
+  });
+});
