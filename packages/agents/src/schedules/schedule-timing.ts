@@ -107,7 +107,11 @@ export function parseWhen(
  * @throws For a non-positive interval or one longer than 30 days.
  */
 export function validateIntervalSeconds(intervalSeconds: number): void {
-  if (typeof intervalSeconds !== "number" || intervalSeconds <= 0) {
+  if (
+    typeof intervalSeconds !== "number" ||
+    Number.isNaN(intervalSeconds) ||
+    intervalSeconds <= 0
+  ) {
     throw new Error("intervalSeconds must be a positive number");
   }
   if (intervalSeconds > MAX_INTERVAL_SECONDS) {

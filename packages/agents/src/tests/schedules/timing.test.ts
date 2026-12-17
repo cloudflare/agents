@@ -60,6 +60,12 @@ describe("parseInterval", () => {
     );
   });
 
+  it("rejects NaN intervals", () => {
+    expect(() => parseInterval(Number.NaN, NOW_MS)).toThrow(
+      "intervalSeconds must be a positive number"
+    );
+  });
+
   it("rejects intervals longer than 30 days", () => {
     expect(() => parseInterval(MAX_INTERVAL_SECONDS + 1, NOW_MS)).toThrow(
       /cannot exceed/
