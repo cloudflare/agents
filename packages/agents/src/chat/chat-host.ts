@@ -1656,12 +1656,17 @@ function repairCutOffTools(
       }
       const toolPart = part as InterruptedToolPart;
       const own = hooks?.repairInterruptedToolPart?.(toolPart);
+      const {
+        output: _output,
+        preliminary: _preliminary,
+        ...withoutOutput
+      } = toolPart as Record<string, unknown>;
       // The host drops the call: it is not part of the reply kept.
       if (own === null) return [];
       return (
         own ??
         ({
-          ...toolPart,
+          ...withoutOutput,
           state: "output-error",
           errorText: "The tool call was interrupted before it finished."
         } as InterruptedToolPart)

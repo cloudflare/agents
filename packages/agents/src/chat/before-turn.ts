@@ -157,8 +157,11 @@ export function interruptedToolPartAsError(
             context.clientToolNames?.has(toolName)
           ? INTERRUPTED_TOOL_ERROR_TEXT.clientNotAnswered
           : INTERRUPTED_TOOL_ERROR_TEXT.interrupted;
+  // An errored call carries no output; the AI SDK rejects the message if a
+  // stale (preliminary) one is kept.
+  const { output: _output, preliminary: _preliminary, ...rest } = record;
   return {
-    ...part,
+    ...rest,
     state: "output-error",
     errorText
   } as UIMessage["parts"][number];
