@@ -536,7 +536,7 @@ type LiveRun = {
   origin?: { readonly tab: ChatOrigin | undefined };
   /** Whether the shared chat dispatch submitted the operation. */
   dispatched?: true;
-  /** The attempt's operation span: its model calls and tool runs are under it. */
+  /** The turn's OTLP span, or this attempt's native span. */
   trace?: TurnOperation;
   /** Whether the span was described from a model call yet. */
   described?: true;
@@ -7021,11 +7021,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     this.#cut.delete(operationId);
     this.#failedWith.delete(record.runId);
     let result = this.#result(record);
-    // Recovery can decline, exhaust its budget or reuse a stored reply
-    // without opening a span. A stop can also settle a run between attempts.
+    const running = this.#live.get(session);
+    const live = running?.operationId === operationId ? running : undefined;
+    // A stop can arrive during recovery, before the attempt reopens the
+    // root. Let it finish first; only close the saved span if it didn't.
+    if (record.status === "aborted" && live) await live.done;
     if (
       (record.attempt > 1 || record.status !== "completed") &&
-      this.#live.get(session)?.operationId !== operationId
+      !live?.trace?.identity
     ) {
       this.#finishPendingTrace(
         record,
@@ -7049,12 +7052,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         result = { ...result, text: textOf(message) };
       }
     } else {
-      // A stopped attempt still unwinding in this isolate keeps what it
-      // streamed itself; anything it left is kept from the turn's stream.
-      const live = this.#live.get(session);
-      if (record.status === "aborted" && live?.operationId === operationId) {
-        await live.done;
-      }
       message = await this.#keepStreamed(
         undefined,
         session,
@@ -7063,7 +7060,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ? (result.reason ?? "unanswered")
           : "unanswered",
         undefined,
-        record.status === "aborted" && live?.operationId === operationId
+        record.status === "aborted" && live
           ? { started: live.started ?? new Set() }
           : undefined
       );
@@ -7631,10 +7628,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * The attempt's operation span, opened at its first use: a tool the
-   * attempt runs before its first model call (an approved call a
-   * continuation starts with) is under it too. Named for the agent; its
-   * model and request are written at the first model call.
+   * OTLP resumes the same operation span across attempts of a turn.
+   * Native tracing opens one per attempt. Open it on first use so an
+   * approved tool that runs before the first model call is a child too.
    */
   #traceOf(
     turn: TurnContext,
@@ -7734,7 +7730,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           : new Map([[approvedCallId, toolName]])
       ) as Record<string, T>
     )[toolName];
-    // Under the attempt's operation span, when it has one: the tool's span
+    // Under the turn's operation span, when it has one: the tool's span
     // is its child.
     const execute = (traced as { execute?: unknown }).execute;
     if (trace === undefined || typeof execute !== "function") return traced;

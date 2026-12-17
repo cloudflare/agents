@@ -4018,6 +4018,23 @@ describe("ThinkHarness: tracing", () => {
     );
   });
 
+  it("cancels the original span when stopped in the retry's beforeTurn", async () => {
+    const stub = fresh();
+    await stub.useOTLPTracing();
+    await stub.setStallTimeout(50);
+    await stub.waitOnSignalInBeforeTurn(2);
+    const receipt = await stub.submit("slow");
+    await vi.waitFor(
+      async () => expect(await stub.beforeTurnSignalSeen()).toBe("waiting"),
+      { timeout: 5000, interval: 10 }
+    );
+    expect(await stub.abort(receipt.operationId)).toBe(true);
+    await stub.wait(receipt.operationId);
+    const { turn, of } = oneTurn(await stub.otlpSpans());
+    expect(turn.attributes["cloudflare.agents.canceled"]).toBe(true);
+    expect(of("chat").map((chat) => chat.parentSpanId)).toEqual([turn.spanId]);
+  });
+
   it("keeps a turn its recovery tried again as one invoke_agent, in one trace", async () => {
     const stub = fresh();
     await stub.useOTLPTracing();
@@ -4025,7 +4042,9 @@ describe("ThinkHarness: tracing", () => {
     const receipt = await stub.submit("slow");
     expect((await stub.wait(receipt.operationId)).status).toBe("done");
     const { turn, of } = oneTurn(await stub.otlpSpans());
-    for (const chat of of("chat")) expect(chat.parentSpanId).toBe(turn.spanId);
+    const chats = of("chat");
+    expect(chats.length).toBeGreaterThanOrEqual(2);
+    for (const chat of chats) expect(chat.parentSpanId).toBe(turn.spanId);
     expect(turn.status.code).not.toBe(2);
   });
 

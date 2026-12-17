@@ -961,7 +961,10 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           };
         }
         // A hook that waits on I/O, given the operation's signal.
-        if (this.ctx.storage.kv.get<boolean>(WAIT_ON_SIGNAL_KEY)) {
+        const wait = this.ctx.storage.kv.get<boolean | number>(
+          WAIT_ON_SIGNAL_KEY
+        );
+        if (wait === true || wait === calls) {
           this.ctx.storage.kv.put(SIGNAL_SEEN_KEY, "waiting");
           await new Promise<void>((_, reject) => {
             signal.addEventListener(
@@ -3778,7 +3781,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
   }
 
-  waitOnSignalInBeforeTurn(wait = true): void {
+  /** Pass a call number to block only that beforeTurn invocation. */
+  waitOnSignalInBeforeTurn(wait: boolean | number = true): void {
     this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, wait);
   }
 
