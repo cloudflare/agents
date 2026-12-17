@@ -20,7 +20,7 @@
     "typecheck": "tsx scripts/typecheck.ts",
     "check:build": "nx run-many -t build --projects='packages/*,voice-providers/*'",
     "check:exports": "pnpm run check:build && tsx scripts/check-exports.ts",
-    "check": "sherif && pnpm run check:build && tsx scripts/check-exports.ts && tsx scripts/public-api.ts && pnpm run check:instance-names && pnpm run check:optional-peers && oxfmt --check . && oxlint . && pnpm run typecheck",
+    "check": "sherif && pnpm run check:build && tsx scripts/check-exports.ts && tsx scripts/public-api.ts && pnpm run check:instance-names && pnpm run check:optional-peers && pnpm run check:conventions && oxfmt --check . && oxlint . && pnpm run typecheck",
     "test": "nx run-many -t test",
     "ci": "oxfmt --write . && nx run-many -t build test && pnpm run check",
     "test:e2e": "nx run-many -t test:e2e --parallel=1",
@@ -29,7 +29,8 @@
     "prepare:playwright": "playwright install --with-deps chromium",
     "check:public-api": "pnpm run check:build && tsx scripts/public-api.ts",
     "check:instance-names": "tsx scripts/instance-names.ts",
-    "check:optional-peers": "tsx scripts/optional-peers.ts"
+    "check:optional-peers": "tsx scripts/optional-peers.ts",
+    "check:conventions": "tsx scripts/conventions/run.ts"
   },
   "license": "MIT",
   "version": "0.0.0",
