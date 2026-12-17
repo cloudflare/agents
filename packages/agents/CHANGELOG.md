@@ -1,5 +1,11 @@
 # @cloudflare/agents
 
+## 0.37.2
+
+### Patch Changes
+
+- [#4100](https://github.com/cloudflare/agents/pull/4100) [`2a010c5`](https://github.com/cloudflare/agents/commit/2a010c58429d643b770a2047f0589aa8c32fe276) Thanks [@github-actions](https://github.com/apps/github-actions)! - Widen the `@modelcontextprotocol/client` and `@modelcontextprotocol/server` peer dependencies to `^2.4.0` so `agents` installs next to newer 2.x releases.
+
 ## 0.37.1
 
 ### Patch Changes
