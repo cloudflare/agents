@@ -13,6 +13,36 @@
     "Fira Mono", monospace;
 }
 
+/*
+ * The page is drawn with `white` surfaces and orange steps used as levels
+ * (100 hover fills, 200 watermarks, 400 lines and accents, 600 labels,
+ * 700 text), so dark mode remaps those tokens instead of adding `dark:`
+ * variants to every class.
+ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #111010;
+    --foreground: #f0e3de;
+    --color-white: #151414;
+    --color-orange-50: #1a1919;
+    --color-orange-100: #1f1e1e;
+    --color-orange-200: #302d2d;
+    --color-orange-300: #c2410c;
+    --color-orange-600: #aea5a2;
+    --color-orange-700: #f0e3de;
+  }
+
+  .shiki,
+  .shiki span {
+    color: var(--shiki-dark) !important;
+  }
+
+  .shiki {
+    background-color: var(--shiki-dark-bg) !important;
+  }
+}
+
 * {
   font-feature-settings: "ss02", "ss07", "ss08";
   font-synthesis: none;

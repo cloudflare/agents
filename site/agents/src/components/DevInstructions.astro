@@ -84,12 +84,22 @@ export type Vote = {
 
 const chatExample = await codeToHtml(codeExampleChat, {
   lang: 'typescript',
-  theme: 'gruvbox-light-medium',
+  themes: {
+    light: 'gruvbox-light-medium',
+    dark: 'gruvbox-dark-medium'
+  },
   colorReplacements: {
-    '#fbf1c7': '#fff',
-    '#076678': 'oklch(.408 .123 38.172)',
-    '#3c3836': 'var(--color-orange-700)',
-    '#B57614': 'var(--color-orange-600)'
+    'gruvbox-light-medium': {
+      '#fbf1c7': '#fff',
+      '#076678': 'oklch(.408 .123 38.172)',
+      '#3c3836': 'var(--color-orange-700)',
+      '#B57614': 'var(--color-orange-600)'
+    },
+    'gruvbox-dark-medium': {
+      '#282828': 'var(--color-white)',
+      '#83a598': '#ff8a5c',
+      '#ebdbb2': 'var(--color-orange-700)'
+    }
   }
 });
 ---
