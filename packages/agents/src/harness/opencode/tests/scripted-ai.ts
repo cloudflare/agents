@@ -131,11 +131,12 @@ function lastUserText(input: Record<string, unknown>): string {
 
 /**
  * The Code Mode namespaces a request offers, from OpenCode's catalog lines:
- * `- automation (5 tools, 2 shown) // …`.
+ * `- automation // …` (OpenCode 2.6.0 and later) or
+ * `- automation (5 tools, 2 shown) // …` (earlier releases).
  */
 function namespaces(input: Record<string, unknown>): string[] {
   const matches = JSON.stringify(input).matchAll(
-    /(?:^|\\n)- ([A-Za-z_][\w-]*) \(\d+ tools?\b/g
+    /(?:^|\\n)- ([A-Za-z_][\w-]*)(?: \(\d+ tools?\b[^)]*\))? \/\/ /g
   );
   return [...new Set([...matches].map((match) => match[1]))];
 }
