@@ -129,8 +129,17 @@ jobs:
             exclude: "*,!agents"
             args: --project '!workers'
             browsers: true
-          - name: think
-            exclude: "*,!@cloudflare/think"
+          # Think's workers suite sets the workflow's wall time, so it runs
+          # in two parts. `think`: the vitest invocations of the package's
+          # `test` script, run here so the first can be sharded.
+          - name: think 1/2
+            think: |
+              -c src/tests/vitest.config.ts --shard=1/2
+          - name: think 2/2
+            think: |
+              -c src/tests/vitest.config.ts --shard=2/2
+              -c src/tests/vitest.replay.config.ts
+              -c src/react-tests/vitest.config.ts
           - name: ai-chat
             exclude: "*,!@cloudflare/ai-chat"
             browsers: true
@@ -167,10 +176,31 @@ jobs:
         run: pnpm exec playwright install chromium
 
       - name: Test
+        if: ${{ !matrix.think }}
         env:
           EXCLUDE: ${{ matrix.exclude }}
           ARGS: ${{ matrix.args }}
         run: eval "pnpm exec nx affected -t test --exclude='$EXCLUDE' -- $ARGS"
+
+      # Think's parts: only when Think's tests are affected, as `nx affected`
+      # decides for the other jobs; then its build, then each vitest run.
+      - name: Test @cloudflare/think
+        if: ${{ matrix.think }}
+        env:
+          RUNS: ${{ matrix.think }}
+        run: |
+          if ! pnpm exec nx show projects --affected --with-target test | grep -qx '@cloudflare/think'; then
+            echo "@cloudflare/think is not affected"
+            exit 0
+          fi
+          pnpm exec nx run @cloudflare/think:build
+          cd packages/think
+          while IFS= read -r arguments; do
+            [ -n "$arguments" ] || continue
+            echo "::group::vitest --run $arguments"
+            eval "pnpm exec vitest --run $arguments"
+            echo "::endgroup::"
+          done <<< "$RUNS"
 
   # One status for the whole workflow, and the required check. A change to
   # code passes only if `check`, `publish` and every `test` job passed (a
