@@ -37,8 +37,6 @@ Most examples should be full-stack (frontend + backend). Focused server-only MCP
 
 ## Secrets examples
 
-Standardise on `.env` / `.env.example`.
-
 - [x] `github-webhook/` — uses `.env.example`
 - [x] `mcp-client/` — uses `.env.example`
 - [x] `playground/` — uses `.env.example`
@@ -46,8 +44,6 @@ Standardise on `.env` / `.env.example`.
 - [x] `tictactoe/` — uses `.env.example`
 
 ## SPA routing
-
-Check which full-stack examples with client-side routing are missing `"not_found_handling": "single-page-application"` in their assets config:
 
 - [ ] `codemode/` — audit whether it needs SPA fallback
 - [ ] `github-webhook/` — audit whether it needs SPA fallback
