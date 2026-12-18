@@ -1620,7 +1620,9 @@ export class Think<
                     continuation: true
                   })
                 },
-                error
+                // An earlier attempt's failure arrives as its text: the
+                // hook is handed what that attempt's model call threw.
+                typeof error === "string" ? undefined : error
               ),
         onContextOverflow: ({ operationId, signal }) =>
           this.#onContextOverflow(operationId, signal),
