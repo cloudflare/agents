@@ -1603,6 +1603,27 @@ export class Think<
             : { ...kept, parts: [] };
         },
         onRecovery: (context) => this.#onRecovery(context),
+        // The tabs are told what the app's `onChatError` returns, not the
+        // provider's own text: the hook runs before the frame is sent.
+        errorText: (error, { operationId }) =>
+          // A context overflow is reported, classified, by the turn's end.
+          this.#overflowed.has(operationId)
+            ? errorText(error)
+            : this.#reportChatError(
+                operationId,
+                errorText(error),
+                {
+                  requestId: operationId,
+                  stage: this.#streamed.has(operationId) ? "stream" : "turn",
+                  messagesPersisted: this.#continued.has(operationId),
+                  ...(this.#continued.get(operationId) === true && {
+                    continuation: true
+                  })
+                },
+                // An earlier attempt's failure arrives as its text: the
+                // hook is handed what that attempt's model call threw.
+                typeof error === "string" ? undefined : error
+              ),
         onContextOverflow: ({ operationId, signal }) =>
           this.#onContextOverflow(operationId, signal),
         beforeTurn: (turn) => this.#beforeTurn(turn),

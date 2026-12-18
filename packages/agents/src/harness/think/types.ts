@@ -621,6 +621,18 @@ export type ThinkHarnessHooks = {
     /** Aborts when the operation is stopped. */
     readonly signal: AbortSignal;
   }) => Promise<boolean>;
+  /**
+   * @internal What the tabs are told of a model call that failed for good,
+   * in place of the error's own message. Return the text.
+   */
+  readonly errorText?: (
+    error: unknown,
+    context: {
+      readonly session: ThinkSessionId;
+      readonly operationId: string;
+      readonly requestId: string;
+    }
+  ) => string;
   /** After an operation settles. */
   readonly onTurnEnd?: (context: ThinkTurnEndContext) => void | Promise<void>;
   /** Observe a model call's error, before it is classified. */
