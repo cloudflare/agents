@@ -113,6 +113,7 @@ import {
   iterateWithStallWatchdog
 } from "../../chat/stall-watchdog";
 import { continuationWaitsOnClient } from "../../chat/before-turn";
+import { toolPartAsError } from "../../chat/tool-state";
 import { replyIsRemovedAsEmpty } from "../../chat/repair-transcript";
 import { StreamAccumulator } from "../../chat/stream-accumulator";
 import {
@@ -1315,7 +1316,7 @@ function withOutcome(part: ToolCallPart, outcome: ToolOutcome): ToolCallPart {
           output: outcome.output,
           preliminary: undefined
         }
-      : { ...part, state: "output-error", errorText: outcome.errorText }
+      : toolPartAsError(part, outcome.errorText)
   ) as ToolCallPart;
 }
 
@@ -4214,13 +4215,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           const repaired =
             tool && !streaming && toolRecovery(tool) === "rerun"
               ? part
-              : ({
-                  ...part,
-                  state: "output-error",
+              : toolPartAsError(
+                  part as InterruptedToolPart,
                   // A lent tool went with its caller's turn; a
                   // `beforeTurn` tool comes back only when the hook runs
                   // again, after this repair: both calls were cut short.
-                  errorText: !tool
+                  !tool
                     ? executorOf(part as ToolCallPart) === "lent" ||
                       executorOf(part as ToolCallPart) === "turn"
                       ? INTERRUPTED_TOOL_ERROR
@@ -4228,7 +4228,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                     : streaming
                       ? INPUT_CUT_OFF_ERROR
                       : INTERRUPTED_TOOL_ERROR
-                } as InterruptedToolPart);
+                );
           const own = this.#options.repairInterruptedToolPart;
           return own
             ? (own(

@@ -7,6 +7,21 @@
  */
 
 /**
+ * `part` as a failed call with `errorText`. A failed call carries no output:
+ * the AI SDK rejects the whole message when an `output-error` part keeps the
+ * `output` (or the `preliminary` mark) of progress the tool reported first.
+ * The call's id, input and metadata are kept.
+ */
+export function toolPartAsError<T>(part: T, errorText: string): T {
+  const {
+    output: _output,
+    preliminary: _preliminary,
+    ...rest
+  } = part as Record<string, unknown>;
+  return { ...rest, state: "output-error", errorText } as T;
+}
+
+/**
  * Describes an update to apply to a tool part.
  */
 export type ToolPartUpdate = {

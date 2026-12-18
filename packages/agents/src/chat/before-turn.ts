@@ -13,7 +13,11 @@ import {
   type RepairInterruptedToolPartsOptions,
   type RepairInterruptedToolPartsResult
 } from "./repair-transcript";
-import { partAwaitsClientInteraction, toolPartName } from "./tool-state";
+import {
+  partAwaitsClientInteraction,
+  toolPartAsError,
+  toolPartName
+} from "./tool-state";
 
 export interface BeforeTurnRepairOptions extends Pick<
   RepairInterruptedToolPartsOptions,
@@ -157,14 +161,7 @@ export function interruptedToolPartAsError(
             context.clientToolNames?.has(toolName)
           ? INTERRUPTED_TOOL_ERROR_TEXT.clientNotAnswered
           : INTERRUPTED_TOOL_ERROR_TEXT.interrupted;
-  // An errored call carries no output; the AI SDK rejects the message if a
-  // stale (preliminary) one is kept.
-  const { output: _output, preliminary: _preliminary, ...rest } = record;
-  return {
-    ...rest,
-    state: "output-error",
-    errorText
-  } as UIMessage["parts"][number];
+  return toolPartAsError(part, errorText);
 }
 
 /** The texts {@link interruptedToolPartAsError} gives the model. */
