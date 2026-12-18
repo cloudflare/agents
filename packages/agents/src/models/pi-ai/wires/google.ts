@@ -27,6 +27,7 @@ import {
   type AssistantMessageEventStream,
   createAssistantMessageEventStream
 } from "@earendil-works/pi-ai";
+import type { GoogleCompat } from "@earendil-works/pi-ai";
 import type { GoogleOptions } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { CloudflareAIError } from "../../core/errors";
@@ -137,7 +138,8 @@ const PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator";
 /**
  * A Gemini model's major version, read from its id as pi-ai's own
  * `getGeminiMajorVersion()` in `google-shared` reads it (not exported):
- * unanchored, because some ids carry a prefix.
+ * unanchored, because some ids carry a prefix. Only for a model without
+ * pi-ai's Gemini flags (see {@link checksThoughtSignatures}).
  */
 function geminiMajorVersion(id: string): number | undefined {
   const match = /gemini(?:-live)?-(\d+)/.exec(id.toLowerCase());
@@ -152,11 +154,26 @@ function geminiMajorVersion(id: string): number | undefined {
  */
 const GEMINI_3_ALIAS = /gemini-(?:pro|flash|flash-lite)-latest$/;
 
-/** Whether a Gemini model checks thought signatures: Gemini 3 and later. */
-function checksThoughtSignatures(id: string): boolean {
-  return (
-    (geminiMajorVersion(id) ?? 0) >= 3 || GEMINI_3_ALIAS.test(id.toLowerCase())
-  );
+/**
+ * Whether a Gemini model checks thought signatures: Gemini 3 and later.
+ *
+ * pi-ai's catalog sets `compat.requiresToolCallId` on every Google model,
+ * true exactly for Gemini 3 and later, from models.dev's thinking levels as
+ * well as the id. That catches ids without a version, such as `gemini-helium`
+ * and `gemini-robotics-er-2-preview`, which the id alone misses. A model
+ * without the flag (one built by hand) falls back to its id, as pi-ai's own
+ * Google implementation does. The flag is also true for `claude-*` and
+ * `gpt-oss-*` on Google's APIs, which check no signatures, so only Gemini ids
+ * read it.
+ */
+function checksThoughtSignatures(
+  model: Parameters<typeof wireModelId>[0]
+): boolean {
+  const id = wireModelId(model).toLowerCase();
+  if (!id.includes("gemini")) return false;
+  const flag = (model.compat as GoogleCompat | undefined)?.requiresToolCallId;
+  if (flag !== undefined) return flag;
+  return (geminiMajorVersion(id) ?? 0) >= 3 || GEMINI_3_ALIAS.test(id);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -185,7 +202,7 @@ function withPlaceholderSignatures(
   model: Parameters<typeof wireModelId>[0],
   sent: Record<string, unknown>
 ): Record<string, unknown> {
-  if (!checksThoughtSignatures(wireModelId(model))) return sent;
+  if (!checksThoughtSignatures(model)) return sent;
   if (!Array.isArray(sent.contents)) return sent;
   let changed = false;
   const contents = sent.contents.map((content: unknown) => {
