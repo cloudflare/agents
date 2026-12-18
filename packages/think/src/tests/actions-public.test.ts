@@ -1517,6 +1517,91 @@ describe("Think: what onChatError is handed when the model's call fails", () => 
       });
     }
   );
+
+  it("tells a tab, live and on resume, what onChatError returned, not the provider's text", async () => {
+    const name = crypto.randomUUID();
+    const think = await failing(name);
+    const open = async () => {
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-actions-agent/${name}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      const frames: Array<Record<string, unknown>> = [];
+      ws.addEventListener("message", (event) => {
+        try {
+          frames.push(JSON.parse(String(event.data)));
+        } catch {
+          // Not JSON.
+        }
+      });
+      ws.accept();
+      onTestFinished(() => ws.close());
+      return { ws, frames };
+    };
+    const first = await open();
+    first.ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-reworded",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-reworded",
+                role: "user",
+                parts: [{ type: "text", text: "charge 5" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    const ended = (frames: Array<Record<string, unknown>>) =>
+      frames.filter(
+        (f) => f.type === "cf_agent_use_chat_response" && f.done === true
+      );
+    await vi.waitFor(() => expect(ended(first.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    const bodies = (frames: Array<Record<string, unknown>>) =>
+      frames
+        .filter((f) => f.type === "cf_agent_use_chat_response" && f.error)
+        .map((f) => f.body);
+    expect(bodies(first.frames)).toEqual(["the app says: Service Unavailable"]);
+
+    const second = await open();
+    second.ws.send(
+      JSON.stringify({
+        type: "cf_agent_stream_resume_request",
+        probeId: "probe-1",
+        requestIds: ["req-reworded"]
+      })
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          second.frames.some((f) => f.type === "cf_agent_stream_resuming")
+        ).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    const resuming = second.frames.find(
+      (f) => f.type === "cf_agent_stream_resuming"
+    )!;
+    second.ws.send(
+      JSON.stringify({ type: "cf_agent_stream_resume_ack", id: resuming.id })
+    );
+    await vi.waitFor(() => expect(bodies(second.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(bodies(second.frames)).toEqual([
+      "the app says: Service Unavailable"
+    ]);
+    expect(await think.chatErrorsForTest()).toHaveLength(1);
+  });
 });
 
 describe("Think: a new turn whose message carries an id the conversation already holds", () => {

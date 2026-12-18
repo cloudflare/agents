@@ -259,6 +259,15 @@ export interface ChatHooks {
     error: unknown,
     inBand: boolean
   ): "terminal" | "transient" | "overflow";
+  /**
+   * What the tabs are told of a model call that failed for good, in place
+   * of the error's own message: the app's say over the text a client
+   * sees, live and replayed. Default: the error's message.
+   */
+  errorText?(
+    error: unknown,
+    context: { readonly requestId: string; readonly inBand: boolean }
+  ): string;
   /** Make room, and say whether to call the model again. */
   onContextOverflow?(call: ChatModelCall): Promise<boolean>;
   /** Rewrite a chunk before it is stored and sent. */
@@ -2471,6 +2480,16 @@ export function chatTurnDefinition(
     // the mark it left: the attempt trusts them again at its end only when
     // nothing else touched the chat since (see `heldTrustIn`).
     let heldAtStart: { trusted: boolean; epoch: number } | undefined;
+    /** What the tabs are told of a failed model call: the host's say. */
+    const failureText = (error: unknown, inBand: boolean): string => {
+      const own = error instanceof Error ? error.message : String(error);
+      try {
+        return host.hooks?.errorText?.(error, { requestId, inBand }) ?? own;
+      } catch (hookError) {
+        console.error("[chat] errorText hook threw", hookError);
+        return own;
+      }
+    };
     const report = async (
       result: ChatTurnResult,
       /** The model's own error chunk ended it: sent as an error frame. */
@@ -3814,7 +3833,7 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
+        const text = failureText(error, false);
         // The reply this continues (a tool answer's): a call it approved
         // has no result and may have run before the app's reply threw. It
         // is stored as interrupted, so the next turn does not tell the
@@ -4317,7 +4336,7 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
+        const text = failureText(error, error instanceof InBandStreamError);
         // A reply that failed as it streamed says so, as it always has.
         if (seen.length > 0 || error instanceof InBandStreamError) {
           publish("chat:request:failed", {

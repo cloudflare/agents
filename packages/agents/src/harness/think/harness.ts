@@ -4113,6 +4113,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 ? "overflow"
                 : "terminal"
             : "terminal",
+        errorText: (error, context) =>
+          hooks?.errorText?.(
+            error instanceof ModelCallError ? error.error : error,
+            {
+              session,
+              operationId,
+              requestId: context.requestId
+            }
+          ) ?? (error instanceof Error ? error.message : String(error)),
         onContextOverflow: async (call) => {
           if (hooks?.onContextOverflow) {
             const room = await hooks.onContextOverflow({
