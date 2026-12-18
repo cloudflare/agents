@@ -21,6 +21,7 @@ import {
 } from "../websockets/connection-flags";
 import { readUIMessageStream } from "ai";
 import { deltaJoiner } from "./joined-deltas";
+import { toolPartAsError } from "./tool-state";
 import type { UIMessage, UIMessageChunk } from "ai";
 import type { Session } from "../sessions/handle";
 import type { Sessions } from "../sessions/sessions";
@@ -1625,7 +1626,7 @@ function isCutOffTool(part: UIMessage["parts"][number]): boolean {
  * Settle each tool part the interruption cut off: through the host's hook,
  * or reported to the model as interrupted.
  */
-function repairCutOffTools(
+export function repairCutOffTools(
   message: UIMessage,
   hooks: ChatHooks | undefined,
   clientTools: readonly ClientToolSchema[]
@@ -1660,11 +1661,10 @@ function repairCutOffTools(
       if (own === null) return [];
       return (
         own ??
-        ({
-          ...toolPart,
-          state: "output-error",
-          errorText: "The tool call was interrupted before it finished."
-        } as InterruptedToolPart)
+        toolPartAsError(
+          toolPart,
+          "The tool call was interrupted before it finished."
+        )
       );
     })
   };

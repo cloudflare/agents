@@ -2463,6 +2463,27 @@ describe("ThinkHarness durability", () => {
     );
   });
 
+  it("stores a tool a reset cut off after it reported progress as a failed call the AI SDK accepts", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.gateReportsProgress();
+    const receipt = await stub.submit("gate");
+    await stub.gateStarted(1);
+    // Its progress is durable in the reply's stream.
+    await stub.streamed("preparing");
+
+    stub = await crash(name);
+    await stub.release();
+    await runDurableObjectAlarm(stub);
+    expect((await stub.wait(receipt.operationId)).status).toBe("done");
+    expect(await stub.gateRuns()).toBe(1);
+    expect((await stub.messages())[1]).toMatch(
+      /^assistant: \[gate output-error\]/
+    );
+    expect(await stub.gateOutputIsProgress()).toBe(false);
+    expect(await stub.messagesValidate()).toBe(true);
+  });
+
   it("does not hold a slow tool to the model's stall timeout", async () => {
     const stub = fresh();
     await stub.setStallTimeout(50);

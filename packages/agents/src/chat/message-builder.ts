@@ -599,8 +599,10 @@ export function applyChunkToParts(
         const p = toolPart as Record<string, unknown>;
         p.state = "output-error";
         p.errorText = chunk.errorText;
-        // The failure is final: progress reported before it no longer
-        // marks the call as still running.
+        // The failure is final: progress reported before it is no output
+        // of the call, and no longer marks it as still running. As the AI
+        // SDK records it, and its schema allows no output here.
+        delete p.output;
         delete p.preliminary;
       }
       return true;
