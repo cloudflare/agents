@@ -41,6 +41,18 @@ function budget(options?: TruncateOptions): {
   return { maxChars, maxTokens };
 }
 
+/** `text.slice(0, end)`, backing off one unit rather than split a surrogate pair. */
+function sliceWellFormed(text: string, end: number): string {
+  if (end > 0 && end < text.length) {
+    const unit = text.charCodeAt(end - 1);
+    const next = text.charCodeAt(end);
+    if (unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end--;
+    }
+  }
+  return text.slice(0, end);
+}
+
 /**
  * Truncate a text response to a character budget, appending a marker that notes
  * the original size so the model knows the output was clipped. Returns the
@@ -52,7 +64,7 @@ function truncateResponse(text: string, options?: TruncateOptions): string {
 
   const estimatedTokens = Math.ceil(text.length / CHARS_PER_TOKEN);
   return (
-    text.slice(0, maxChars) +
+    sliceWellFormed(text, maxChars) +
     `\n\n${TRUNCATION_MARKER}\nResponse was ~${estimatedTokens.toLocaleString()} tokens ` +
     `(limit: ${maxTokens.toLocaleString()}). Narrow the request to reduce response size.`
   );
@@ -144,11 +156,11 @@ function shrink(value: Json, maxChars: number): Json {
 function shrinkString(value: string, maxChars: number): string {
   const suffix = ` ${TRUNCATION_MARKER} ${value.length.toLocaleString()} chars`;
   let keep = Math.max(0, maxChars - suffix.length - 2);
-  let out = value.slice(0, keep) + suffix;
+  let out = sliceWellFormed(value, keep) + suffix;
   // Escapes inflate the serialized form; back off until it fits.
   while (keep > 0 && size(out) > maxChars) {
     keep = Math.max(0, keep - (size(out) - maxChars));
-    out = value.slice(0, keep) + suffix;
+    out = sliceWellFormed(value, keep) + suffix;
   }
   // No room for a prefix and the size note: keep as much of the marker as fits.
   return size(out) <= maxChars
