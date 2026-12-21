@@ -5,6 +5,8 @@
  * already read them, so the stored copy keeps a short prefix.
  */
 
+import { sliceWellFormed } from "./tool-output-truncation";
+
 /**
  * Fields whose values are opaque replay tokens: stored exactly as the
  * provider returned them.
@@ -53,7 +55,7 @@ function truncateLargeStrings(value: unknown, keepStrings = false): unknown {
     // leaves it alone.
     const marker = `… [truncated, original length: ${value.length}]`;
     const keep = Math.max(0, PROVIDER_TOOL_MAX_STRING_LENGTH - marker.length);
-    return value.slice(0, keep) + marker;
+    return sliceWellFormed(value, keep) + marker;
   }
   if (Array.isArray(value)) {
     return value.map((item) => truncateLargeStrings(item, keepStrings));

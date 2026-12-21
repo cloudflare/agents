@@ -1,5 +1,11 @@
 # @cloudflare/codemode
 
+## 0.5.10
+
+### Patch Changes
+
+- [#4093](https://github.com/cloudflare/agents/pull/4093) [`b3a375a`](https://github.com/cloudflare/agents/commit/b3a375ab6553e0c2e4fbb05027bafc57e0518d70) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `DynamicWorkerExecutor` failing on the first call to a provider named `result`.
+
 ## 0.5.9
 
 ### Patch Changes

@@ -443,9 +443,15 @@ Each carries `cloudflare.agents.component` set to `ai_chat`.
 
 ### What a Think trace shows
 
-Think records one `invoke_agent` per turn attempt, with `chat` and
-`execute_tool` children. It does not create separate spans for startup,
-submission, preparation or message storage. The operation carries
+With `tracing`, Think records one `invoke_agent` span per turn, with `chat` and
+`execute_tool` children. If Think retries a turn or resumes it after a reset,
+it keeps the same trace ID, span ID and start time. The span covers the wait
+between attempts and includes usage reported by completed model calls.
+Answering an approval or explicitly continuing a reply starts a new turn
+with its own trace. Without `tracing`, each attempt gets its own native span.
+
+Think does not create separate spans for startup, submission, preparation
+or message storage. The operation carries
 `cloudflare.agents.turn.*` attributes and, when tools ran,
 `cloudflare.agents.tool.count`. It sums the model calls' reported token
 details (`gen_ai.usage.cache_creation.input_tokens`,

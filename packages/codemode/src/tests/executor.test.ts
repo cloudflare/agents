@@ -137,6 +137,34 @@ describe("DynamicWorkerExecutor", () => {
     }
   });
 
+  it("should support a provider named result", async () => {
+    const echo = vi.fn(async (...args: unknown[]) => {
+      return (args[0] as { msg: string }).msg;
+    });
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const result = await executor.execute(
+      'async () => result.echo({ msg: "hello" })',
+      [{ name: "result", fns: { echo } }]
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.result).toBe("hello");
+    expect(echo).toHaveBeenCalledTimes(1);
+  });
+
+  it("should support a provider named __result", async () => {
+    const echo = vi.fn(async (...args: unknown[]) => {
+      return (args[0] as { msg: string }).msg;
+    });
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const result = await executor.execute(
+      'async () => __result.echo({ msg: "hello" })',
+      [{ name: "__result", fns: { echo } }]
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.result).toBe("hello");
+    expect(echo).toHaveBeenCalledTimes(1);
+  });
+
   it("should execute simple code that returns a value", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
 
@@ -436,6 +464,28 @@ describe("DynamicWorkerExecutor", () => {
       [codemodeProvider(fns)]
     );
     expect(result.result).toEqual({ key: "api-key-123" });
+  });
+
+  it("should pass limits to loader.load()", async () => {
+    const seen: unknown[] = [];
+    const loader = {
+      load: (code: unknown) => {
+        seen.push(code);
+        return env.LOADER.load(code as never);
+      }
+    } as unknown as WorkerLoader;
+    const executor = new DynamicWorkerExecutor({
+      loader,
+      limits: { cpuMs: 5_000, subRequests: 10 }
+    });
+    const result = await executor.execute("async () => 1", [
+      codemodeProvider({})
+    ]);
+    expect(result.result).toBe(1);
+    expect((seen[0] as { limits?: unknown }).limits).toEqual({
+      cpuMs: 5_000,
+      subRequests: 10
+    });
   });
 
   it("should make custom modules importable in sandbox code", async () => {

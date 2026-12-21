@@ -1,5 +1,11 @@
 # @cloudflare/agents
 
+## 0.37.1
+
+### Patch Changes
+
+- [#4108](https://github.com/cloudflare/agents/pull/4108) [`6a87aad`](https://github.com/cloudflare/agents/commit/6a87aaddaa532d2ce4f2e45ef87ea00c6aed4129) Thanks [@msmps](https://github.com/msmps)! - Think turns traced with `tracing` are now one `invoke_agent` span in one trace across recovery attempts and retries, instead of one trace per attempt. See [What a Think trace shows](https://github.com/cloudflare/agents/blob/main/docs/agents/observability.md#what-a-think-trace-shows).
+
 ## 0.37.0
 
 This release sends GenAI spans from the AI SDK, `AIChatAgent` and `Think` through the `otlp` binding, so their model and tool calls show in the Agents view of the Cloudflare dashboard. If you trace Pi runs, read the upgrade notes before you deploy: `PiHarness` and `piTracing()` now record prompts, tool payloads and other content by default.

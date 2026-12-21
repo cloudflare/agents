@@ -1603,6 +1603,40 @@ export class Think<
             : { ...kept, parts: [] };
         },
         onRecovery: (context) => this.#onRecovery(context),
+        // The tabs are told what the app's `onChatError` returns, not the
+        // provider's own text: the hook runs before the frame is sent.
+        errorText: (error, { operationId }) =>
+          this.#reportChatError(
+            operationId,
+            errorText(error),
+            // A context overflow is reported classified, as `chat()` and
+            // the turn's end report it.
+            this.#overflowed.has(operationId)
+              ? {
+                  requestId: operationId,
+                  stage: "stream",
+                  messagesPersisted: true,
+                  classification: "context_overflow"
+                }
+              : {
+                  requestId: operationId,
+                  stage: this.#streamed.has(operationId) ? "stream" : "turn",
+                  messagesPersisted: this.#continued.has(operationId),
+                  ...(this.#continued.get(operationId) === true && {
+                    continuation: true
+                  })
+                },
+            // An overflow no `chat()` caller waits on is handed its text, as
+            // the turn's end hands it. An earlier attempt's failure arrives
+            // as its text: the hook is handed what that attempt's model call
+            // threw.
+            this.#overflowed.has(operationId) &&
+              !this.#chatClears.has(operationId)
+              ? errorText(error)
+              : typeof error === "string"
+                ? undefined
+                : error
+          ),
         onContextOverflow: ({ operationId, signal }) =>
           this.#onContextOverflow(operationId, signal),
         beforeTurn: (turn) => this.#beforeTurn(turn),
@@ -1825,16 +1859,21 @@ export class Think<
             end.reason !== "aborted" &&
             end.reason !== "withdrawn";
           if (overflowReported) {
-            try {
-              this.onChatError(end.reason ?? "Context window exceeded.", {
+            // Handed its text. The hook runs once a turn: when the tabs
+            // were told of the overflow, it already ran.
+            const reason = end.reason ?? "Context window exceeded.";
+            this.#reportChatError(
+              end.operationId,
+              reason,
+              {
                 requestId: end.operationId,
                 stage: "stream",
                 messagesPersisted: true,
                 classification: "context_overflow"
-              });
-            } catch (error) {
-              console.error("[Think] onChatError threw", error);
-            }
+              },
+              reason
+            );
+            this.#chatErrorTexts.delete(end.operationId);
           }
           // The extensions' chunk hooks finish inside the turn, as in 0.24.
           await this.#chunkHooks;
@@ -2056,7 +2095,7 @@ export class Think<
     });
     // Turns frame their replies to the tabs themselves (H2c): the harness
     // hands them this host from the start, so an RPC turn frames too.
-    this.harness.chatDeps("", this.#chatHostDeps());
+    this.#chatDeps("");
     this.#chat = new ThinkChat({
       harness: this.harness,
       // Turns frame their own replies and the shared dispatch answers
@@ -7123,7 +7162,7 @@ export class Think<
     const runId = this.tasks.peek(operationId)
       ? operationId
       : JSON.stringify([session, operationId]);
-    const deps = this.harness.chatDeps(session, this.#chatHostDeps());
+    const deps = this.#chatDeps(session);
     this.tasks.patchMetadata(runId, "chat", {
       progressCredit: progressCreditOf(deps, runId) + 1
     });
@@ -8497,7 +8536,7 @@ export class Think<
       const session = this.harness.session().id;
       if (open.length > 0) {
         await resumeChat(
-          this.harness.chatDeps(session, this.#chatHostDeps()),
+          this.#chatDeps(session),
           { ...this.harness.chatLane(session), arrival: this.#arrival() },
           connection
         );
@@ -8544,7 +8583,7 @@ export class Think<
       }
       if (
         await chatDispatch(
-          this.harness.chatDeps(session, this.#chatHostDeps()),
+          this.#chatDeps(session),
           { ...this.harness.chatLane(session), arrival: this.#arrival() },
           connection,
           message,
@@ -8593,10 +8632,7 @@ export class Think<
       // was offered, the resume it waited for.
       if (!this._cf_connectionTargetsSubAgent(connection)) {
         const session = this.harness.session().id;
-        forgetTab(
-          this.harness.chatDeps(session, this.#chatHostDeps()),
-          connection.id
-        );
+        forgetTab(this.#chatDeps(session), connection.id);
       }
       if (this._cf_connectionTargetsSubAgent(connection)) {
         return onClose(connection, code, reason, wasClean);
@@ -8838,12 +8874,18 @@ export class Think<
     return run ? this.tasks.checkpointOf(run.runId, "snapshot") : undefined;
   }
 
+  /**
+   * What the chat dispatch reads and writes for `session`. Observers beside
+   * the tabs (a messenger's channel) still hear the turn's own messages:
+   * the harness keeps one setting per session, so every call passes it.
+   */
+  #chatDeps(session: string) {
+    return this.harness.chatDeps(session, this.#chatHostDeps(), true);
+  }
+
   /** The chat module's side of this agent, for its agent-tool turns. */
   #agentToolDeps() {
-    return this.harness.chatDeps(
-      this.harness.session().id,
-      this.#chatHostDeps()
-    );
+    return this.#chatDeps(this.harness.session().id);
   }
 
   /**
