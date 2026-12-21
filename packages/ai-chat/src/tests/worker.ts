@@ -2535,6 +2535,10 @@ export class CustomSanitizeAgent extends AIChatAgent<Env> {
   getPersistedMessages(): Promise<ChatMessage[]> {
     return persistedMessages(this);
   }
+
+  async saveUserMessageWithToolOutput(message: ChatMessage) {
+    await this.saveMessages([message]);
+  }
 }
 
 /**

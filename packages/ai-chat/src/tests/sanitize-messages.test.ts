@@ -666,6 +666,37 @@ describe("Message Sanitization", () => {
     ws.close(1000);
   });
 
+  it("runs the hook on incoming user messages saved with saveMessages", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);
+    const agentStub = await getAgentByName(env.CustomSanitizeAgent, room);
+
+    await agentStub.saveUserMessageWithToolOutput({
+      id: "user-hook",
+      role: "user",
+      parts: [
+        {
+          type: "tool-myTool",
+          toolCallId: "call_user1",
+          state: "output-available",
+          input: {},
+          output: { content: "client data" }
+        }
+      ] as ChatMessage["parts"]
+    });
+
+    const persisted = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    const user = persisted.find((m) => m.id === "user-hook");
+    expect(user).toBeDefined();
+    const output = (user!.parts[0] as Record<string, unknown>).output as Record<
+      string,
+      unknown
+    >;
+    expect(output.content).toBe("[custom-redacted]");
+
+    ws.close(1000);
+  });
+
   it("runs the hook on a tool result a tab sends, before it is stored or sent to tabs", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);

@@ -2917,7 +2917,9 @@ export function chatTurnDefinition(
         ) {
           continue;
         }
-        await session.upsertMessage(message as never);
+        await session.upsertMessage(
+          (host.hooks?.sanitizeForPersistence?.(message) ?? message) as never
+        );
       }
     };
     if ((run.messages ?? []).length > 0) {
