@@ -1,6 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { Agent } from "../../../index";
-import { tool, type ModelMessage, type UIMessage } from "ai";
+import {
+  safeValidateUIMessages,
+  tool,
+  type ModelMessage,
+  type UIMessage
+} from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAI } from "../../../models/ai-sdk";
@@ -1897,6 +1902,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       | { output?: unknown }
       | undefined;
     return typeof part?.output === "string" ? part.output.length : -1;
+  }
+
+  /** Whether the AI SDK accepts the stored transcript after a JSON round trip. */
+  async messagesValidate(): Promise<boolean> {
+    const messages = JSON.parse(
+      JSON.stringify(await this.harness.session().messages())
+    );
+    return (await safeValidateUIMessages({ messages })).success;
   }
 
   // ── RPC for the tests ────────────────────────────────────────────────────
