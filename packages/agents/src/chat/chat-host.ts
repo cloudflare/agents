@@ -259,6 +259,17 @@ export interface ChatHooks {
     error: unknown,
     inBand: boolean
   ): "terminal" | "transient" | "overflow";
+  /**
+   * What the tabs are told of a model call that failed for good, in place
+   * of the error's own message: the app's say over the text a client
+   * sees, live and replayed. Default: the error's message. `error` is the
+   * failure's text when an earlier attempt failed (a retry the recovery
+   * declined). The turn's result keeps the error's own message.
+   */
+  errorText?(
+    error: unknown,
+    context: { readonly requestId: string; readonly inBand: boolean }
+  ): string;
   /** Make room, and say whether to call the model again. */
   onContextOverflow?(call: ChatModelCall): Promise<boolean>;
   /** Rewrite a chunk before it is stored and sent. */
@@ -2471,6 +2482,16 @@ export function chatTurnDefinition(
     // the mark it left: the attempt trusts them again at its end only when
     // nothing else touched the chat since (see `heldTrustIn`).
     let heldAtStart: { trusted: boolean; epoch: number } | undefined;
+    /** What the tabs are told of a failed model call: the host's say. */
+    const failureText = (error: unknown, inBand: boolean): string => {
+      const own = error instanceof Error ? error.message : String(error);
+      try {
+        return host.hooks?.errorText?.(error, { requestId, inBand }) ?? own;
+      } catch (hookError) {
+        console.error("[chat] errorText hook threw", hookError);
+        return own;
+      }
+    };
     const report = async (
       result: ChatTurnResult,
       /** The model's own error chunk ended it: sent as an error frame. */
@@ -2485,7 +2506,12 @@ export function chatTurnDefinition(
        * clear that reaches a streaming reply ends its request `aborted`
        * for the tabs, as a stop does and as releases said.
        */
-      frameOutcome: ChatTurnResult["status"] = result.status
+      frameOutcome: ChatTurnResult["status"] = result.status,
+      /**
+       * The error text the tabs are told, when not the result's: a model
+       * failure's, as the host words it (`failureText`).
+       */
+      shown: string | undefined = result.error
     ) => {
       host.hooks?.callEnded?.({
         requestId,
@@ -2626,9 +2652,9 @@ export function chatTurnDefinition(
           client && host.options?.transcriptToOrigin !== true
         );
       }
-      if (inBand && result.error !== undefined) {
+      if (inBand && shown !== undefined) {
         send({
-          body: result.error,
+          body: shown,
           done: false,
           error: true,
           ...(continuation && { continuation: true })
@@ -2639,7 +2665,7 @@ export function chatTurnDefinition(
       } else if (result.status !== "completed" && result.status !== "skipped") {
         // One error frame per failed reply: the model's own error was it.
         send({
-          body: inBand ? "" : (result.error ?? ""),
+          body: inBand ? "" : (shown ?? ""),
           done: true,
           error: result.status === "error" && !inBand,
           outcome: result.status,
@@ -2657,12 +2683,12 @@ export function chatTurnDefinition(
       }
       // A tab away when the model's own error ended it learns that error:
       // the end is kept with it (the live end frame does not repeat it).
-      if (inBand && result.error !== undefined) {
+      if (inBand && shown !== undefined) {
         recordRecentChatTerminal(deps.kv, {
           id: requestId,
           done: true,
           error: true,
-          body: result.error,
+          body: shown,
           outcome: result.status,
           ...(continuation && { continuation: true }),
           ...(messageIds && { messageIds })
@@ -3408,18 +3434,27 @@ export function chatTurnDefinition(
               error: failed.text
             });
           }
-          return report({
-            requestId,
-            status: "error",
-            // The failure the app chose not to recover from, when there
-            // was one.
-            error:
-              failed?.text ??
-              host.options?.notContinuedMessage ??
-              "The turn was interrupted and not continued.",
-            gaveUp: true,
-            ...kept
-          });
+          return report(
+            {
+              requestId,
+              status: "error",
+              // The failure the app chose not to recover from, when there
+              // was one.
+              error:
+                failed?.text ??
+                host.options?.notContinuedMessage ??
+                "The turn was interrupted and not continued.",
+              gaveUp: true,
+              ...kept
+            },
+            false,
+            false,
+            undefined,
+            // The tabs are told that failure as the host words it.
+            failed?.text !== undefined
+              ? failureText(failed.text, false)
+              : undefined
+          );
         }
         // The budget is spent: the app is told why, and the client gets the
         // message the app chose for it.
@@ -3814,7 +3849,9 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
+        // The result keeps the failure's own message; the tabs are told it
+        // as the host words it, once the reply it continues is settled.
+        const own = error instanceof Error ? error.message : String(error);
         // The reply this continues (a tool answer's): a call it approved
         // has no result and may have run before the app's reply threw. It
         // is stored as interrupted, so the next turn does not tell the
@@ -3845,8 +3882,15 @@ export function chatTurnDefinition(
           (earlier && earlier.state !== "completed"
             ? await deps.streams.open(streamId, { tag: requestId })
             : undefined);
+        const text = failureText(error, false);
         open?.error(text);
-        return report({ requestId, status: "error", error: text });
+        return report(
+          { requestId, status: "error", error: own },
+          false,
+          false,
+          undefined,
+          text
+        );
       }
       if (!source) {
         writer?.close({ discard: true });
@@ -4168,7 +4212,8 @@ export function chatTurnDefinition(
       // (no provider takes a reply that ends that way), nothing stored when
       // it then holds nothing.
       const keepSoFar = async (
-        failed?: string
+        /** The failure's text, as the tabs are told it, asked for last. */
+        failed?: () => string
       ): Promise<string | undefined> => {
         // From the reply as it was before this stream: the reader has
         // already put what this stream sent into `continuing`.
@@ -4234,7 +4279,7 @@ export function chatTurnDefinition(
         );
         // A failure with nothing to keep leaves its stream errored.
         if (!keep && failed !== undefined) {
-          out.error(failed);
+          out.error(failed());
           return undefined;
         }
         return storeReply(out, keep);
@@ -4317,27 +4362,35 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
+        const own = error instanceof Error ? error.message : String(error);
+        const inBand = error instanceof InBandStreamError;
         // A reply that failed as it streamed says so, as it always has.
-        if (seen.length > 0 || error instanceof InBandStreamError) {
+        if (seen.length > 0 || inBand) {
           publish("chat:request:failed", {
             requestId,
             stage: "stream",
             messagesPersisted: true,
-            error: text
+            error: own
           });
         }
+        // What the tabs are told, as the host words it: asked for once
+        // what the reply streamed is stored, so the host's hook finds it.
+        let text: string | undefined;
+        const shown = () => (text ??= failureText(error, inBand));
         // A failed reply keeps what it streamed too, and the tabs see it
         // stored before the error frame.
-        const kept = await keepSoFar(text);
+        const kept = await keepSoFar(shown);
         return report(
           {
             requestId,
             status: "error",
-            error: text,
+            error: own,
             ...(kept && { messageId: kept })
           },
-          error instanceof InBandStreamError
+          inBand,
+          false,
+          undefined,
+          shown()
         );
       }
     }
