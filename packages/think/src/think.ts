@@ -1606,13 +1606,19 @@ export class Think<
         // The tabs are told what the app's `onChatError` returns, not the
         // provider's own text: the hook runs before the frame is sent.
         errorText: (error, { operationId }) =>
-          // A context overflow is reported, classified, by the turn's end.
-          this.#overflowed.has(operationId)
-            ? errorText(error)
-            : this.#reportChatError(
-                operationId,
-                errorText(error),
-                {
+          this.#reportChatError(
+            operationId,
+            errorText(error),
+            // A context overflow is reported classified, as `chat()` and
+            // the turn's end report it.
+            this.#overflowed.has(operationId)
+              ? {
+                  requestId: operationId,
+                  stage: "stream",
+                  messagesPersisted: true,
+                  classification: "context_overflow"
+                }
+              : {
                   requestId: operationId,
                   stage: this.#streamed.has(operationId) ? "stream" : "turn",
                   messagesPersisted: this.#continued.has(operationId),
@@ -1620,10 +1626,17 @@ export class Think<
                     continuation: true
                   })
                 },
-                // An earlier attempt's failure arrives as its text: the
-                // hook is handed what that attempt's model call threw.
-                typeof error === "string" ? undefined : error
-              ),
+            // An overflow no `chat()` caller waits on is handed its text, as
+            // the turn's end hands it. An earlier attempt's failure arrives
+            // as its text: the hook is handed what that attempt's model call
+            // threw.
+            this.#overflowed.has(operationId) &&
+              !this.#chatClears.has(operationId)
+              ? errorText(error)
+              : typeof error === "string"
+                ? undefined
+                : error
+          ),
         onContextOverflow: ({ operationId, signal }) =>
           this.#onContextOverflow(operationId, signal),
         beforeTurn: (turn) => this.#beforeTurn(turn),
@@ -1846,16 +1859,21 @@ export class Think<
             end.reason !== "aborted" &&
             end.reason !== "withdrawn";
           if (overflowReported) {
-            try {
-              this.onChatError(end.reason ?? "Context window exceeded.", {
+            // Handed its text. The hook runs once a turn: when the tabs
+            // were told of the overflow, it already ran.
+            const reason = end.reason ?? "Context window exceeded.";
+            this.#reportChatError(
+              end.operationId,
+              reason,
+              {
                 requestId: end.operationId,
                 stage: "stream",
                 messagesPersisted: true,
                 classification: "context_overflow"
-              });
-            } catch (error) {
-              console.error("[Think] onChatError threw", error);
-            }
+              },
+              reason
+            );
+            this.#chatErrorTexts.delete(end.operationId);
           }
           // The extensions' chunk hooks finish inside the turn, as in 0.24.
           await this.#chunkHooks;

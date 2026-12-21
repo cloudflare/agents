@@ -23,7 +23,7 @@ type ActionsStub = {
     text: string
   ): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
-  failWithProvider503ForTest(count: number): Promise<void>;
+  failWithProvider503ForTest(count: number, message?: string): Promise<void>;
   chatOutcomesForTest(text: string | null): Promise<string[]>;
   breakMidwayForTest(count: number, how: "in band" | "throws"): Promise<void>;
   rewordErrorsForTest(as?: string): Promise<void>;
@@ -38,11 +38,12 @@ type ActionsStub = {
       messagesPersisted?: boolean;
       thrown?: boolean;
       statusCode?: number;
+      classification?: string;
     }>
   >;
   modelCallsForTest(): Promise<number>;
   classifyErrorsAsForTest(
-    as: "fatal" | "transient" | "rate_limit"
+    as: "fatal" | "transient" | "rate_limit" | "context_overflow"
   ): Promise<void>;
   seedReleasedPauseForTest(amount: number): Promise<string>;
   charged(): Promise<number>;
@@ -1632,6 +1633,58 @@ describe("Think: what onChatError is handed when the model's call fails", () => 
       thrown: true
     });
   }, 30_000);
+
+  it("tells a tab, live and on resume, what onChatError returned for a context overflow recovery did not fix", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.classifyErrorsAsForTest("context_overflow");
+    await think.rewordErrorsForTest();
+    await think.failWithProvider503ForTest(1, "prompt is too long");
+    const first = await open(name);
+    ask(first.ws, "req-overflow");
+    await vi.waitFor(() => expect(ended(first.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(bodies(first.frames)).toEqual(["the app says: prompt is too long"]);
+
+    const second = await open(name);
+    second.ws.send(
+      JSON.stringify({
+        type: "cf_agent_stream_resume_request",
+        probeId: "probe-overflow",
+        requestIds: ["req-overflow"]
+      })
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          second.frames.some((f) => f.type === "cf_agent_stream_resuming")
+        ).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    const resuming = second.frames.find(
+      (f) => f.type === "cf_agent_stream_resuming"
+    )!;
+    second.ws.send(
+      JSON.stringify({ type: "cf_agent_stream_resume_ack", id: resuming.id })
+    );
+    await vi.waitFor(() => expect(bodies(second.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(bodies(second.frames)).toEqual(["the app says: prompt is too long"]);
+    // Once, classified, after the turn's end too.
+    expect(await think.idleForTest()).toBe(true);
+    const seen = await think.chatErrorsForTest();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      error: "prompt is too long",
+      stage: "stream",
+      messagesPersisted: true,
+      classification: "context_overflow"
+    });
+  });
 
   it("still tells a chat() caller of the failure when onChatError's text reads like a stop", async () => {
     const think = await agent(crypto.randomUUID());

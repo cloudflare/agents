@@ -367,6 +367,7 @@ type ChatErrorSeen = {
   messagesPersisted?: boolean;
   thrown?: boolean;
   statusCode?: number;
+  classification?: string;
 };
 
 export class ThinkActionsAgent extends Think {
@@ -459,7 +460,12 @@ export class ThinkActionsAgent extends Think {
 
   override onChatError(
     error: unknown,
-    ctx?: { stage?: string; requestId?: string; messagesPersisted?: boolean }
+    ctx?: {
+      stage?: string;
+      requestId?: string;
+      messagesPersisted?: boolean;
+      classification?: string;
+    }
   ): unknown {
     this.#chatErrors.push({
       error: error instanceof Error ? error.message : String(error),
@@ -468,7 +474,8 @@ export class ThinkActionsAgent extends Think {
       messagesPersisted: ctx?.messagesPersisted,
       // Whether the hook was handed the object the model threw.
       thrown: error === lastProviderError,
-      statusCode: (error as { statusCode?: number } | null)?.statusCode
+      statusCode: (error as { statusCode?: number } | null)?.statusCode,
+      classification: ctx?.classification
     });
     // What the stored transcript held when the hook ran.
     this.#historyAtChatError = this.session.getHistory() as Promise<
@@ -1283,7 +1290,9 @@ export class ThinkActionsAgent extends Think {
   }
 
   /** From now on, the app's classifyChatError names every error `as`. */
-  classifyErrorsAsForTest(as: "fatal" | "transient" | "rate_limit"): void {
+  classifyErrorsAsForTest(
+    as: "fatal" | "transient" | "rate_limit" | "context_overflow"
+  ): void {
     this.classifyChatError = () => as;
   }
 
