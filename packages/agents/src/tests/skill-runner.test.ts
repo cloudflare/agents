@@ -79,6 +79,23 @@ describe("skill script runner", () => {
     ).rejects.toThrow("before failure");
   });
 
+  it("surfaces script failures with an empty error message", async () => {
+    const runner = createRunner({
+      loader: env.LOADER
+    });
+
+    await expect(
+      runner.run({
+        skill: testSkill("broken", "Broken skill.", "Run broken script."),
+        path: "scripts/broken.js",
+        input: {},
+        source: `export default async function run() {
+  throw "";
+}`
+      })
+    ).rejects.toThrow();
+  });
+
   it("requires a default-exported function for JS/TS scripts", async () => {
     const runner = createRunner({
       loader: env.LOADER
@@ -664,6 +681,26 @@ tool shout '{"text":"hello"}'`,
         text: "HELLO",
         skill: "release-notes"
       });
+    }
+  );
+
+  it(
+    "surfaces python script failures with an empty error message",
+    { timeout: PYTHON_TEST_TIMEOUT_MS },
+    async () => {
+      const runner = createRunner({
+        loader: env.LOADER
+      });
+
+      await expect(
+        runner.run({
+          skill: testSkill("broken", "Broken skill.", "Use the python script."),
+          path: "scripts/broken.py",
+          input: {},
+          source: `def run(input, ctx):
+    raise ValueError()`
+        })
+      ).rejects.toThrow("ValueError");
     }
   );
 

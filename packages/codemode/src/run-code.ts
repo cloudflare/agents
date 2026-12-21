@@ -19,7 +19,7 @@ export async function runCode({
     connectors?.length ? { connectors } : undefined
   );
 
-  if (executeResult.error) {
+  if (executeResult.error !== undefined) {
     const logCtx = executeResult.logs?.length
       ? `\n\nConsole output:\n${executeResult.logs.join("\n")}`
       : "";

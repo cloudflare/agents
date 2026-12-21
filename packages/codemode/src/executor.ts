@@ -250,7 +250,7 @@ export class ToolDispatcher extends RpcTarget {
       return stringifyForCodemode({ result });
     } catch (err) {
       return stringifyForCodemode({
-        error: err instanceof Error ? err.message : String(err)
+        error: err instanceof Error ? err.message || String(err) : String(err)
       });
     }
   }
@@ -467,7 +467,7 @@ export class DynamicWorkerExecutor implements Executor {
           `        return async (...args) => {\n` +
           `          const resJson = await __dispatchers.${p.name}.call(String(toolName), __stringifyForCodemode(args));\n` +
           `          const data = __parseForCodemode(resJson);\n` +
-          `          if (data.error) throw new Error(data.error);\n` +
+          `          if (data.error !== undefined) throw new Error(data.error);\n` +
           `          return data.result;\n` +
           `        };\n` +
           `      }\n` +
@@ -535,7 +535,7 @@ export class DynamicWorkerExecutor implements Executor {
         "        logs: __logs",
         "      };",
         "    } catch (err) {",
-        "      return { result: undefined, error: err instanceof Error ? err.message : String(err), logs: __logs };",
+        "      return { result: undefined, error: err instanceof Error ? err.message || String(err) : String(err), logs: __logs };",
         "    }",
         "  }",
         "}"
@@ -631,7 +631,7 @@ export class DynamicWorkerExecutor implements Executor {
           connectorBindings
         );
 
-        if (response.error) {
+        if (response.error !== undefined) {
           return {
             result: undefined,
             error: response.error,

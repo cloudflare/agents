@@ -753,7 +753,7 @@ class Default(WorkerEntrypoint):
         except asyncio.TimeoutError:
             return to_js({"error": "Python script execution timed out", "logs": []})
         except Exception as err:
-            return to_js({"error": str(err), "logs": []})
+            return to_js({"error": str(err) or type(err).__name__, "logs": []})
 `;
 }
 
@@ -806,7 +806,7 @@ async function runPythonScript(
 
   try {
     const response = await Promise.race([execution, timeoutPromise]);
-    if (response.error) {
+    if (response.error !== undefined) {
       throw new Error(response.error);
     }
 
@@ -1020,7 +1020,7 @@ async function runJavaScriptScript(
     resolveProvider(hostProvider(bridge))
   ]);
 
-  if (result.error) {
+  if (result.error !== undefined) {
     const logs = result.logs?.length
       ? `\n\nConsole output:\n${result.logs.join("\n")}`
       : "";
