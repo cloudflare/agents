@@ -3131,8 +3131,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     host: ChatHostDeps,
     /**
      * Whether the session's observers are still told of a running turn's
-     * own question and reply (a `message` event each). Think's shell
-     * follows the session's change feed instead and passes nothing.
+     * own question and reply (a `message` event each). Think and
+     * `ThinkChat` both pass `true`, so a channel next to the tabs (a
+     * messenger) hears of the turn's own reply. Leave it off only for a
+     * host with no observers next to its tabs.
      */
     heard = false
   ): ChatDeps {

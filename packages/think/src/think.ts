@@ -2056,7 +2056,7 @@ export class Think<
     });
     // Turns frame their replies to the tabs themselves (H2c): the harness
     // hands them this host from the start, so an RPC turn frames too.
-    this.harness.chatDeps("", this.#chatHostDeps());
+    this.#chatDeps("");
     this.#chat = new ThinkChat({
       harness: this.harness,
       // Turns frame their own replies and the shared dispatch answers
@@ -7123,7 +7123,7 @@ export class Think<
     const runId = this.tasks.peek(operationId)
       ? operationId
       : JSON.stringify([session, operationId]);
-    const deps = this.harness.chatDeps(session, this.#chatHostDeps());
+    const deps = this.#chatDeps(session);
     this.tasks.patchMetadata(runId, "chat", {
       progressCredit: progressCreditOf(deps, runId) + 1
     });
@@ -8497,7 +8497,7 @@ export class Think<
       const session = this.harness.session().id;
       if (open.length > 0) {
         await resumeChat(
-          this.harness.chatDeps(session, this.#chatHostDeps()),
+          this.#chatDeps(session),
           { ...this.harness.chatLane(session), arrival: this.#arrival() },
           connection
         );
@@ -8544,7 +8544,7 @@ export class Think<
       }
       if (
         await chatDispatch(
-          this.harness.chatDeps(session, this.#chatHostDeps()),
+          this.#chatDeps(session),
           { ...this.harness.chatLane(session), arrival: this.#arrival() },
           connection,
           message,
@@ -8593,10 +8593,7 @@ export class Think<
       // was offered, the resume it waited for.
       if (!this._cf_connectionTargetsSubAgent(connection)) {
         const session = this.harness.session().id;
-        forgetTab(
-          this.harness.chatDeps(session, this.#chatHostDeps()),
-          connection.id
-        );
+        forgetTab(this.#chatDeps(session), connection.id);
       }
       if (this._cf_connectionTargetsSubAgent(connection)) {
         return onClose(connection, code, reason, wasClean);
@@ -8838,12 +8835,18 @@ export class Think<
     return run ? this.tasks.checkpointOf(run.runId, "snapshot") : undefined;
   }
 
+  /**
+   * What the chat dispatch reads and writes for `session`. Observers beside
+   * the tabs (a messenger's channel) still hear the turn's own messages:
+   * the harness keeps one setting per session, so every call passes it.
+   */
+  #chatDeps(session: string) {
+    return this.harness.chatDeps(session, this.#chatHostDeps(), true);
+  }
+
   /** The chat module's side of this agent, for its agent-tool turns. */
   #agentToolDeps() {
-    return this.harness.chatDeps(
-      this.harness.session().id,
-      this.#chatHostDeps()
-    );
+    return this.#chatDeps(this.harness.session().id);
   }
 
   /**
