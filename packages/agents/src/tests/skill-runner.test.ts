@@ -685,6 +685,26 @@ tool shout '{"text":"hello"}'`,
   );
 
   it(
+    "surfaces python script failures with an empty error message",
+    { timeout: PYTHON_TEST_TIMEOUT_MS },
+    async () => {
+      const runner = createRunner({
+        loader: env.LOADER
+      });
+
+      await expect(
+        runner.run({
+          skill: testSkill("broken", "Broken skill.", "Use the python script."),
+          path: "scripts/broken.py",
+          input: {},
+          source: `def run(input, ctx):
+    raise ValueError()`
+        })
+      ).rejects.toThrow("ValueError");
+    }
+  );
+
+  it(
     "runs python skill files as CLI-style scripts",
     { timeout: PYTHON_TEST_TIMEOUT_MS },
     async () => {
