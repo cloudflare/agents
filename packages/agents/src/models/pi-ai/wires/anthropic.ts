@@ -132,7 +132,8 @@ export function streamAnthropic(
   // which routes the SDK's request through the gateway. The SDK turns a
   // vendor's error response into its own `APIError`, which is what pi-ai's
   // fallbacks look for: a thread it can no longer continue is resent in
-  // full, and strict tools over Anthropic's limits are sent without strict.
+  // full, and strict tools Claude refuses (over its limits, or with a keyword
+  // outside JSON Schema) are sent without strict.
   const fetch = async (
     input: string | URL | Request,
     init?: RequestInit
