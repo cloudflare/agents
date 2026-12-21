@@ -208,6 +208,10 @@
         "name": "ThinkHarnessActionsAgent"
       },
       {
+        "class_name": "ThinkActionsAgent",
+        "name": "ThinkActionsAgent"
+      },
+      {
         "class_name": "ThinkExtensionBeforeTurnModelAgent",
         "name": "ThinkExtensionBeforeTurnModelAgent"
       },
@@ -230,6 +234,10 @@
       {
         "class_name": "ThinkExecuteHitlAgent",
         "name": "ThinkExecuteHitlAgent"
+      },
+      {
+        "class_name": "ThinkExecuteDescribeAgent",
+        "name": "ThinkExecuteDescribeAgent"
       },
       {
         "class_name": "ThinkFetchToolsTestAgent",
@@ -271,6 +279,8 @@
         "class_name": "ThinkUpgradeResponseHookAgent",
         "name": "ThinkUpgradeResponseHookAgent"
       },
+      { "class_name": "ModelReplyPlacement", "name": "ModelReplyPlacement" },
+      { "class_name": "ModelAdmission", "name": "ModelAdmission" },
       {
         "class_name": "ThinkProgressChild",
         "name": "ThinkProgressChild"
@@ -381,6 +391,7 @@
         "ThinkExtensionTurnParent",
         "ThinkPrefixChangedAgent",
         "ThinkHarnessActionsAgent",
+        "ThinkActionsAgent",
         "ThinkExtensionBeforeTurnModelAgent",
         "ThinkMessengerDeliveryTestAgent",
         "ThinkMessengerRouteTestAgent",
@@ -388,6 +399,7 @@
         "ThinkMcpToolMaterializationAgent",
         "ThinkExecuteToolAgent",
         "ThinkExecuteHitlAgent",
+        "ThinkExecuteDescribeAgent",
         "ThinkFetchToolsTestAgent",
         "ThinkSkillsToolsTestAgent",
         "ThinkOnStartReconcileFailureAgent",
@@ -398,6 +410,8 @@
         "ThinkUpgradeTestAgent",
         "ThinkUpgradeCustomStoreTestAgent",
         "ThinkUpgradeResponseHookAgent",
+        "ModelReplyPlacement",
+        "ModelAdmission",
         "ThinkProgressChild",
         "ThinkProgressParent",
         "ThinkUpgradeChatTurnAgent",

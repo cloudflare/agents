@@ -71,6 +71,8 @@ describe("generateTypes edge cases", () => {
       }
     };
 
+    // The input schema is an open object (no `additionalProperties: false`):
+    // its type has the index signature, as the output type has.
     const result = generateTypes(tools);
 
     expect(result).toBe(
@@ -81,6 +83,7 @@ describe("generateTypes edge cases", () => {
         "    /** Temperature units */",
         '    units?: "celsius" | "fahrenheit";',
         "    includeForecast?: boolean;",
+        "    [key: string]: unknown;",
         "}",
         "type GetWeatherOutput = {",
         "    /** Current temp */",

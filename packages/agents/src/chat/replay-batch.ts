@@ -96,6 +96,8 @@ type ChatResponseFrame = {
   body?: string;
   continuation?: boolean;
   done?: boolean;
+  /** The message the frame's chunk belongs to, when the server names it. */
+  messageId?: string;
   replay?: boolean;
   replayComplete?: boolean;
 };
@@ -123,6 +125,19 @@ export function applyChatResponseFrame(
     // Do not leave buffered chunks behind a malformed boundary frame.
     if (endsReplayBurst) batch.flush();
     return;
+  }
+
+  // A reply that continues a stored message (a recovered attempt, a tool
+  // answer's continuation) starts with a `start` chunk that has no id of
+  // its own: the frame names the message. The AI SDK starts a NEW message
+  // for a `start` it cannot place, beside the one it already shows, so the
+  // chunk is given the frame's id.
+  if (
+    chunk.type === "start" &&
+    chunk.messageId === undefined &&
+    typeof frame.messageId === "string"
+  ) {
+    chunk = { ...chunk, messageId: frame.messageId };
   }
 
   if (endsReplayBurst) {

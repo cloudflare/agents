@@ -138,4 +138,18 @@ describe("prefixTables", () => {
     ]);
     expect(await stub.objects()).toEqual(["engine_new_name"]);
   });
+
+  it("keeps the object's alarm for the host", async () => {
+    const host = Date.now() + 3_600_000;
+    const result = await fresh().engineAlarm(host, host + 60_000);
+    expect(result).toEqual({
+      set: expect.stringMatching(
+        /^EngineAlarmError: setAlarm is not available/
+      ),
+      delete: expect.stringMatching(
+        /^EngineAlarmError: deleteAlarm is not available/
+      ),
+      alarm: host
+    });
+  });
 });

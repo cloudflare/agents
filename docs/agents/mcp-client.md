@@ -58,10 +58,10 @@ available.
 
 ## Quick Start
 
-Install the exact MCP client peer used by this Agents release:
+Install the MCP client peer. Any 2.x release from 2.4.0 works:
 
 ```sh
-pnpm add agents @modelcontextprotocol/client@2.4.0
+pnpm add agents @modelcontextprotocol/client@^2.4.0
 ```
 
 The MCP client does not need `@modelcontextprotocol/sdk` or `@modelcontextprotocol/server`. Those packages are optional peers used only by the MCP server APIs.
@@ -829,7 +829,7 @@ type MCPServersState = {
 type MCPServer = {
   name: string;
   server_url: string;
-  auth_url: string | null;
+  auth_url: string | null; // null for readonly connections
   state:
     | "ready"
     | "authenticating"

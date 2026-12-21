@@ -121,7 +121,12 @@ export class OpenCodeProbe extends DurableObject<Env> {
     opencode: ({ storage }) =>
       OpenCodeWorkerd.create({
         storage,
-        models: { fetch: false },
+        // Automations don't run in a Durable Object yet.
+        config: { automations: false },
+        // Skip decoding the bundled models.dev catalog (~26 MB of heap):
+        // the Workers AI plugin names every model, and the 128 MB isolate
+        // limit can't fit it.
+        models: { fetch: false, snapshot: false },
         plugins: [this.ai.plugin, shoutPlugin]
       }),
     defaults: { model: this.ai(REAL_MODEL) }

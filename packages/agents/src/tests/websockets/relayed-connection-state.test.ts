@@ -10,7 +10,7 @@ describe("the socket state a facet keeps when a relayed message arrives", () => 
     // inner facet's subscription already landed there.
     expect(
       relayedConnectionState(tags, following, {
-        stateWritePending: true,
+        stateIsOurs: true,
         flagIsOurs: false
       })
     ).toEqual(following);
@@ -19,7 +19,7 @@ describe("the socket state a facet keeps when a relayed message arrives", () => 
   it("keeps its own subscription once it wrote the flag", () => {
     expect(
       relayedConnectionState(following, tags, {
-        stateWritePending: false,
+        stateIsOurs: false,
         flagIsOurs: true
       })
     ).toEqual(following);
@@ -28,7 +28,7 @@ describe("the socket state a facet keeps when a relayed message arrives", () => 
   it("keeps its own unsubscribe once it wrote the flag, whatever copy the root sends", () => {
     expect(
       relayedConnectionState(tags, following, {
-        stateWritePending: false,
+        stateIsOurs: false,
         flagIsOurs: true
       })
     ).toEqual(tags);
@@ -40,7 +40,7 @@ describe("the socket state a facet keeps when a relayed message arrives", () => 
         { ...tags, mine: 1 },
         { ...following, mine: 0 },
         {
-          stateWritePending: true,
+          stateIsOurs: true,
           flagIsOurs: false
         }
       )
@@ -50,7 +50,7 @@ describe("the socket state a facet keeps when a relayed message arrives", () => 
   it("takes the root's copy when nothing is in flight and the flag was never its own", () => {
     expect(
       relayedConnectionState(following, tags, {
-        stateWritePending: false,
+        stateIsOurs: false,
         flagIsOurs: false
       })
     ).toEqual(tags);

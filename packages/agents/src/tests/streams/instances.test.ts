@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Streams } from "../../streams";
+import {
+  dropEmptyReleaseStreams,
+  moveReleaseStreams
+} from "../../streams/release-migration";
 import type { StreamChunk } from "../../streams";
 import { withCapabilityHarness } from "../shared/capability-harness";
 import { describeInstanceConformance } from "../shared/instance-conformance";
@@ -175,6 +179,194 @@ describe("Streams instances", () => {
       const named = run(audit, "cf_agents_stream_blocks__n_audit");
       expect(named.dropped).toEqual([false, false, false]);
       expect(named).toEqual(run(plain, "cf_agents_stream_blocks"));
+    });
+  });
+
+  /** The release's stream tables (schema v2), a settled and a live stream. */
+  function seedReleasedStreams(sql: SqlStorage): void {
+    sql.exec(`CREATE TABLE cf_agents_streams (
+      stream_id TEXT PRIMARY KEY,
+      state TEXT NOT NULL CHECK (state IN ('streaming', 'completed', 'errored')),
+      tag TEXT, metadata TEXT, error_message TEXT,
+      chunk_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, closed_at INTEGER)`);
+    sql.exec(`CREATE INDEX idx_cf_agents_streams_tag
+      ON cf_agents_streams(tag, created_at)`);
+    sql.exec(`CREATE TABLE cf_agents_stream_blocks (
+      stream_id TEXT NOT NULL, block INTEGER NOT NULL,
+      seq_from INTEGER NOT NULL, seq_to INTEGER NOT NULL, body TEXT NOT NULL,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (stream_id, block)) WITHOUT ROWID`);
+    sql.exec(`INSERT INTO cf_agents_streams
+      (stream_id, state, tag, chunk_count, created_at, updated_at, closed_at)
+      VALUES ('done', 'completed', 'chat', 2, 1, 2, 2),
+             ('live', 'streaming', 'chat', 0, 3, 3, NULL)`);
+    sql.exec(`INSERT INTO cf_agents_stream_blocks VALUES
+      ('done', 0, 0, 2, '{"type":"text","text":"a"},{"type":"text","text":"b"}', 1, 2),
+      ('live', 0, 0, 1, '{"type":"text","text":"c"}', 3, 3)`);
+  }
+
+  /** Every stream table and index of the object: names, columns, keys. */
+  function streamStorage(storage: DurableObjectStorage): unknown {
+    const names = [
+      ...storage.sql.exec<{ type: string; name: string }>(
+        `SELECT type, name FROM sqlite_master
+         WHERE name LIKE '%cf_agents_stream%' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name`
+      )
+    ];
+    return {
+      objects: names.map((entry) => `${entry.type} ${entry.name}`),
+      columns: names
+        .filter((entry) => entry.type === "table")
+        .map((entry) => [
+          entry.name,
+          [
+            ...storage.sql.exec<{ name: string; type: string; pk: number }>(
+              `SELECT name, type, pk FROM pragma_table_info('${entry.name}')`
+            )
+          ].map((column) => `${column.name} ${column.type} ${column.pk}`)
+        ]),
+      key: storage.kv.get("cf_agents:streams_schema_version")
+    };
+  }
+
+  /** How many rows the release's default stream tables hold. */
+  function releasedRows(storage: DurableObjectStorage): number[] {
+    return ["cf_agents_streams", "cf_agents_stream_blocks"].map(
+      (table) =>
+        [
+          ...storage.sql.exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM ${table}`
+          )
+        ][0].n
+    );
+  }
+
+  it("the release migration's step gives a host's instance the release's ended streams; the one still streaming stays for the host to take", async () => {
+    await withCapabilityHarness(async ({ install, storage }) => {
+      seedReleasedStreams(storage.sql);
+      storage.kv.put("cf_agents:streams_schema_version", 2);
+      const step = moveReleaseStreams("audit");
+      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
+      // Run again, it finds nothing to do.
+      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
+
+      const own = new Streams({ name: "audit" });
+      await install(own).lifecycle.start();
+      expect(await collect(own.read("done"))).toEqual([
+        { type: "text", text: "a" },
+        { type: "text", text: "b" }
+      ]);
+      // The reply that was streaming is not this instance's yet: nothing
+      // of this version's start sees it, ends it or marks it.
+      expect(await own.status("live")).toBeNull();
+      expect(releasedRows(storage)).toEqual([1, 1]);
+      expect(
+        [
+          ...storage.sql.exec<{ stream_id: string; state: string }>(
+            "SELECT stream_id, state FROM cf_agents_streams"
+          )
+        ].map((row) => `${row.stream_id}:${row.state}`)
+      ).toEqual(["live:streaming"]);
+      expect(storage.kv.get("cf_agents:streams_schema_version")).toBe(2);
+    });
+  });
+
+  it("the release's stream tables and key go once they hold no stream, and the storage is a born-here object's", async () => {
+    const upgraded = await withCapabilityHarness(
+      async ({ install, storage }) => {
+        seedReleasedStreams(storage.sql);
+        storage.kv.put("cf_agents:streams_schema_version", 2);
+        moveReleaseStreams("audit")({ sql: storage.sql, kv: storage.kv });
+        // Still there while the streaming reply's stream is.
+        dropEmptyReleaseStreams({ sql: storage.sql, kv: storage.kv });
+        expect(releasedRows(storage)).toEqual([1, 1]);
+        // The host takes that stream (its rows leave the release's tables).
+        storage.sql.exec("DELETE FROM cf_agents_stream_blocks");
+        storage.sql.exec("DELETE FROM cf_agents_streams");
+        dropEmptyReleaseStreams({ sql: storage.sql, kv: storage.kv });
+
+        const own = new Streams({ name: "audit" });
+        await install(own).lifecycle.start();
+        return streamStorage(storage);
+      }
+    );
+    const bornHere = await withCapabilityHarness(
+      async ({ install, storage }) => {
+        const own = new Streams({ name: "audit" });
+        await install(own).lifecycle.start();
+        (await own.open("s")).close();
+        return streamStorage(storage);
+      }
+    );
+    expect(upgraded).toEqual(bornHere);
+  });
+
+  it("the release's stream tables are never dropped in a sub-agent", async () => {
+    await withCapabilityHarness(async ({ storage }) => {
+      seedReleasedStreams(storage.sql);
+      // What a parent stores on a sub-agent it creates.
+      storage.kv.put("cf_agents_is_facet", true);
+      storage.sql.exec("DELETE FROM cf_agents_stream_blocks");
+      storage.sql.exec("DELETE FROM cf_agents_streams");
+      dropEmptyReleaseStreams({ sql: storage.sql, kv: storage.kv });
+      expect(releasedRows(storage)).toEqual([0, 0]);
+    });
+  });
+
+  it("the release migration's step leaves a stream the instance already holds as it is: no duplicate, none lost", async () => {
+    await withCapabilityHarness(async ({ install, storage }) => {
+      // This version's instance has started and written: a stream of its
+      // own, and the release's ended stream under the same id, with other
+      // content.
+      const own = new Streams({ name: "audit" });
+      await install(own).lifecycle.start();
+      (await own.open("made-here", { tag: "chat" })).close();
+      const held = await own.open("done", { tag: "chat" });
+      held.append({ type: "text", text: "c" });
+      held.append({ type: "text", text: "d" });
+      held.append({ type: "text", text: "e" });
+      held.close();
+
+      seedReleasedStreams(storage.sql);
+      // The release's copy of that stream has a second block the instance's
+      // does not: it must not be added to the instance's stream.
+      storage.sql.exec(`INSERT INTO cf_agents_stream_blocks VALUES
+        ('done', 1, 2, 3, '{"type":"text","text":"stale"}', 3, 3)`);
+      storage.kv.put("cf_agents:streams_schema_version", 2);
+      const step = moveReleaseStreams("audit");
+      step({ sql: storage.sql, kv: storage.kv });
+      step({ sql: storage.sql, kv: storage.kv });
+
+      const ids = [
+        ...storage.sql.exec<{ stream_id: string; n: number }>(
+          `SELECT s.stream_id AS stream_id,
+             (SELECT COUNT(*) FROM cf_agents_stream_blocks__n_audit b
+              WHERE b.stream_id = s.stream_id) AS n
+           FROM cf_agents_streams__n_audit s ORDER BY s.stream_id`
+        )
+      ].map((row) => `${row.stream_id}:${row.n}`);
+      expect(ids).toEqual(["done:1", "made-here:0"]);
+      expect(await collect(own.read("done"))).toEqual([
+        { type: "text", text: "c" },
+        { type: "text", text: "d" },
+        { type: "text", text: "e" }
+      ]);
+      // Only the reply still streaming is left in the release's tables.
+      expect(releasedRows(storage)).toEqual([1, 1]);
+    });
+  });
+
+  it("the release migration's step leaves the tables while a per-chunk table older than the release is there", async () => {
+    await withCapabilityHarness(async ({ storage }) => {
+      seedReleasedStreams(storage.sql);
+      storage.sql.exec(
+        "CREATE TABLE cf_agents_stream_chunks (stream_id TEXT, seq INTEGER, chunk TEXT, created_at INTEGER)"
+      );
+      const before = streamStorage(storage);
+      moveReleaseStreams("audit")({ sql: storage.sql, kv: storage.kv });
+      expect(streamStorage(storage)).toEqual(before);
     });
   });
 

@@ -1,10 +1,20 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { __DO_NOT_USE_WILL_BREAK__agentContext as agentContext } from "../../../internal_context";
-import type {
-  AISDKInstrumentationOptions,
-  ResolvedAISDKStorageOptions
-} from "../options";
+import type { AISDKInstrumentationOptions } from "../options";
 import { readString } from "../read";
+import { resolveRecording, type AISDKRecording } from "../recording";
+import {
+  cloudflareTelemetry,
+  markHostOperationSpan,
+  type AISDKTelemetry
+} from "../telemetry";
 import { TraceAttribute } from "../../genai/attributes";
+import {
+  isOTLPSpanHandle,
+  setErrorRecording,
+  resolveTracing,
+  type TracingConfig
+} from "../../otlp/tracing";
 import {
   metadataAttributes,
   operationSpan,
@@ -13,7 +23,7 @@ import {
 import type { SemanticContext } from "../../genai/telemetry";
 import { writeSpanAttributes } from "../../tracing/tracer";
 import type { TraceAttributes } from "../../tracing/tracer";
-import type { AgentTracer } from "../../tracing/tracer";
+import type { AgentSpan, AgentTracer } from "../../tracing/tracer";
 import {
   extractModelInfo,
   extractRequestSummary,
@@ -21,8 +31,9 @@ import {
 } from "./extract";
 import type { ModelInfo } from "./extract";
 import { wrapModel } from "./model";
-import { finishWhenStreamCompletes } from "./streams";
+import { finishWhenStreamCompletes, observeStream } from "./streams";
 import {
+  recordApprovalSegment,
   recordDeniedApprovalResponses,
   wrapToolApprovalPolicy,
   wrapTools
@@ -45,6 +56,12 @@ export type { AISDKNamespace } from "./types";
 export type AISDKWrapperInstrumentation = {
   readonly options?: AISDKInstrumentationOptions;
   readonly tracer: AgentTracer;
+  /**
+   * The OTLP tracing the tracer came from, when it is one. On AI SDK v7 the
+   * wrapper composes `cloudflareTelemetry()` into the call's telemetry instead
+   * of proxying the model and tools.
+   */
+  readonly tracing?: TracingConfig;
 };
 
 /**
@@ -59,6 +76,30 @@ export function createAISDKWrapper<T extends Record<string, unknown>>(
   // Cache wrappers so repeated property reads return the same function
   // (memoization patterns like `wrapped.streamText === wrapped.streamText`).
   const wrapperCache = new Map<PropertyKey, AISDKOperation>();
+  const tracing =
+    instrumentation.tracing === undefined
+      ? undefined
+      : resolveTracing(instrumentation.tracing);
+  const resolved =
+    tracing === instrumentation.tracing
+      ? instrumentation
+      : { ...instrumentation, tracing };
+  const options = resolved.options;
+  // One integration for every call through this wrapper, not one per call.
+  const telemetry =
+    tracing !== undefined && isAISDKV7(ai)
+      ? cloudflareTelemetry({
+          tracing,
+          storeMessages: options?.storeMessages,
+          storeTools: options?.storeTools,
+          content: options?.content,
+          messages: options?.messages,
+          systemInstructions: options?.systemInstructions,
+          errors: options?.errors,
+          tools: options?.tools,
+          toolCalls: options?.toolCalls
+        })
+      : undefined;
 
   return new Proxy(target, {
     get(proxyTarget, property, receiver) {
@@ -71,7 +112,8 @@ export function createAISDKWrapper<T extends Record<string, unknown>>(
             property,
             toAISDKOperation(original),
             readWrapLanguageModel(ai),
-            instrumentation
+            resolved,
+            telemetry
           );
           wrapperCache.set(property, wrapper);
         }
@@ -81,6 +123,204 @@ export function createAISDKWrapper<T extends Record<string, unknown>>(
       return original;
     }
   }) as T;
+}
+
+/** What adds up over an operation's calls: token counts, tool calls. */
+const SUMMED = (key: string) =>
+  key.startsWith("gen_ai.usage.") ||
+  key.startsWith("cloudflare.agents.usage.") ||
+  key === TraceAttribute.Cloudflare.ToolCount;
+
+/**
+ * The operation span a host opened for the work running now, if it did:
+ * a wrapped AI SDK call made inside it is part of that operation and opens
+ * no operation span of its own.
+ */
+const hostOperation = new AsyncLocalStorage<AISDKOperationTrace>();
+
+/**
+ * @internal Run `work` inside an operation span its host opened
+ * ({@link openAISDKOperation}): with the span active, and so that a
+ * wrapped `streamText` / `generateText` call made by `work` (an app's own,
+ * through {@link createAISDKWrapper}) joins it: the call describes the
+ * host's span, its `chat` and `execute_tool` spans are that span's
+ * children, and what it used is noted on it. On v7 with OTLP tracing the
+ * integration joins the marked host span and adds up what each call used.
+ * The host ends the span.
+ */
+export function runInAISDKOperation<R>(
+  trace: AISDKOperationTrace,
+  work: () => R
+): R {
+  return trace.run(() => hostOperation.run(trace, work));
+}
+
+/** One operation span over model calls its host makes one at a time. */
+export type AISDKOperationTrace = {
+  /** Identity defaults for calls joined to this turn. */
+  readonly context?: SemanticContext;
+  /** Whether anything is listening: a host can skip work only a span needs. */
+  readonly traced: boolean;
+  /** Run `work` with the operation span active: what it traces is a child. */
+  run<R>(work: () => R): R;
+  /** `model` with each call traced as a `chat` span. */
+  model<M>(model: M): M;
+  /**
+   * Describe the operation from a model call's arguments (its model, its
+   * request settings): for a span opened before they were known.
+   */
+  describe(params: AISDKCallParams): void;
+  /**
+   * Record what became of a tool call that waits on an approval and did
+   * not run here: asked for, refused, or approved and answered by a hook.
+   * An `execute_tool` span with a `tool_approval` under it, as the wrapped
+   * call writes.
+   */
+  approval(
+    toolName: string,
+    toolCallId: string,
+    state: "requested" | "denied" | "approved"
+  ): void;
+  /**
+   * @internal Add what one model call of the operation reported (its
+   * finish attributes) to the span, which stays open. Token counts add up
+   * over the operation's calls; the rest is the last call's.
+   */
+  note(attributes: TraceAttributes): void;
+  /** End the span with the operation's totals: the AI SDK's result shape. */
+  finish(result?: unknown): void;
+  /**
+   * End the span as failed (or cancelled, for an abort), with the totals
+   * of what ran before it, if any.
+   */
+  fail(cause: unknown, result?: unknown): void;
+};
+
+/**
+ * @internal For a host that makes an operation's model calls itself, one
+ * `streamText` call a step (a harness that runs its own tool loop): ONE
+ * operation span for all of them, as one multi-step `streamText` call gets
+ * from {@link createAISDKWrapper}. The span is named from `params` (the
+ * agent's name in its telemetry settings) and described from them; a host
+ * that opens it before its first model call describes it again then
+ * (`describe`). The caller MUST call `finish` or `fail`.
+ */
+export function openAISDKOperation(
+  ai: Record<string, unknown>,
+  instrumentation: AISDKWrapperInstrumentation,
+  params: AISDKCallParams
+): AISDKOperationTrace {
+  const operationName: AISDKOperationName = "streamText";
+  const wrapLanguageModel = readWrapLanguageModel(ai);
+  const tracing =
+    instrumentation.tracing === undefined
+      ? undefined
+      : resolveTracing(instrumentation.tracing);
+  const recording = resolveRecording(tracing, instrumentation.options ?? {});
+  return instrumentation.tracer.openSpan(
+    operationSpanName(agentNameForCall(params) ?? tracing?.agentName),
+    {},
+    (operationSpan): AISDKOperationTrace => {
+      if (!operationSpan.isTraced) {
+        operationSpan.finish();
+        return {
+          traced: false,
+          run: (work) => work(),
+          model: (model) => model,
+          describe() {},
+          approval() {},
+          note() {},
+          finish() {},
+          fail() {}
+        };
+      }
+      const context = semanticContext(params, tracing);
+      if (isOTLPSpanHandle(operationSpan)) {
+        // An AI SDK v7 integration called inside this operation joins the
+        // host's span instead of opening a second `invoke_agent`.
+        markHostOperationSpan(operationSpan, context);
+      }
+      writeSpanAttributes(
+        operationSpan,
+        operationSpanForCall(
+          operationName,
+          extractModelInfo(params.model),
+          params,
+          instrumentation.options,
+          context
+        ).attributes
+      );
+      // The span is active here: work run through the snapshot later is
+      // traced under it.
+      const active = AsyncLocalStorage.snapshot();
+      // Token counts noted so far, by attribute: they add up over the calls.
+      const counted = new Map<string, number>();
+      return {
+        traced: true,
+        context,
+        run: (work) => active(work),
+        model: <M>(model: M): M =>
+          // SAFETY: `wrapModel` returns the model it was given, wrapped.
+          wrapModel(
+            instrumentation.tracer,
+            wrapLanguageModel,
+            model,
+            operationName,
+            recording,
+            context
+          ) as M,
+        describe: (described) =>
+          writeSpanAttributes(
+            operationSpan,
+            operationSpanForCall(
+              operationName,
+              extractModelInfo(described.model),
+              described,
+              instrumentation.options,
+              semanticContext(described, context)
+            ).attributes
+          ),
+        approval: (toolName, toolCallId, state) =>
+          active(() =>
+            recordApprovalSegment(
+              instrumentation.tracer,
+              toolName,
+              toolCallId,
+              state,
+              context
+            )
+          ),
+        note: (attributes) => {
+          const summed: Record<string, TraceAttributes[string]> = {};
+          for (const [key, value] of Object.entries(attributes)) {
+            if (typeof value === "number" && SUMMED(key)) {
+              const total = (counted.get(key) ?? 0) + value;
+              counted.set(key, total);
+              summed[key] = total;
+            } else {
+              summed[key] = value;
+            }
+          }
+          writeSpanAttributes(operationSpan, summed);
+        },
+        finish: (result) =>
+          operationSpan.finish(
+            result === undefined
+              ? undefined
+              : finishAttributesFromResult(result, { includeResponse: false })
+          ),
+        fail: (cause, result) => {
+          if (result !== undefined) {
+            writeSpanAttributes(
+              operationSpan,
+              finishAttributesFromResult(result, { includeResponse: false })
+            );
+          }
+          operationSpan.fail(cause);
+        }
+      };
+    }
+  );
 }
 
 function readWrapLanguageModel(
@@ -131,25 +371,138 @@ function createOperationWrapper(
   operationName: AISDKOperationName,
   operation: AISDKOperation,
   wrapLanguageModel: AISDKWrapLanguageModel | undefined,
-  instrumentation: AISDKWrapperInstrumentation
+  instrumentation: AISDKWrapperInstrumentation,
+  telemetry: AISDKTelemetry | undefined
 ): AISDKOperation {
-  const storage: ResolvedAISDKStorageOptions = {
-    storeMessages: instrumentation.options?.storeMessages === true,
-    storeTools: instrumentation.options?.storeTools === true
-  };
+  const tracing =
+    instrumentation.tracing === undefined
+      ? undefined
+      : resolveTracing(instrumentation.tracing);
+  const recording = resolveRecording(tracing, instrumentation.options ?? {});
 
   // Only the span NAME is computed before the sampling check (it is required
   // to open a span at all, and needs a single metadata property the SDK reads
   // anyway). The full attribute spec — metadata enumeration, request fields,
   // context allowlists — is computed lazily, after isTraced confirms someone
   // is listening, so untraced calls never touch caller getters beyond that.
+  /**
+   * The call as part of the operation span its host opened: no operation
+   * span of its own.
+   */
+  const joined = (
+    host: AISDKOperationTrace,
+    params: AISDKCallParams,
+    args: unknown[]
+  ): unknown => {
+    host.describe(params);
+    const context = semanticContext(params, host.context);
+    recordDeniedApprovalResponses(
+      instrumentation.tracer,
+      params.messages,
+      context
+    );
+    const hasModelSpan = canWrapModel(wrapLanguageModel, params.model);
+    const result = operation(
+      operationParamsForCall(
+        params,
+        operationName,
+        wrapLanguageModel,
+        instrumentation.tracer,
+        recording,
+        context,
+        isAISDKInvocationBounded(params)
+      ),
+      ...args
+    );
+    // The host's span is not this call's to end: what the call reports
+    // is noted on it.
+    // A call that fails or is stopped part-way still used what it
+    // reported: that is written before `fail`, and noted too.
+    const noting: AgentSpan & {
+      writeAttributes(attributes: TraceAttributes): void;
+    } = {
+      isTraced: true,
+      finish: (attributes) => host.note(attributes ?? {}),
+      writeAttributes: (attributes) => host.note(attributes),
+      fail() {}
+    };
+    if (isStreamOperation(operationName)) {
+      return finishWhenStreamCompletes(result, noting, {
+        includeResponse: !hasModelSpan
+      });
+    }
+    return Promise.resolve(result).then((settled) => {
+      host.note(
+        finishAttributesFromResult(settled, { includeResponse: !hasModelSpan })
+      );
+      return settled;
+    });
+  };
+
   if (isStreamOperation(operationName)) {
     return (params, ...args) => {
+      // v7 with OTLP tracing: `cloudflareTelemetry()` records the operation,
+      // model and tool spans itself, so the wrapper leaves the model and tools
+      // alone and only composes its integration into the call's telemetry.
+      // Object operations stay on the wrapper: v7 runs their model call
+      // outside `executeLanguageModelCall`, so the integration would write
+      // no `chat` span for them.
+      if (telemetry !== undefined && usesIntegration(operationName)) {
+        // The SDK tees each projection for replay, so reader cancellation
+        // need not reach the provider or trigger the SDK's onAbort callback.
+        let callId: string | undefined;
+        let cancelled = false;
+        const cancel = () => {
+          cancelled = true;
+          if (callId) telemetry.onAbort?.({ callId });
+        };
+        const result = operation(
+          integrationParams(params, {
+            ...telemetry,
+            onStart(event) {
+              callId = event.callId;
+              telemetry.onStart?.(event);
+              if (cancelled) cancel();
+            }
+          }),
+          ...args
+        );
+        if (!result || typeof result !== "object") return result;
+        // Accessing a projection creates a reader, so only observe streams
+        // the caller actually asks for. Do not touch the SDK's replay buffer.
+        let readers = 0;
+        return new Proxy(result, {
+          get(target, key) {
+            const value: unknown = Reflect.get(target, key);
+            if (
+              !(value instanceof ReadableStream) ||
+              (key !== "stream" &&
+                key !== "fullStream" &&
+                key !== "textStream" &&
+                key !== "elementStream" &&
+                key !== "partialOutputStream" &&
+                key !== "experimental_partialOutputStream")
+            )
+              return value;
+            readers++;
+            return observeStream(value, {
+              cancel() {
+                if (--readers === 0) cancel();
+              }
+            });
+          }
+        });
+      }
+      const host = hostOperation.getStore();
+      if (host?.traced && operationName === "streamText") {
+        return joined(host, params, args);
+      }
       const boundToInvocation = isAISDKInvocationBounded(params);
       return instrumentation.tracer.openSpan(
-        operationSpanName(agentNameForCall(params)),
+        operationSpanName(agentNameForCall(params) ?? tracing?.agentName),
         {},
         (operationSpan) => {
+          setErrorRecording(operationSpan, recording.errors);
           // Untraced invocations take the pristine path: original params, no
           // tool wrapping, no model middleware, no stream patching.
           if (!operationSpan.isTraced) {
@@ -157,12 +510,13 @@ function createOperationWrapper(
             return operation(params, ...args);
           }
 
-          const context = semanticContext(params);
+          const context = semanticContext(params, tracing);
           const span = operationSpanForCall(
             operationName,
             extractModelInfo(params.model),
             params,
-            instrumentation.options
+            instrumentation.options,
+            context
           );
           writeSpanAttributes(operationSpan, span.attributes);
           recordDeniedApprovalResponses(
@@ -178,7 +532,7 @@ function createOperationWrapper(
               operationName,
               wrapLanguageModel,
               instrumentation.tracer,
-              storage,
+              recording,
               context,
               boundToInvocation
             ),
@@ -197,21 +551,30 @@ function createOperationWrapper(
   }
 
   return async (params, ...args) => {
+    if (telemetry !== undefined && usesIntegration(operationName)) {
+      return operation(integrationParams(params, telemetry), ...args);
+    }
+    const host = hostOperation.getStore();
+    if (host?.traced && operationName === "generateText") {
+      return joined(host, params, args);
+    }
     const boundToInvocation = isAISDKInvocationBounded(params);
     return instrumentation.tracer.withSpan(
-      operationSpanName(agentNameForCall(params)),
+      operationSpanName(agentNameForCall(params) ?? tracing?.agentName),
       {},
       async (operationSpan) => {
+        setErrorRecording(operationSpan, recording.errors);
         if (!operationSpan.isTraced) {
           return operation(params, ...args);
         }
 
-        const context = semanticContext(params);
+        const context = semanticContext(params, tracing);
         const span = operationSpanForCall(
           operationName,
           extractModelInfo(params.model),
           params,
-          instrumentation.options
+          instrumentation.options,
+          context
         );
         writeSpanAttributes(operationSpan, span.attributes);
         recordDeniedApprovalResponses(
@@ -226,7 +589,7 @@ function createOperationWrapper(
             operationName,
             wrapLanguageModel,
             instrumentation.tracer,
-            storage,
+            recording,
             context,
             boundToInvocation
           ),
@@ -243,6 +606,49 @@ function createOperationWrapper(
       boundToInvocation ? { boundToInvocation: true } : undefined
     );
   };
+}
+
+function isAISDKV7(ai: Record<string, unknown>): boolean {
+  return typeof ai.registerTelemetry === "function";
+}
+
+/**
+ * The call's params with `cloudflareTelemetry()` added to the effective
+ * integration list, without mutating the caller's params or telemetry object.
+ */
+function integrationParams(
+  params: AISDKCallParams,
+  integration: AISDKTelemetry
+): AISDKCallParams {
+  const existing = telemetryOptions(params);
+  // v7 replaces the global list with the per-call list, so the effective
+  // existing list has to be spelled out for the SDK.
+  const local =
+    existing?.integrations != null
+      ? asArray(existing.integrations)
+      : globalTelemetryIntegrations();
+  // `wrapAISDK` is itself the opt-in to Cloudflare tracing: a call that
+  // turned telemetry off still gets our integration, and none of the
+  // caller's other integrations run.
+  const nextTelemetry =
+    existing?.isEnabled === false
+      ? { ...existing, isEnabled: true, integrations: [integration] }
+      : { ...existing, integrations: [...local, integration] };
+  return { ...params, telemetry: nextTelemetry };
+}
+
+function asArray(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : [value];
+}
+
+function globalTelemetryIntegrations(): readonly unknown[] {
+  const global = (
+    globalThis as typeof globalThis & {
+      AI_SDK_TELEMETRY_INTEGRATIONS?: unknown;
+    }
+  ).AI_SDK_TELEMETRY_INTEGRATIONS;
+  if (global == null) return [];
+  return Array.isArray(global) ? global : [global];
 }
 
 /**
@@ -268,7 +674,7 @@ function operationParamsForCall(
   operationName: AISDKOperationName,
   wrapLanguageModel: AISDKWrapLanguageModel | undefined,
   tracer: AgentTracer,
-  storage: ResolvedAISDKStorageOptions,
+  recording: AISDKRecording,
   context: SemanticContext,
   boundToInvocation = false
 ): AISDKCallParams {
@@ -280,10 +686,11 @@ function operationParamsForCall(
           tools: wrapTools(
             tracer,
             params.tools,
-            storage.storeTools,
+            recording.toolCalls,
             context,
             boundToInvocation,
-            approvedToolCalls
+            approvedToolCalls,
+            recording.errors
           )
         }
       : {}),
@@ -305,7 +712,7 @@ function operationParamsForCall(
             wrapLanguageModel,
             params.model,
             operationName,
-            storage.storeMessages,
+            recording,
             context,
             boundToInvocation
           )
@@ -323,6 +730,11 @@ function canWrapModel(
     typeof model === "object" &&
     model !== null
   );
+}
+
+/** The operations v7's integration traces fully: model calls and tools. */
+function usesIntegration(operationName: AISDKOperationName): boolean {
+  return operationName === "generateText" || operationName === "streamText";
 }
 
 function isStreamOperation(operationName: AISDKOperationName): boolean {
@@ -348,7 +760,8 @@ function operationSpanForCall(
   operation: string,
   model: ModelInfo | undefined,
   params: AISDKCallParams,
-  options: AISDKInstrumentationOptions | undefined
+  options: AISDKInstrumentationOptions | undefined,
+  context: SemanticContext
 ): ReturnType<typeof operationSpan> {
   return operationSpan({
     attributes: {
@@ -359,7 +772,7 @@ function operationSpanForCall(
       ...metadataAttributes(telemetryMetadata(params)),
       ...contextAttributes(params, options)
     },
-    context: semanticContext(params),
+    context,
     model: model?.modelId,
     operation,
     provider: model?.provider,
@@ -493,7 +906,10 @@ function isExcludedFromContext(params: AISDKCallParams, key: string): boolean {
  * name takes priority. Each field comes from v6 `telemetry.metadata` or, on
  * v7 where that option no longer exists, from `runtimeContext`.
  */
-function semanticContext(params: AISDKCallParams): SemanticContext {
+function semanticContext(
+  params: AISDKCallParams,
+  host?: SemanticContext
+): SemanticContext {
   const telemetry = telemetryOptions(params);
   const metadata = telemetryMetadata(params);
   const runtimeContext = runtimeContextRecord(params);
@@ -506,17 +922,21 @@ function semanticContext(params: AISDKCallParams): SemanticContext {
   return {
     agentId:
       metadataValue(metadata, "agentId", "gen_ai.agent.id") ??
-      fromContext("agentId", "gen_ai.agent.id"),
+      fromContext("agentId", "gen_ai.agent.id") ??
+      host?.agentId,
     agentName:
       metadataValue(metadata, "agentName", "gen_ai.agent.name") ??
       fromContext("agentName", "gen_ai.agent.name") ??
-      readString(telemetry?.functionId),
+      readString(telemetry?.functionId) ??
+      host?.agentName,
     agentVersion:
       metadataValue(metadata, "agentVersion", "gen_ai.agent.version") ??
-      fromContext("agentVersion", "gen_ai.agent.version"),
+      fromContext("agentVersion", "gen_ai.agent.version") ??
+      host?.agentVersion,
     conversationId:
       metadataValue(metadata, "conversationId", "gen_ai.conversation.id") ??
-      fromContext("conversationId", "gen_ai.conversation.id")
+      fromContext("conversationId", "gen_ai.conversation.id") ??
+      host?.conversationId
   };
 }
 

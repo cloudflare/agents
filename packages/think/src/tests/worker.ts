@@ -61,9 +61,11 @@ export {
   ThinkExtensionTurnParent,
   ThinkPrefixChangedAgent,
   ThinkHarnessActionsAgent,
+  ThinkActionsAgent,
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
+  ThinkExecuteDescribeAgent,
   ThinkFetchToolsTestAgent,
   ThinkSkillsToolsTestAgent,
   ThinkMessengerDeliveryTestAgent,
@@ -78,6 +80,8 @@ export {
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
   ThinkUpgradeResponseHookAgent,
+  ModelReplyPlacement,
+  ModelAdmission,
   ThinkProgressChild,
   ThinkProgressParent,
   ThinkUpgradeChatTurnAgent,
@@ -139,9 +143,11 @@ import type {
   ThinkExtensionTurnParent,
   ThinkPrefixChangedAgent,
   ThinkHarnessActionsAgent,
+  ThinkActionsAgent,
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
+  ThinkExecuteDescribeAgent,
   ThinkFetchToolsTestAgent,
   ThinkSkillsToolsTestAgent,
   ThinkMessengerDeliveryTestAgent,
@@ -155,6 +161,8 @@ import type {
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
   ThinkUpgradeResponseHookAgent,
+  ModelReplyPlacement,
+  ModelAdmission,
   ThinkProgressChild,
   ThinkProgressParent,
   ThinkUpgradeChatTurnAgent,
@@ -318,12 +326,14 @@ export type Env = {
   ThinkExtensionTurnParent: DurableObjectNamespace<ThinkExtensionTurnParent>;
   ThinkPrefixChangedAgent: DurableObjectNamespace<ThinkPrefixChangedAgent>;
   ThinkHarnessActionsAgent: DurableObjectNamespace<ThinkHarnessActionsAgent>;
+  ThinkActionsAgent: DurableObjectNamespace<ThinkActionsAgent>;
   ThinkExtensionBeforeTurnModelAgent: DurableObjectNamespace<ThinkExtensionBeforeTurnModelAgent>;
   ThinkMessengerDeliveryTestAgent: DurableObjectNamespace<ThinkMessengerDeliveryTestAgent>;
   ThinkMessengerRouteTestAgent: DurableObjectNamespace<ThinkMessengerRouteTestAgent>;
   ThinkMcpToolMaterializationAgent: DurableObjectNamespace<ThinkMcpToolMaterializationAgent>;
   ThinkExecuteToolAgent: DurableObjectNamespace<ThinkExecuteToolAgent>;
   ThinkExecuteHitlAgent: DurableObjectNamespace<ThinkExecuteHitlAgent>;
+  ThinkExecuteDescribeAgent: DurableObjectNamespace<ThinkExecuteDescribeAgent>;
   ThinkFetchToolsTestAgent: DurableObjectNamespace<ThinkFetchToolsTestAgent>;
   ThinkSkillsToolsTestAgent: DurableObjectNamespace<ThinkSkillsToolsTestAgent>;
   ThinkOnStartReconcileFailureAgent: DurableObjectNamespace<ThinkOnStartReconcileFailureAgent>;
@@ -334,6 +344,8 @@ export type Env = {
   ThinkUpgradeTestAgent: DurableObjectNamespace<ThinkUpgradeTestAgent>;
   ThinkUpgradeCustomStoreTestAgent: DurableObjectNamespace<ThinkUpgradeCustomStoreTestAgent>;
   ThinkUpgradeResponseHookAgent: DurableObjectNamespace<ThinkUpgradeResponseHookAgent>;
+  ModelReplyPlacement: DurableObjectNamespace<ModelReplyPlacement>;
+  ModelAdmission: DurableObjectNamespace<ModelAdmission>;
   ThinkProgressChild: DurableObjectNamespace<ThinkProgressChild>;
   ThinkProgressParent: DurableObjectNamespace<ThinkProgressParent>;
   ThinkUpgradeChatTurnAgent: DurableObjectNamespace<ThinkUpgradeChatTurnAgent>;

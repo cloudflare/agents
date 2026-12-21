@@ -885,6 +885,10 @@ describe("Client tools continuation", () => {
       expect(await initialDonePromise).toBe(true);
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
+      // persistMessages broadcasts the seeded chat (one reasoning part) to
+      // this socket too; collect from before it, so it can be told apart
+      // from the continuation's broadcast.
+      const receivedMessages = collectMessages(ws);
       await agentStub.persistMessages([
         userMessage,
         {
@@ -907,7 +911,15 @@ describe("Client tools continuation", () => {
         }
       ]);
 
-      const receivedMessages = collectMessages(ws);
+      const isSeededChat = (message: Record<string, unknown>) =>
+        message.type === MessageType.CF_AGENT_CHAT_MESSAGES &&
+        (message.messages as ChatMessage[]).some(
+          (stored) => stored.id === "assistant-issue-1480"
+        );
+      expect(
+        await waitForMessage(receivedMessages, isSeededChat)
+      ).toBeDefined();
+      const seeded = receivedMessages.findIndex(isSeededChat);
 
       ws.send(
         JSON.stringify({
@@ -962,7 +974,9 @@ describe("Client tools continuation", () => {
 
       const persistedMessagesBroadcast = (await waitForMessage(
         receivedMessages,
-        (message) => message.type === MessageType.CF_AGENT_CHAT_MESSAGES
+        (message) =>
+          message.type === MessageType.CF_AGENT_CHAT_MESSAGES &&
+          receivedMessages.indexOf(message) > seeded
       )) as { messages: ChatMessage[] } | undefined;
       expect(persistedMessagesBroadcast).toBeDefined();
 

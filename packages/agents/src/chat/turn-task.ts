@@ -12,16 +12,14 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { NormalizedMessageConcurrency } from "./lifecycle";
 import { isPlatformFailure } from "../retries";
 import type { TaskJson, TaskStep } from "../tasks";
 import { isTaskSuspension } from "../tasks/replay";
 import { TaskSettlement } from "../tasks/settlement";
 import type { TaskCheckpoint } from "../tasks/types";
-import type { ChatAdmissionInput, ChatAdmissionRecord } from "./admissions";
-import type {
-  ChatRecoveryAttemptInput,
-  ChatRecoveryEndedTurn
-} from "./recovery-engine";
+import type { ChatRecoveryEndedTurn } from "./recovery-task";
+import type { ChatRecoveryAttemptInput } from "./recovery-task";
 import {
   journalableAttempt,
   runChatRecoveryAttempt,
@@ -84,11 +82,6 @@ export type ChatRunBegin = <T>(
 ) => Promise<T> | undefined;
 
 const laneRun = new AsyncLocalStorage<ChatRunBegin | undefined>();
-
-/** The running lane turn's run, for its model call, or `undefined`. */
-export function currentChatRun(): ChatRunBegin | undefined {
-  return laneRun.getStore();
-}
 
 /**
  * The chat-turn run's input: the request, and what recovery needs to run it
@@ -189,25 +182,10 @@ function endedTurn(step: TaskStep): ChatRecoveryEndedTurn | undefined {
     : undefined;
 }
 
-/** The Tasks lane the chat turns of an agent run on, one at a time. */
-export const CHAT_TURN_LANE = "chat";
-
 /** Where a live turn's interruption hands its recovery attempt. */
 const turnAttempt = new AsyncLocalStorage<
   (attempt: ChatRecoveryAttemptInput) => boolean
 >();
-
-/**
- * The running chat turn's own run, as a place for the recovery attempt of an
- * interruption routed inside it, or `undefined` outside a live turn. It
- * declines (returns `false`) once the turn's step has ended, or when the
- * attempt is too large to journal.
- */
-export function currentTurnAttempt():
-  | ((attempt: ChatRecoveryAttemptInput) => boolean)
-  | undefined {
-  return turnAttempt.getStore();
-}
 
 /** The running chat turn's run checkpoint, for what the host keeps with it. */
 const turnCheckpoint = new AsyncLocalStorage<TaskCheckpoint>();
@@ -560,8 +538,8 @@ type LaneAttempt = {
 /**
  * The release of a held lane, by the id of the run that runs the attempt
  * the lane is held for: the run of a recovered turn that was cut off again
- * and keeps its next attempt, or the run of a replacement attempt
- * ({@link holdLaneForReplacement}). Removed when that attempt ends;
+ * and keeps its next attempt, or the run of a replacement attempt.
+ * Removed when that attempt ends;
  * a reset loses it with the park it holds, which the turn's run then
  * recovers as an earlier isolate's ({@link ChatTurnTaskHooks.laneHeldForRecovery}).
  */
@@ -575,15 +553,6 @@ const continuedHolds = new Map<string, () => void>();
 const heldTurns = new Map<string, LaneAttempt>();
 
 /**
- * @internal Note that the turn `requestId` starts in a lane run's recovery
- * attempt, so a cut-off of it keeps that lane ({@link continueHeldLane}).
- */
-export function noteHeldTurn(requestId: string): void {
-  const held = laneAttempt.getStore();
-  if (held) heldTurns.set(requestId, held);
-}
-
-/**
  * Keep the lane held for the recovered turn `requestId` after its reply
  * ends, until the attempt its run `runId` kept ends as well.
  */
@@ -593,25 +562,6 @@ function continueHeldLane(runId: string, requestId: string): void {
   held.more.push(
     new Promise<void>((resolve) => continuedHolds.set(runId, resolve))
   );
-}
-
-/**
- * @internal Keep the lane held for a recovered reply that failed on the
- * platform after its handoff until the replacement attempt, in the run
- * `runId`, ends as well.
- *
- * @returns Drops the hold, for a replacement that could not be started.
- */
-export function holdLaneForReplacement(
-  runId: string,
-  release: () => void
-): () => void {
-  continuedHolds.set(runId, release);
-  return () => {
-    if (continuedHolds.get(runId) !== release) return;
-    continuedHolds.delete(runId);
-    release();
-  };
 }
 
 /** Set while the app's `onStart` runs. */
@@ -629,9 +579,8 @@ export function runAppStart<T>(fn: () => Promise<T>): Promise<T> {
 const laneAttempt = new AsyncLocalStorage<LaneAttempt>();
 
 /**
- * Run `fn` as a lane run's recovery attempt ({@link inLaneRecoveryAttempt}).
- * @returns The recovered reply it handed off ({@link holdLaneForReply}),
- * which the lane waits for.
+ * Run `fn` as a lane run's recovery attempt.
+ * @returns The recovered reply it handed off, which the lane waits for.
  */
 export async function runHoldingLane(
   fn: () => Promise<void>
@@ -639,38 +588,6 @@ export async function runHoldingLane(
   const held: LaneAttempt = { more: [] };
   await laneAttempt.run(held, fn);
   return held;
-}
-
-/**
- * In a lane run's recovery attempt, keep the lane until `reply` ends.
- * @returns False outside one.
- */
-export function holdLaneForReply(reply: Promise<unknown>): boolean {
-  const held = laneAttempt.getStore();
-  if (!held) return false;
-  held.reply = (async () => {
-    await reply.then(
-      () => {},
-      () => {}
-    );
-    for (let next = held.more.shift(); next; next = held.more.shift()) {
-      await next;
-    }
-  })();
-  return true;
-}
-
-/**
- * Whether the caller runs in a lane run's recovery attempt: a turn it
- * queues runs in place, not behind the run that holds the lane.
- */
-export function inLaneRecoveryAttempt(): boolean {
-  return laneAttempt.getStore() !== undefined;
-}
-
-/** Whether a turn queued now runs in place (a recovery attempt's, or `onStart`'s). */
-export function runsInPlace(): boolean {
-  return inLaneRecoveryAttempt() || appStart.getStore() === true;
 }
 
 /**
@@ -786,4 +703,54 @@ function keepStash(step: TaskStep, data: unknown): void {
   } catch (error) {
     console.warn("[chat] turn stash data not kept:", error);
   }
+}
+
+/** One accepted request that has no turn with a fiber yet. */
+export interface ChatAdmissionRecord {
+  requestId: string;
+  /** Admission order. */
+  seq: number;
+  /** The ids of {@link messages}. */
+  messageIds: string[];
+  /**
+   * The user messages the request holds until its turn starts, as the
+   * client sent them. They join the transcript at the front of the queue.
+   */
+  messages: HeldChatMessage[];
+  /**
+   * The latest user message a tab showed when the request was accepted,
+   * stored or waiting. A replay checks that no user message nothing waits
+   * on came after it.
+   */
+  afterUserId: string | null;
+  /**
+   * The `messageConcurrency` strategy the request arrived under while other
+   * turns were queued; `null` when none were.
+   */
+  strategy: NormalizedMessageConcurrency | null;
+  /** What the host needs to run the request again. JSON. */
+  payload: unknown;
+  /** A stop by the request id landed while it had no fiber. */
+  stopped: boolean;
+  createdAt: number;
+}
+
+/** What a client request's run holds until its turn starts. JSON. */
+export interface ChatAdmissionInput {
+  /**
+   * Admission order: increasing across the requests of one object (runs
+   * accepted in the same millisecond list in no set order).
+   */
+  order?: number;
+  messages: HeldChatMessage[];
+  afterUserId: string | null;
+  /** The strategy it overlapped other turns under, when it did. */
+  strategy?: NormalizedMessageConcurrency;
+  payload: unknown;
+}
+
+/** A message a request holds until its turn starts. JSON. */
+export interface HeldChatMessage {
+  id: string;
+  role: string;
 }

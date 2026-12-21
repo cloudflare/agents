@@ -20,6 +20,20 @@ describe("Think skills", () => {
     expect(turn).toBe(direct);
   });
 
+  it("gives the model run_skill_script only when getSkillScriptRunner() returns a runner", async () => {
+    const a = await agent(`skills-runner-${crypto.randomUUID()}`);
+    await a.writeSkill("map-reading", "How to read a map.");
+
+    await a.turn("hello");
+    const without = await a.lastTurnToolNames();
+    expect(without).toContain("activate_skill");
+    expect(without).not.toContain("run_skill_script");
+
+    await a.useSkillScriptRunnerForTest();
+    await a.turn("hello again");
+    expect(await a.lastTurnToolNames()).toContain("run_skill_script");
+  });
+
   it("sends a changed catalog once, as a reminder, without rewriting the system prompt", async () => {
     const a = await agent(`skills-remind-${crypto.randomUUID()}`);
     await a.writeSkill("map-reading", "How to read a map.");

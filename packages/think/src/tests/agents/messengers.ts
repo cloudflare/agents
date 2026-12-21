@@ -5,6 +5,7 @@ import type { ChatRecoveryContext, ChatRecoveryOptions } from "agents/chat";
 import type { Adapter, Chat, ChatInstance } from "chat";
 import { Message, parseMarkdown } from "chat";
 import { Think } from "../../think";
+import type { TurnConfig, TurnContext } from "../../think";
 import { releaseDelivery, sendDelivery } from "agents/internal";
 import { recoveredReplyId } from "../../messengers/recovered-reply";
 import {
@@ -17,6 +18,7 @@ import { messengerChannel } from "../../channels";
 import type { ThinkChannels } from "../../channels";
 import {
   chatSdkMessenger,
+  serializableMessengerEvent,
   type MessengerEvent,
   type ThinkMessengerRuntime,
   type ThinkMessengers
@@ -221,8 +223,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       type === "chat:recovery:completed" &&
       this._recoveryMode() === "later"
     ) {
-      // Through the public view: the same on Think and on the
-      // harness-backed Think.
+      // Through the public view.
       (this.messages as UIMessage[]).push({
         id: crypto.randomUUID(),
         role: "assistant",
@@ -344,6 +345,14 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
           await slowReset?.();
         }
         const call = nextCall();
+        if (named.startsWith("stall-") && call === 1) {
+          // Never sends a chunk; ends when the watchdog aborts the call.
+          return {
+            stream: new ReadableStream({
+              start() {}
+            })
+          };
+        }
         const fails =
           mode === "exhaust" ||
           (mode !== undefined && call === 1) ||
@@ -427,7 +436,9 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   /** Read by an `async-config-…` agent's `configureChannels()`. */
   readonly #asyncVoice = "ASYNC VOICE";
 
-  override configureChannels(): ThinkChannels | Promise<ThinkChannels> {
+  // A native `async` override, as an app writes it: the Agent wraps such a
+  // method to wait for the agent's start unless it is called from inside it.
+  override async configureChannels(): Promise<ThinkChannels> {
     // An agent named `async-config-…` configures its channels
     // asynchronously, reading a private field before its first await.
     if (this.name.startsWith("async-config-")) {
@@ -444,6 +455,14 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       })();
     }
     // A `tg-configured-…` agent declares its Telegram messenger here.
+    // An `async-msgr-…` agent declares its messenger in an async
+    // configureChannels(), as think@0.24.0 allowed.
+    if (this.name.startsWith("async-msgr-")) {
+      return (async () => {
+        await Promise.resolve();
+        return { fake: messengerChannel(this._messengers().fake) };
+      })();
+    }
     if (this.name.startsWith("tg-configured-")) {
       return { telegram: messengerChannel(this._messengers().telegram) };
     }
@@ -451,14 +470,71 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return { fake: messengerChannel(this._messengers().fake) };
   }
 
+  private _messengerReads: Array<{
+    session: string;
+    workspace: string;
+    blocks: number;
+    messages: number;
+  }> = [];
+
+  /** The tables the messengers' own Streams created in this object. */
+  async messengerTablesForTest(): Promise<string[]> {
+    return this.sql<{ name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name LIKE '%think_messengers%'
+    `.map((row) => row.name);
+  }
+
+  /** Store a user message, as an earlier turn would have. */
+  async storeUserMessageForTest(id: string, text: string): Promise<void> {
+    await this.session.appendMessage({
+      id,
+      role: "user",
+      parts: [{ type: "text", text }]
+    });
+  }
+
+  /** What each call of a `reads-…` agent's getMessengers() could read. */
+  async messengerReadsForTest(): Promise<
+    Array<{
+      session: string;
+      workspace: string;
+      blocks: number;
+      messages: number;
+    }>
+  > {
+    return this._messengerReads;
+  }
+
   override getMessengers(): ThinkMessengers {
-    return this.name.startsWith("configured-") ||
+    // A `rootonly-…` agent's messengers can only be read at the root, as an
+    // app's may be (root-only env or state): Think never reads a
+    // sub-agent's.
+    if (this.name.startsWith("rootonly-") && this.parentPath.length > 0) {
+      throw new Error("getMessengers() was read on a sub-agent");
+    }
+    // A `reads-…` agent's messengers read what Think has set up by the
+    // time it reads them: each read throws if it is not there yet.
+    if (this.name.startsWith("reads-")) {
+      this._messengerReads.push({
+        session: typeof this.session.sessionId,
+        workspace: typeof this.workspace,
+        blocks: this.context.getBlocks().length,
+        messages: this.messages.length
+      });
+    }
+    return this.name.startsWith("async-msgr-") ||
+      this.name.startsWith("none-") ||
+      this.name.startsWith("configured-") ||
       this.name.startsWith("tg-configured-")
       ? {}
       : this._messengers();
   }
 
   private _messengers(): ThinkMessengers {
+    // A `field-…` agent's messengers read a private field of the subclass,
+    // which does not exist yet while Think's constructor runs.
+    if (this.name.startsWith("field-")) void this.#asyncVoice;
     // #2313: an agent named `queue-…` answers each message as it arrives.
     if (this.name.startsWith("queue-")) this.messengerConcurrency = "queue";
     // An agent named `tg-…` talks to the fake Telegram Bot API (the test
@@ -469,7 +545,12 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
           apiBaseUrl: "https://fake-telegram.test",
           token: this.name,
           userName: "probe_bot",
-          verifyWebhook: false
+          verifyWebhook: false,
+          // A `tg-self-…` agent answers in itself, not in the chat's
+          // sub-agent.
+          ...(this.name.startsWith("tg-self-") && {
+            conversation: "self" as const
+          })
         })
       };
     }
@@ -668,6 +749,9 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     incidentId: string,
     reply: Record<string, unknown>
   ): Promise<void> {
+    // 0.24.0 ran here: its key, and what a start reads from it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this._releaseRanSince = true;
     await this.ctx.storage.put(`cf_think_messenger_recovery:${incidentId}`, {
       messengerId: "fake",
       threadId: "fake:dm-split",
@@ -756,6 +840,65 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     if (failPost !== undefined) this.ctx.storage.kv.put("fail-post", failPost);
   }
 
+  /** A post of exactly `text` that waits until the test lets it go. */
+  private _heldPost:
+    | {
+        text: string;
+        reached: boolean;
+        release: () => void;
+        gate: Promise<void>;
+      }
+    | undefined;
+
+  /** Hold the next post of exactly `text` until `releaseHeldPostForTest`. */
+  holdPostForTest(text: string): void {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    this._heldPost = { text, reached: false, release, gate };
+  }
+
+  /** Whether the held post has been reached (and waits). */
+  heldPostReachedForTest(): boolean {
+    return this._heldPost?.reached === true;
+  }
+
+  releaseHeldPostForTest(): void {
+    this._heldPost?.release();
+    this._heldPost = undefined;
+  }
+
+  /** The provider rejects the next post of exactly `text`, once. */
+  failPostOnceForTest(text: string): void {
+    this.ctx.storage.kv.put("fail-post", text);
+  }
+
+  /** The next post of exactly `text` fails as a reset of the object does. */
+  resetOnPostForTest(text: string): void {
+    this.ctx.storage.kv.put("reset-post", text);
+  }
+
+  /** Whether the reset armed by `resetOnPostForTest` is still to come. */
+  resetOnPostArmedForTest(): boolean {
+    return this.ctx.storage.kv.get("reset-post") !== undefined;
+  }
+
+  /** Run the released reply runs that wait to be tried again, now. */
+  async retryReleasedRepliesForTest(): Promise<void> {
+    this.sql`
+      UPDATE cf_agents_task_runs SET next_at = ${Date.now()}
+      WHERE definition = '__cf_internal_messenger_reply'
+    `;
+    await this.tasks.runDue("__cf_internal_messenger_reply");
+  }
+
+  /** The stages of the reply snapshots think@0.24.0 left that are still kept. */
+  async releasedReplyStagesForTest(): Promise<unknown[]> {
+    const kept = await this.ctx.storage.list<{ stage?: unknown }>({
+      prefix: "__cf_messenger_recovery:"
+    });
+    return [...kept.values()].map((snapshot) => snapshot.stage);
+  }
+
   /** Reset the object, as the platform does: the next call starts it. */
   restartForTest(): void {
     this.ctx.abort("restart for test");
@@ -813,8 +956,18 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return child.getRecorded(kind);
   }
 
+  /** The authors a thread's sub-agent saw in `beforeTurn`. */
+  async getThreadTurnAuthorsForTest(name: string): Promise<string[]> {
+    const child = await this.subAgent(ThinkMessengerDeliveryTestAgent, name);
+    return child.getTurnAuthorsForTest();
+  }
+
   /** Write `value` under `key` in this object's storage. */
   async putForTest(key: string, value: unknown): Promise<void> {
+    // What 0.24.0 kept is read at a start after it ran: its key says so.
+    if (key.startsWith("cf_think_messenger_recovery:")) {
+      this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    }
     await this.ctx.storage.put(key, value);
   }
 
@@ -939,7 +1092,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
    * whether the key is gone afterwards.
    */
   async replayReleasedReplyForTest(
-    stage: "accepted" | "completed" = "accepted"
+    stage: "accepted" | "streaming" | "completed" = "accepted"
   ): Promise<boolean> {
     const nonce = crypto.randomUUID();
     const threadId = "fake:dm-released";
@@ -980,11 +1133,18 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         }
       }
     );
-    await this.tasks.run(
-      "__cf_internal_messenger_reply",
-      { nonce },
-      { runId: `msgr_${nonce}`, start: "now" }
-    );
+    // Only a test that armed a reset expects the run to be cut: it is
+    // tried again by Tasks, and the test reads what the cut left.
+    const cutExpected = this.ctx.storage.kv.get("reset-post") !== undefined;
+    await this.tasks
+      .run(
+        "__cf_internal_messenger_reply",
+        { nonce },
+        { runId: `msgr_${nonce}`, start: "now" }
+      )
+      .catch((error: unknown) => {
+        if (!cutExpected) throw error;
+      });
     return (await this.ctx.storage.get(key)) === undefined;
   }
 
@@ -1035,7 +1195,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
             '__cf_internal_messenger_reply', '__cf_delivery:messenger-reply',
             '__cf_delivery:think-messenger-recovery'
           )
-          -- The harness-backed Think sends replies through Channels.
+          -- Think sends replies through Channels.
           OR definition LIKE '__cf_delivery:channels:%'
         )
           AND status IN ('pending', 'running')
@@ -1044,7 +1204,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   }
 
   /** The channel each turn ran on, as `beforeTurn` saw it. */
-  override beforeTurn(): void {
+  override beforeTurn(ctx: TurnContext): TurnConfig | void {
+    this.ctx.storage.kv.put("turn-authors", [
+      ...this.getTurnAuthorsForTest(),
+      ctx.messenger?.author?.userId ?? ""
+    ]);
     this.ctx.storage.kv.put("turn-channels", [
       ...this.getTurnChannelsForTest(),
       this.activeChannel?.channelId ?? ""
@@ -1057,6 +1221,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       ...(this.ctx.storage.kv.get<string[]>("channel-threads") ?? []),
       this.activeChannel?.messenger?.thread.id ?? ""
     ]);
+    // A `stall-…` agent's first model call sends nothing: the watchdog
+    // aborts it and the turn tries again.
+    if (this.name.startsWith("stall-")) {
+      return { chatStreamStallTimeoutMs: 300 };
+    }
   }
 
   /**
@@ -1115,6 +1284,32 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return this.ctx.storage.kv.get<string[]>("turn-threads") ?? [];
   }
 
+  /** The author each turn's messenger context named, as `beforeTurn` saw it. */
+  getTurnAuthorsForTest(): string[] {
+    return this.ctx.storage.kv.get<string[]>("turn-authors") ?? [];
+  }
+
+  /** Run a turn for a button press by `userId`, as a messenger's delivery does. */
+  async runActionTurnForTest(userId: string): Promise<void> {
+    await this.chatWithMessengerContext(
+      "approve",
+      { onStart() {}, onEvent() {}, onDone() {}, onError() {} },
+      serializableMessengerEvent({
+        action: {
+          actionId: "approve",
+          messageId: "m1",
+          user: { fullName: "Grace", userId },
+          value: "yes"
+        },
+        capabilities: {},
+        kind: "action",
+        messengerId: "fake",
+        provider: "fake",
+        thread: { id: "fake:dm-action", isDM: true }
+      } as unknown as MessengerEvent)
+    );
+  }
+
   getTurnChannelsForTest(): string[] {
     return this.ctx.storage.kv.get<string[]>("turn-channels") ?? [];
   }
@@ -1149,7 +1344,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return this.ctx.storage.kv.get<string[]>("other-posts") ?? [];
   }
 
-  /** Askers the harness-backed Think still keeps for its turns. */
+  /** Askers Think still keeps for its turns. */
   askersKeptForTest(): number {
     return [
       ...this.ctx.storage.kv.list({ prefix: "cf_think_messenger_asker:" })
@@ -1311,6 +1506,15 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
           this._failPostForTest = null;
           throw new Error("simulated post failure");
         }
+        const held = this._heldPost;
+        if (held && held.text === text(message)) {
+          held.reached = true;
+          await held.gate;
+        }
+        if (this.ctx.storage.kv.get("reset-post") === text(message)) {
+          this.ctx.storage.kv.delete("reset-post");
+          throw new Error("Network connection lost.");
+        }
         // Kept across a restart: rejected once.
         if (this.ctx.storage.kv.get("fail-post") === text(message)) {
           this.ctx.storage.kv.delete("fail-post");
@@ -1396,6 +1600,10 @@ export class ThinkMessengerRouteTestAgent extends Think {
 export class ThinkThreadWithoutMessengersTestAgent extends Think {
   /** Write `value` under `key` in this object's storage. */
   async putForTest(key: string, value: unknown): Promise<void> {
+    // What 0.24.0 kept is read at a start after it ran: its key says so.
+    if (key.startsWith("cf_think_messenger_recovery:")) {
+      this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    }
     await this.ctx.storage.put(key, value);
   }
 

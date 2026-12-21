@@ -93,7 +93,7 @@ export type RoutedModelOptions = Omit<
 
 /**
  * The options the Workers-AI-only methods take — `ai.embedding`, `ai.image`,
- * `ai.speech`, `ai.transcription`, `ai.reranking`.
+ * `ai.speech`, `ai.transcription`, `ai.reranking`, `ai.decision`.
  *
  * Their fallback legs are ids: those models run through the Workers AI run
  * path, which resolves a leg by id, so a model object would type-check and
@@ -132,7 +132,7 @@ export function parseCallOptions(
 
 /**
  * Per-call options for the modality models — embedding, image, speech,
- * transcription, reranking. The same bag as {@link parseCallOptions}, but a
+ * transcription, reranking, decision. The same bag as {@link parseCallOptions}, but a
  * fallback leg must be a Workers AI id: a dynamic route answers in the
  * chat-completions shape, which none of those models can read.
  */

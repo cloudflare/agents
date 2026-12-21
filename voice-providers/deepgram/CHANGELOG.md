@@ -1,5 +1,11 @@
 # @cloudflare/voice-deepgram
 
+## 0.2.1
+
+### Patch Changes
+
+- [#3554](https://github.com/cloudflare/agents/pull/3554) [`af51d73`](https://github.com/cloudflare/agents/commit/af51d732d66a19959fb1c84710b1f758a401e7bf) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `DeepgramSTT` failing to connect on Workers: the WebSocket upgrade now uses an `https://` URL, because `fetch()` rejects `wss://` URLs.
+
 ## 0.2.0
 
 ### Minor Changes

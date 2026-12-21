@@ -51,7 +51,11 @@ export type PiOnAbort = "withdraw" | "keep";
 export type PiSubmitOptions = {
   /** Default: the root session. */
   readonly session?: PiSessionId;
-  /** Idempotency key. Submitting the same id twice returns the same receipt. */
+  /**
+   * Idempotency key. Submitting the same id twice returns the same receipt.
+   * Pi refuses an empty id, or one with a lone surrogate or NUL, with a
+   * `StorageRequestError`.
+   */
   readonly operationId?: string;
   readonly whenBusy?: PiWhenBusy;
   readonly whenIdle?: PiWhenIdle;
@@ -74,7 +78,10 @@ export type PiSubmitOptions = {
 };
 
 export type PiContinueOptions = {
-  /** Idempotency key. Continuing with the same id twice returns the same receipt. */
+  /**
+   * Idempotency key. Continuing with the same id twice returns the same
+   * receipt. Refused like `PiSubmitOptions.operationId`.
+   */
   readonly operationId?: string;
   /** A pi task to signal when the run settles. See `PiSubmitOptions.notify`. */
   readonly notify?: SubmissionNotify;

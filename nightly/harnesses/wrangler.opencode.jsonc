@@ -7,6 +7,9 @@
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  // OpenCode is large: minifying leaves the object ~40 MB of its 128 MB
+  // instead of ~13 MB.
+  "minify": true,
   "ai": { "binding": "AI" },
   "durable_objects": {
     // A deploy resets a busy object at once instead of after up to 300 s.

@@ -4,7 +4,11 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     name: "nightly-faults",
-    include: [path.join(import.meta.dirname, "faults.test.ts")],
+    include: [
+      path.join(import.meta.dirname, "faults.test.ts"),
+      // The real hook in jsdom against the same deployment.
+      path.join(import.meta.dirname, "hook.test.ts")
+    ],
     globalSetup: [path.join(import.meta.dirname, "deploy.ts")],
     // No retries: a failure is a bug in the product or the scenario.
     retry: 0,

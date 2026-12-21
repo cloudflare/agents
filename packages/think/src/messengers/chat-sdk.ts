@@ -25,10 +25,11 @@ import { createChatSdkState, defaultKeyShard } from "agents/chat-sdk";
 import type { ChatSdkStateAdapterOptions } from "agents/chat-sdk";
 import { ChatSdkStateAgent } from "agents/chat-sdk";
 import type { StreamCallback } from "../think";
-import type {
-  LiveMessengerReply,
-  MessengerReplyPayload,
-  RecordReplyStage
+import {
+  postApology,
+  type LiveMessengerReply,
+  type MessengerReplyPayload,
+  type RecordReplyStage
 } from "./reply-task";
 import type {
   MessengerAttachment,
@@ -48,6 +49,7 @@ import {
 import {
   deliverMessengerReply,
   EMPTY_MESSENGER_RESPONSE,
+  ERROR_MESSENGER_RESPONSE,
   INTERRUPTED_MESSENGER_RESPONSE,
   messengerReplyRecoveryMode,
   reviveMessengerEvent,
@@ -73,8 +75,12 @@ export function recoveredReplyPosts(
     outcome: "completed" | "interrupted";
     text?: string;
     partialPosted?: boolean;
+    notice?: true;
   }
 ): Array<string | { markdown: string }> {
+  if (input.notice) {
+    return [definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE];
+  }
   if (input.outcome === "interrupted") {
     return [
       definition.delivery?.interruptedResponseText ??
@@ -424,9 +430,12 @@ export class ThinkMessengerRuntime {
       return;
     }
     if (mode === "apologize") {
-      await thread.post(
+      await postApology(
+        thread,
         definition.delivery?.interruptedResponseText ??
-          INTERRUPTED_MESSENGER_RESPONSE
+          INTERRUPTED_MESSENGER_RESPONSE,
+        definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+        () => record("completed")
       );
       record("completed");
     }
@@ -561,6 +570,7 @@ export class ThinkMessengerRuntime {
     text?: string;
     partialPosted?: boolean;
     chunk: number;
+    notice?: true;
   }): Promise<{ chunks: number }> {
     const definition = this.definitionsById.get(input.messengerId);
     const surface = await this.resolveDeliverySurface(

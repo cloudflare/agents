@@ -2,10 +2,10 @@ import { describe, it, expect } from "vitest";
 import type { UIMessage } from "ai";
 import {
   continuationWaitsOnClient,
-  replyToContinueIsEmpty,
   interruptedToolPartAsError,
   INTERRUPTED_TOOL_ERROR_TEXT,
-  repairTranscriptBeforeTurn
+  repairTranscriptBeforeTurn,
+  transcriptEndsInAnswer
 } from "../before-turn";
 import { requestMessages } from "../repair-transcript";
 
@@ -416,13 +416,6 @@ describe("a reply that holds nothing", () => {
     );
     expect(result.emptyReplyIds).toEqual(["a1"]);
   });
-
-  it("has nothing to continue", () => {
-    expect(replyToContinueIsEmpty([user("u1"), reasoningOnly("a1")])).toBe(
-      true
-    );
-    expect(replyToContinueIsEmpty([user("u1")])).toBe(false);
-  });
 });
 
 describe("interruptedToolPartAsError, which text", () => {
@@ -458,5 +451,153 @@ describe("interruptedToolPartAsError, which text", () => {
     expect(INTERRUPTED_TOOL_ERROR_TEXT.interrupted).toBe(
       "The tool call was interrupted before a result was recorded. The tool may still have run."
     );
+  });
+});
+
+type EndingMessage = { id: string; role: string; parts: unknown[] };
+
+describe("transcriptEndsInAnswer", () => {
+  const assistant = (...parts: unknown[]): EndingMessage => ({
+    id: "a",
+    role: "assistant",
+    parts
+  });
+  const tool = { type: "tool-x", toolCallId: "c", state: "output-available" };
+  const text = { type: "text", text: "Done." };
+  const step = { type: "step-start" };
+
+  it("is true when the last step is the model's text", () => {
+    expect(transcriptEndsInAnswer([assistant(step, text)])).toBe(true);
+    expect(transcriptEndsInAnswer([assistant(step, tool, step, text)])).toBe(
+      true
+    );
+  });
+
+  it("is false when the last step holds a tool part", () => {
+    expect(transcriptEndsInAnswer([assistant(step, tool)])).toBe(false);
+    expect(transcriptEndsInAnswer([assistant(step, tool, text)])).toBe(false);
+    expect(transcriptEndsInAnswer([assistant(step, text, step, tool)])).toBe(
+      false
+    );
+    expect(
+      transcriptEndsInAnswer([
+        assistant(step, { type: "dynamic-tool", toolCallId: "d" })
+      ])
+    ).toBe(false);
+  });
+
+  it("treats a message with no step-start as one step", () => {
+    // convertToModelMessages turns [tool, text] into an assistant message
+    // and then the tool result, so the request ends in the result.
+    expect(transcriptEndsInAnswer([assistant(tool, text)])).toBe(false);
+    expect(transcriptEndsInAnswer([assistant(text, tool)])).toBe(false);
+    expect(transcriptEndsInAnswer([assistant(text)])).toBe(true);
+  });
+
+  it("skips a provider-executed tool, whose result stays in the assistant message", () => {
+    // convertToModelMessages keeps the call and the result of a
+    // provider-executed tool inside the assistant message, so text after it
+    // still ends the request.
+    const webSearch = {
+      type: "tool-web_search",
+      toolCallId: "w",
+      state: "output-available",
+      providerExecuted: true
+    };
+    expect(
+      transcriptEndsInAnswer([assistant(step, tool, step, webSearch, text)])
+    ).toBe(true);
+    // With no text after it, the request ends in the step before.
+    expect(
+      transcriptEndsInAnswer([assistant(step, tool, step, webSearch)])
+    ).toBe(false);
+  });
+
+  it("is false when the last step holds only a server tool's result", () => {
+    // The request ends in that result and the model has not answered it.
+    const serverTool = {
+      type: "tool-search",
+      toolCallId: "s",
+      state: "output-available"
+    };
+    expect(
+      transcriptEndsInAnswer([assistant(step, tool, step, serverTool)])
+    ).toBe(false);
+  });
+
+  it("does not count a last step of reasoning alone as an answer", () => {
+    // Providers accept a request that ends this way and answer from the
+    // tool result, so the continuation runs.
+    const reasoning = { type: "reasoning", text: "Thinking." };
+    expect(
+      transcriptEndsInAnswer([assistant(step, tool, step, reasoning)])
+    ).toBe(false);
+    expect(
+      transcriptEndsInAnswer([assistant(step, tool, step, reasoning, text)])
+    ).toBe(true);
+  });
+
+  it("looks past a step with nothing in it", () => {
+    expect(transcriptEndsInAnswer([assistant(step, tool, step)])).toBe(false);
+    expect(
+      transcriptEndsInAnswer([
+        assistant(step, tool, step, { type: "text", text: "" })
+      ])
+    ).toBe(false);
+    expect(transcriptEndsInAnswer([assistant(step, text, step)])).toBe(true);
+  });
+
+  it("counts a file as the model's answer", () => {
+    const file = { type: "file", mediaType: "image/png", url: "data:," };
+    expect(transcriptEndsInAnswer([assistant(step, tool, step, file)])).toBe(
+      true
+    );
+  });
+
+  it("does not count empty text as an answer", () => {
+    expect(
+      transcriptEndsInAnswer([
+        assistant(step, tool, step, { type: "text", text: "" })
+      ])
+    ).toBe(false);
+  });
+
+  it("looks past a part with no type", () => {
+    expect(transcriptEndsInAnswer([assistant(step, text, {})])).toBe(true);
+    expect(transcriptEndsInAnswer([assistant(step, tool, { type: 7 })])).toBe(
+      false
+    );
+  });
+
+  it("is false when the latest message is not an assistant reply", () => {
+    expect(transcriptEndsInAnswer([])).toBe(false);
+    expect(transcriptEndsInAnswer([assistant(step, text), user("u")])).toBe(
+      false
+    );
+  });
+});
+
+describe("interruptedToolPartAsError with preliminary output", () => {
+  it("drops stale output and preliminary, keeping the call's data", () => {
+    const part = {
+      type: "tool-demo",
+      toolCallId: "t1",
+      state: "output-available",
+      input: { a: 1 },
+      output: { percent: 50 },
+      preliminary: true,
+      callProviderMetadata: { x: { y: 1 } }
+    } as unknown as Part;
+    const failed = interruptedToolPartAsError(part) as Record<string, unknown>;
+    expect(failed).toEqual({
+      type: "tool-demo",
+      toolCallId: "t1",
+      state: "output-error",
+      input: { a: 1 },
+      callProviderMetadata: { x: { y: 1 } },
+      errorText: INTERRUPTED_TOOL_ERROR_TEXT.interrupted
+    });
+    expect("output" in failed).toBe(false);
+    expect("preliminary" in failed).toBe(false);
   });
 });

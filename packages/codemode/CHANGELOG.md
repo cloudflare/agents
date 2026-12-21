@@ -1,5 +1,32 @@
 # @cloudflare/codemode
 
+## 0.5.10
+
+### Patch Changes
+
+- [#4093](https://github.com/cloudflare/agents/pull/4093) [`b3a375a`](https://github.com/cloudflare/agents/commit/b3a375ab6553e0c2e4fbb05027bafc57e0518d70) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `DynamicWorkerExecutor` failing on the first call to a provider named `result`.
+
+## 0.5.9
+
+### Patch Changes
+
+- [#2898](https://github.com/cloudflare/agents/pull/2898) [`8196f50`](https://github.com/cloudflare/agents/commit/8196f50e7e6ce9876b708503aa4a2835fa9d8865) Thanks [@github-actions](https://github.com/apps/github-actions)! - `DynamicWorkerExecutor` now reports an error when sandbox code throws a non-Error value (string, object, `null`, `undefined`) instead of returning `error: undefined` or rejecting, and rejects provider and connector names that shadow globals its harness uses (such as `String`, `Object`, `Proxy` and `JSON`).
+
+## 0.5.8
+
+### Patch Changes
+
+- [#4063](https://github.com/cloudflare/agents/pull/4063) [`3fae621`](https://github.com/cloudflare/agents/commit/3fae621177fdedaf94777f5e2c207686c5a43034) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `truncateResponse()` and `truncateResult()` splitting UTF-16 surrogate pairs when truncating.
+
+- [#4062](https://github.com/cloudflare/agents/pull/4062) [`9417e1e`](https://github.com/cloudflare/agents/commit/9417e1ed523cdb7bac7308ad7d8068a12f91a783) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `normalizeCode()` retaining trailing semicolons and comments on arrow function expressions, which produced invalid code when wrapped as `(code)()`.
+
+## 0.5.7
+
+### Patch Changes
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - - `codeMcpServer` no longer throws on Workers when an upstream tool declares an `outputSchema`.
+  - Types generated from JSON Schema group unions correctly, and a `type` list such as `["array", "null"]` keeps its `items`.
+
 ## 0.5.6
 
 ### Patch Changes

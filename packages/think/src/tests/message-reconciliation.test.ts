@@ -169,15 +169,21 @@ async function settled(agent: {
   isChatTurnActiveForTest(): Promise<boolean>;
   pendingContinuationRequestIdForTest(): Promise<string | null>;
   hasPendingInteractionForTest(): Promise<boolean>;
+  waitUntilStableForTest(options: { timeout: number }): Promise<boolean>;
 }): Promise<void> {
   const deadline = Date.now() + 8000;
   while (
-    (await agent.hasPendingInteractionForTest()) ||
     (await agent.isChatTurnActiveForTest()) ||
+    (await agent.hasPendingInteractionForTest()) ||
     (await agent.pendingContinuationRequestIdForTest()) !== null
   ) {
     if (Date.now() > deadline) throw new Error("the agent never settled");
     await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  // A continuation still to start: the public wait (no
+  // reply in this file waits on a client when it settles).
+  if (!(await agent.waitUntilStableForTest({ timeout: 5000 }))) {
+    throw new Error("the agent was not stable within 5 s");
   }
 }
 

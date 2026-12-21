@@ -1,3 +1,8 @@
+import {
+  seedReleaseStorage,
+  type ReleaseDump
+} from "../../../../agents/src/tests/helpers/release-storage";
+import releasedThinkStorage from "../../../../agents/src/tests/helpers/release-dumps/think.json";
 import { subscribe } from "agents/observability";
 import {
   subscribe as subscribeToChannel,
@@ -5,8 +10,14 @@ import {
 } from "node:diagnostics_channel";
 import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { SubmissionStatusQueue } from "../../submissions";
-import { hasToolCall, Output, tool } from "ai";
-import { action, skills, Think, type ThinkSession } from "../../think";
+import { APICallError, hasToolCall, Output, tool } from "ai";
+import {
+  action,
+  skills,
+  Think,
+  type ThinkSession,
+  type TurnTrigger
+} from "../../think";
 import { createSlowClientToolMockModel } from "./client-tools";
 import {
   Agent,
@@ -56,7 +67,6 @@ import type {
   ActionAuthorizationDecision,
   StepContext,
   ChunkContext,
-  ActiveTurn,
   CancelSubmissionResult,
   ThinkModel
 } from "../../think";
@@ -64,35 +74,21 @@ import type { MessengerContext } from "../../messengers";
 import {
   CHAT_MESSAGE_TYPES,
   CHAT_RECOVERY_TASK_NAME,
-  dispatchChatProtocol,
   sanitizeMessage,
-  LiveReply,
-  StreamAccumulator,
   recentChatTerminal,
   toolApprovalUpdate,
   toolResultUpdate,
-  type ChatProtocolHost,
-  REPLAY_CHUNK_BYTES,
   turnSignal
 } from "agents/chat";
 import { currentTurnCheckpoint } from "agents/chat";
-import type {
-  ClientToolSchema,
-  ReplyStreams,
-  ToolPartUpdate,
-  TurnLane
-} from "agents/chat";
+import type { ClientToolSchema, ToolPartUpdate } from "agents/chat";
 import type { Schedule } from "agents";
 import {
   declareSchedules,
   listDeclaredSchedules,
-  sendDelivery,
   type DeclaredScheduleInfo
 } from "agents/internal";
-import {
-  RECOVERED_REPLY_SINK,
-  recoveredReplyId
-} from "../../messengers/recovered-reply";
+import {} from "../../messengers/recovered-reply";
 import type { Session } from "../../think";
 import type { ContextConfig } from "agents/context";
 import {
@@ -103,8 +99,9 @@ import {
   effectKeyOf,
   effectRunId,
   recordedValue,
-  migrateLegacyActionRecords,
   pendingDecisions,
+  createEffectState,
+  runEffectOnce,
   stableHash
 } from "../../action-ledger";
 import { z } from "zod";
@@ -199,7 +196,7 @@ async function seedSubmissionForTest(
     settledAt?: number | null;
   }
 ): Promise<void> {
-  // The harness-backed Think (`pnpm test:harness`): a submission is a
+  // A submission is a
   // harness operation, and there is no way to write one in a given state.
   // One that has not started is submitted, and its wake is removed so it
   // stays `pending` until the test wakes it. The other states have to be
@@ -218,11 +215,11 @@ async function seedSubmissionForTest(
   if (shell.harness) {
     if (options.status !== "pending") {
       throw new Error(
-        `a ${options.status} submission cannot be seeded on the harness-backed Think`
+        `a ${options.status} submission cannot be seeded on Think`
       );
     }
     // A submission the harness accepts has its own times and no progress
-    // or error: a seed that asks for them needs the class's row.
+    // or error: a seed that asks for them cannot be written.
     const unsupported = [
       options.createdAt !== undefined && "createdAt",
       options.startedAt != null && "startedAt",
@@ -232,7 +229,7 @@ async function seedSubmissionForTest(
     ].filter(Boolean);
     if (unsupported.length > 0) {
       throw new Error(
-        `a pending submission cannot be seeded with ${unsupported.join(", ")} on the harness-backed Think`
+        `a pending submission cannot be seeded with ${unsupported.join(", ")} on Think`
       );
     }
     const session = shell.harness.session();
@@ -306,8 +303,8 @@ async function drainSubmissionInboxForTest(
   // A fresh start of Tasks: what is open gets its wake back.
   await (agent.tasks as unknown as { onStart(): Promise<void> }).onStart();
   const deadline = Date.now() + timeoutMs;
-  // On the harness-backed Think a submission is a harness operation, not a
-  // run of the class's definition: ask the agent which are still open.
+  // A submission is a harness operation, not a run of a task definition
+  // of Think's own: ask the agent which are still open.
   const onHarness = "harness" in agent;
   for (;;) {
     const open = onHarness
@@ -331,23 +328,16 @@ async function drainSubmissionInboxForTest(
 }
 
 /**
- * Send one chat wire message through the real protocol dispatch, as a socket
- * would. `connection` only needs what the handler for that message reads.
+ * Think has no protocol dispatch of its own to hand a wire message to:
+ * the tests that sent one through think@0.24.0's are gone.
  */
 async function dispatchChatMessageForTest(
-  agent: Think,
-  connection: { id: string; send(message: string): void; readyState?: number },
-  message: Record<string, unknown>
+  _agent: Think,
+  _connection: { id: string; send(message: string): void; readyState?: number },
+  _message: Record<string, unknown>
 ): Promise<void> {
-  // SAFETY: tests reach the private protocol host; a fake connection carries
-  // the id and send the handlers read.
-  const host = (
-    agent as unknown as { _chatProtocol: ChatProtocolHost<Connection> }
-  )._chatProtocol;
-  await dispatchChatProtocol(
-    connection as unknown as Connection,
-    JSON.stringify(message),
-    host
+  throw new Error(
+    "dispatchChatMessageForTest drove think@0.24.0's protocol host, which no longer exists"
   );
 }
 
@@ -539,52 +529,10 @@ function pendingRecoveryRunIds(agent: Think, callback: string): string[] {
  */
 const turnAttemptReasons = new WeakMap<Think, string[]>();
 
-/**
- * Whether `agent` is the harness-backed Think (`pnpm test:harness`). It has
- * no chat recovery engine: the harness retries an interrupted turn through
- * its own Tasks run, which no fixture holds.
- */
-function isHarnessBackedForTest(agent: Think): boolean {
-  return !("_turnQueue" in agent);
-}
-
-function trackTurnAttemptReasons(agent: Think): void {
-  if (turnAttemptReasons.has(agent) || isHarnessBackedForTest(agent)) return;
-  const reasons: string[] = [];
-  turnAttemptReasons.set(agent, reasons);
-  const engine = (
-    agent as unknown as { _chatRecoveryEngine(): unknown }
-  )._chatRecoveryEngine() as {
-    scheduleRecovery(input: {
-      reason?: string;
-      into?: (attempt: unknown) => boolean;
-    }): Promise<boolean>;
-  };
-  const schedule = engine.scheduleRecovery.bind(engine);
-  engine.scheduleRecovery = (input) => {
-    const into = input.into;
-    return schedule(
-      into
-        ? {
-            ...input,
-            into: (attempt) => {
-              const taken = into(attempt);
-              if (taken) reasons.push(input.reason ?? "initial");
-              return taken;
-            }
-          }
-        : input
-    );
-  };
-}
-
 /** The storage key of the ids recovery hooks were given. */
 const STORED_RECOVERY_IDS = "test:recovery-ids";
 /** The storage key of the ids `onChatRecovery` was given. */
 const STORED_RECOVERY_CALLS_IDS = "test:recovery-call-ids";
-
-/** How long a held recovery attempt would wait by itself: never, in a test. */
-const HELD_ATTEMPT_SECONDS = 3600;
 
 /**
  * The recovery attempts a turn's own run took while they were held, per
@@ -594,50 +542,6 @@ const heldAttempts = new WeakMap<
   Think,
   Array<{ callback: string; delaySeconds: number }>
 >();
-
-/**
- * Hold every recovery attempt a turn's own run takes from now on: its
- * backoff becomes an hour, so only the fixture that runs it
- * ({@link runRecoveryWorkForTest}) ends the wait. An attempt with no backoff
- * (a stall before the first chunk) otherwise runs by itself before a test
- * can look at it.
- */
-function holdTurnAttemptsForTest(agent: Think): void {
-  if (heldAttempts.has(agent) || isHarnessBackedForTest(agent)) return;
-  const held: Array<{ callback: string; delaySeconds: number }> = [];
-  heldAttempts.set(agent, held);
-  const engine = (
-    agent as unknown as { _chatRecoveryEngine(): unknown }
-  )._chatRecoveryEngine() as {
-    scheduleRecovery(input: {
-      into?: (attempt: { callback: string; delaySeconds: number }) => boolean;
-    }): Promise<boolean>;
-  };
-  const schedule = engine.scheduleRecovery.bind(engine);
-  engine.scheduleRecovery = (input) => {
-    const into = input.into;
-    return schedule(
-      into
-        ? {
-            ...input,
-            into: (attempt) => {
-              const taken = into({
-                ...attempt,
-                delaySeconds: HELD_ATTEMPT_SECONDS
-              });
-              if (taken) {
-                held.push({
-                  callback: attempt.callback,
-                  delaySeconds: attempt.delaySeconds
-                });
-              }
-              return taken;
-            }
-          }
-        : input
-    );
-  };
-}
 
 /** Wait until a run is recorded as waiting out an attempt of `callback`. */
 async function waitForHeldAttemptForTest(
@@ -794,11 +698,29 @@ async function runQueuedRecoveryTaskForTest(
   return true;
 }
 
+/**
+ * Resolve once no turn runs or waits. A turn is an operation of the
+ * harness's session, so this waits until the session has none open.
+ *
+ * @throws If a turn is still open after ten seconds.
+ */
 async function waitForThinkIdleForTest(agent: Think): Promise<void> {
-  // The harness-backed Think (`pnpm test:harness`) has no turn queue.
-  await (
-    agent as unknown as { _turnQueue?: { waitForIdle(): Promise<void> } }
-  )._turnQueue?.waitForIdle();
+  const think = agent as unknown as {
+    harness?: { session(): { pending(): Promise<unknown[]> } };
+  };
+  if (!think.harness) {
+    // No harness to ask: say so, not "idle".
+    throw new Error(
+      "waitForThinkIdleForTest: this agent has no turn queue and no harness to ask whether a turn is open"
+    );
+  }
+  const deadline = Date.now() + 10_000;
+  while ((await think.harness.session().pending()).length > 0) {
+    if (Date.now() > deadline) {
+      throw new Error("a turn is still open on Think");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /**
@@ -970,7 +892,7 @@ function captureModelCallSettings(options: unknown): CapturedModelCallSettings {
 
 /**
  * A mock model that tells `record` the system prompt each call is sent:
- * what a turn actually sends, read the same way on both test configs.
+ * what a turn actually sends.
  */
 function systemRecordingModel(
   response: () => string,
@@ -996,6 +918,18 @@ export type MockModelCallOptions = {
     content?: string | Array<{ type?: string; text?: string }>;
   }>;
 };
+
+/** The tools a model call's prompt names, in its tool-call and tool-result parts. */
+function promptToolNamesForTest(callOptions: MockModelCallOptions): string[] {
+  return (callOptions.prompt ?? []).flatMap((message) =>
+    typeof message.content === "string"
+      ? []
+      : (message.content ?? []).flatMap((part) => {
+          const name = (part as { toolName?: unknown }).toolName;
+          return typeof name === "string" ? [name] : [];
+        })
+  );
+}
 
 /** A model call's prompt as `role: text` lines, for prompt assertions. */
 function promptLinesForTest(callOptions: MockModelCallOptions): string[] {
@@ -1209,6 +1143,104 @@ function toolInputHangsModelForTest(
 }
 
 /**
+ * The first call reasons (many deltas, so the stream log has them stored),
+ * then, by `stage`, stops there, opens a text part, or calls the server's
+ * `slowTool`; and waits until it is aborted. `started` runs as it waits.
+ * Later calls answer "Answered again." (or "Continued response." once a
+ * tool result is in the prompt). `asked` is given each call's prompt roles.
+ */
+function reasoningThenHangModelForTest(
+  stage: "reasoning" | "text-open" | "tool",
+  hasStarted: () => boolean,
+  started: () => void,
+  asked: (roles: string[]) => void
+): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-reasoning-then-hang",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: {
+      abortSignal?: AbortSignal;
+      prompt?: Array<{ role: string }>;
+    }) {
+      const roles = (options.prompt ?? []).map((message) => message.role);
+      asked(roles);
+      const first = !hasStarted();
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          if (!first) {
+            const text = roles.includes("tool")
+              ? "Continued response."
+              : "Answered again.";
+            controller.enqueue({ type: "text-start", id: "t-again" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-again",
+              delta: text
+            });
+            controller.enqueue({ type: "text-end", id: "t-again" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            controller.close();
+            return;
+          }
+          controller.enqueue({ type: "reasoning-start", id: "r" });
+          for (let i = 0; i < REASONING_DELTAS_FOR_TEST; i++) {
+            controller.enqueue({
+              type: "reasoning-delta",
+              id: "r",
+              delta: "Let me think. "
+            });
+          }
+          if (stage !== "reasoning") {
+            controller.enqueue({ type: "reasoning-end", id: "r" });
+          }
+          if (stage === "text-open") {
+            controller.enqueue({ type: "text-start", id: "t" });
+          }
+          if (stage === "tool") {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "tc-slow-tool",
+              toolName: "slowTool",
+              input: JSON.stringify({})
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "tool-calls",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            started();
+            controller.close();
+            return;
+          }
+          started();
+          await new Promise<void>((resolve) => {
+            if (options.abortSignal?.aborted) return resolve();
+            options.abortSignal?.addEventListener("abort", () => resolve(), {
+              once: true
+            });
+          });
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as unknown as LanguageModel;
+}
+
+/** How many reasoning deltas that model streams before it stops. */
+export const REASONING_DELTAS_FOR_TEST = 25;
+
+/**
  * Asks the server's `slowTool` until its result (or its interruption) is in
  * the prompt; then answers "Continued response.".
  */
@@ -1330,6 +1362,47 @@ function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
  * `model`, counting its calls; while `fails()` says so, a call fails: before
  * its stream opens (`inStream: false`), or in its stream after two parts.
  */
+/**
+ * A model whose call, while `hold` is armed, sends `afterParts` parts and
+ * then waits until the hold is released (or the call is aborted).
+ */
+function heldModelForTest(
+  model: LanguageModel,
+  hold: { afterParts: number; entered: boolean; released: Promise<void> }
+): LanguageModel {
+  const inner = model as unknown as {
+    doStream(options: { abortSignal?: AbortSignal }): Promise<{
+      stream: ReadableStream<{ type: string }>;
+    }>;
+  };
+  return {
+    ...(model as object),
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      const result = await inner.doStream(options);
+      const reader = result.stream.getReader();
+      let sent = 0;
+      return {
+        ...result,
+        stream: new ReadableStream<{ type: string }>({
+          async pull(controller) {
+            if (sent === hold.afterParts) {
+              hold.entered = true;
+              await hold.released;
+            }
+            const next = await reader.read();
+            if (next.done) {
+              controller.close();
+              return;
+            }
+            sent++;
+            controller.enqueue(next.value);
+          }
+        })
+      };
+    }
+  } as unknown as LanguageModel;
+}
+
 function failingModelForTest(
   model: LanguageModel,
   options: {
@@ -1383,10 +1456,52 @@ function failingModelForTest(
   } as unknown as LanguageModel;
 }
 
+/**
+ * `model`, whose stream closes after `afterParts` parts with no finish
+ * part, no error and no abort, for each call `cuts` allows (#2704).
+ */
+function cutModelForTest(
+  model: LanguageModel,
+  afterParts: number,
+  cuts: () => boolean
+): LanguageModel {
+  const inner = model as unknown as {
+    doStream(options: { abortSignal?: AbortSignal }): Promise<{
+      stream: ReadableStream<{ type: string }>;
+    }>;
+  };
+  return {
+    ...(model as object),
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      const result = await inner.doStream(options);
+      if (!cuts()) return result;
+      const reader = result.stream.getReader();
+      let sent = 0;
+      return {
+        ...result,
+        stream: new ReadableStream<{ type: string }>({
+          async pull(controller) {
+            const next = await reader.read();
+            if (next.done || sent >= afterParts) {
+              await reader.cancel().catch(() => {});
+              controller.close();
+              return;
+            }
+            sent++;
+            controller.enqueue(next.value);
+          }
+        })
+      };
+    }
+  } as unknown as LanguageModel;
+}
+
 function stallingModelForTest(
   model: LanguageModel,
   afterParts: number,
-  stalls: () => boolean
+  stalls: () => boolean,
+  /** Parts the model sends before its own, in a call that stalls. */
+  prefix: () => Array<{ type: string }> = () => []
 ): LanguageModel {
   const inner = model as unknown as {
     doStream(options: { abortSignal?: AbortSignal }): Promise<{
@@ -1401,9 +1516,15 @@ function stallingModelForTest(
       const { stream } = result;
       const reader = stream.getReader();
       let sent = 0;
+      const first = prefix();
       return {
         stream: new ReadableStream<{ type: string }>({
           async pull(controller) {
+            const leading = first.shift();
+            if (leading) {
+              controller.enqueue(leading);
+              return;
+            }
             if (sent >= afterParts) {
               // Silence until the watchdog aborts the call.
               await new Promise<void>((resolve) => {
@@ -1776,9 +1897,11 @@ type ChunkHoldForTest = {
   reached: boolean;
   released: Promise<void>;
   open: () => void;
+  /** The final-answer model waits halfway through its call's input. */
+  midInput?: boolean;
 };
 
-function createDelayedMultiChunkMockModel(
+export function createDelayedMultiChunkMockModel(
   chunks: string[],
   delayMs: number,
   hold?: ChunkHoldForTest | null
@@ -2125,6 +2248,10 @@ const TOOL_INPUT_HANGS_KEY = "test:tool-input-hangs-model";
 const TOOL_INPUT_STARTED_KEY = "test:tool-input-started";
 const TOOL_HANGS_KEY = "test:server-tool-hangs";
 const TOOL_RUNS_KEY = "test:server-tool-runs";
+/** A model that reasons, then stops, across resets: its stage, whether it has started, and the prompt roles of each call. */
+const REASONING_HANGS_KEY = "test:reasoning-hangs-model";
+const REASONING_STARTED_KEY = "test:reasoning-started";
+const REASONING_ASKED_KEY = "test:reasoning-asked";
 /** Where a test keeps a model that never answers, across resets. */
 const HANG_MODEL_KEY = "test:hang-model";
 /** Where a test keeps a slow model across resets: chunks and delay. */
@@ -2150,10 +2277,53 @@ export class ThinkTestAgent extends Think {
     this.tailsHoldTheirEnd = true;
   }
 
+  /** Resolves once a parent has opened a tail in this isolate. */
+  private tailOpened = false;
+  private onTailOpened: (() => void) | undefined;
+
+  /**
+   * After the next reset, the turn that runs waits before its first model
+   * step until a parent has opened a tail of its run: a test that follows
+   * a child through a reset is attached again before the recovered reply
+   * streams, however slow the parent is.
+   */
+  /** A test let the turn held after a reset go on (this isolate). */
+  private recoveredTurnReleased = false;
+  private onRecoveredTurnReleased: (() => void) | undefined;
+
+  /**
+   * After the next reset, the turn that runs also waits before its first
+   * model step until `releaseRecoveredTurnForTest`: a test connects a tab
+   * to the new isolate first.
+   */
+  async holdRecoveredTurnAfterResetForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:wait-for-release", true);
+  }
+
+  async releaseRecoveredTurnForTest(): Promise<void> {
+    this.recoveredTurnReleased = true;
+    this.onRecoveredTurnReleased?.();
+  }
+
+  /** The turn held after a reset has reached its hold (this isolate). */
+  private recoveredTurnHeld = false;
+
+  async recoveredTurnHeldForTest(): Promise<boolean> {
+    return this.recoveredTurnHeld;
+  }
+
+  async waitForTailAfterResetForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:wait-for-tail", true);
+    // Not this isolate's turn: the one after the reset.
+    this.tailOpened = true;
+  }
+
   override async tailAgentToolRun(
     ...args: Parameters<Think["tailAgentToolRun"]>
   ): ReturnType<Think["tailAgentToolRun"]> {
     const stream = await super.tailAgentToolRun(...args);
+    this.tailOpened = true;
+    this.onTailOpened?.();
     if (!this.tailsHoldTheirEnd) return stream;
     return stream.pipeThrough(
       new TransformStream({ flush: () => new Promise<void>(() => {}) })
@@ -2185,6 +2355,58 @@ export class ThinkTestAgent extends Think {
     return super.inspectAgentToolRun(...args);
   }
 
+  // Compaction a test keeps across resets: every turn's history collapses
+  // to one summary once it holds two messages. Counted in storage.
+  override configureSession(session: ThinkSession): ThinkSession {
+    if (this.ctx.storage.kv.get<boolean>("test:compaction") !== true) {
+      return session;
+    }
+    session
+      .onCompaction(async (messages) => {
+        if (messages.length < 2) return null;
+        this.ctx.storage.kv.put(
+          "test:compactions",
+          (this.ctx.storage.kv.get<number>("test:compactions") ?? 0) + 1
+        );
+        return {
+          summary: "compacted-summary",
+          fromMessageId: messages[0].id,
+          toMessageId: messages[messages.length - 1].id
+        };
+      })
+      .compactAfter(1);
+    return session;
+  }
+
+  /** From now on, across resets: compaction as `configureSession` sets it. */
+  async compactAcrossResetsForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:compaction", true);
+  }
+
+  async compactionsForTest(): Promise<number> {
+    return this.ctx.storage.kv.get<number>("test:compactions") ?? 0;
+  }
+
+  // A stale window a test kept for this object, applied as each isolate
+  // constructs it (the window is a static of Think: the test puts it back).
+  private readonly _staleWindowApplied = ((): boolean => {
+    const ms = this.ctx.storage.kv.get<number>("test:stale-window");
+    if (ms === undefined) return false;
+    (
+      this.constructor as unknown as { submissionRecoveryStaleMs: number }
+    ).submissionRecoveryStaleMs = ms;
+    return true;
+  })();
+
+  /** The submission stale window from now on, across resets. */
+  async keepSubmissionStaleWindowForTest(ms: number | null): Promise<void> {
+    if (ms === null) this.ctx.storage.kv.delete("test:stale-window");
+    else this.ctx.storage.kv.put("test:stale-window", ms);
+    (
+      this.constructor as unknown as { submissionRecoveryStaleMs: number }
+    ).submissionRecoveryStaleMs = ms ?? 15 * 60 * 1000;
+  }
+
   // A test that resets the isolate can leave its config in storage: the
   // next isolate's recovery, which runs before any call, reads it here.
   override chatRecovery: ChatRecoveryConfig =
@@ -2206,7 +2428,7 @@ export class ThinkTestAgent extends Think {
   private _errorAttemptsRemaining: number | null = null;
   private _stripTextResponseForTest = false;
   private _stallAfterChunks: number | null = null;
-  /** A stall in the model itself, on both Thinks: parts sent, then calls left to stall. */
+  /** A stall in the model itself: parts sent, then calls left to stall. */
   private _modelStallForTest: { afterParts: number; calls: number } | null =
     null;
   // #1626 stall-recovery: when set, only the first N inferences stall (then the
@@ -2216,6 +2438,12 @@ export class ThinkTestAgent extends Think {
   // The stalling attempt streams only an internal final-answer tool call, which
   // persistence strips, before it hangs.
   private _stallWithFinalAnswerOnlyForTest = false;
+  private _finalAnswerCallsStalledForTest = 0;
+
+  /** Model calls that stalled after beginning the internal final-answer call. */
+  async finalAnswerCallsStalledForTest(): Promise<number> {
+    return this._finalAnswerCallsStalledForTest;
+  }
   private _streamChunkDelayMs: number | null = null;
   // Runs once, on the first inference that does not stall, before it yields
   // its `afterChunks`-th chunk.
@@ -2245,6 +2473,19 @@ export class ThinkTestAgent extends Think {
   private _stashInBeforeTurnForTest: string | undefined;
   private _turnIdentityLog: TurnIdentityLogEntry[] = [];
 
+  /** `continueLastTurn()` under the trigger the caller names. */
+  async continueAsForTest(trigger: TurnTrigger): Promise<string> {
+    return (await this.continueLastTurn(undefined, { trigger })).status;
+  }
+
+  /** The request the latest `onChatRecovery` was told of, across resets. */
+  async recoveryRequestForTest(): Promise<{
+    lastBody: Record<string, unknown> | null;
+    lastClientTools: string[] | null;
+  } | null> {
+    return this.ctx.storage.kv.get("test:recovery-request") ?? null;
+  }
+
   override async onChatRecovery(
     ctx: ChatRecoveryContext
   ): Promise<ChatRecoveryOptions> {
@@ -2252,6 +2493,10 @@ export class ThinkTestAgent extends Think {
       ...(this.ctx.storage.kv.get<unknown[]>(STORED_RECOVERY_CALLS_IDS) ?? []),
       { incidentId: ctx.incidentId, streamId: ctx.streamId }
     ]);
+    this.ctx.storage.kv.put("test:recovery-request", {
+      lastBody: ctx.lastBody ?? null,
+      lastClientTools: ctx.lastClientTools?.map((tool) => tool.name) ?? null
+    });
     this._recoveryCallsForTest.push({
       recoveryKind: ctx.recoveryKind,
       attempt: ctx.attempt,
@@ -2264,7 +2509,10 @@ export class ThinkTestAgent extends Think {
       streamId: ctx.streamId,
       calledAt: Date.now()
     });
-    if (this._recoveryHookForTest === "throw") {
+    if (
+      this._recoveryHookForTest === "throw" ||
+      this.ctx.storage.kv.get<boolean>("test:recovery-throws") === true
+    ) {
       throw new Error("recovery hook boom");
     }
     if (this._recoveryHookForTest === "throw-sql") {
@@ -2362,6 +2610,21 @@ export class ThinkTestAgent extends Think {
       }
     | undefined;
 
+  /**
+   * `cancelAgentToolRun` on the held run, awaited while its recovery still
+   * waits in `onChatRecovery`: what the run reads once the cancel returned.
+   */
+  async cancelHeldStalledRunForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+  }> {
+    const held = this._heldStalledRun;
+    if (!held) throw new Error("no held run");
+    await this.cancelAgentToolRun(held.runId, "stop");
+    const inspection = await this.inspectAgentToolRun(held.runId);
+    return { status: inspection?.status, error: inspection?.error };
+  }
+
   /** After the tab's cancel: let the held recovery go on, then report. */
   async finishStalledRunAfterTabCancelForTest(): Promise<{
     status: string | undefined;
@@ -2451,19 +2714,86 @@ export class ThinkTestAgent extends Think {
     }
   }
 
+  /**
+   * A run stalls and its recovery waits; another message is sent and waits
+   * behind it. The run is cancelled with `cancelAgentToolRun`: how the run
+   * ends, whether the other message was still answered, and the model calls
+   * made for the run after the cancel.
+   */
+  async cancelRecoveringRunBesideAnotherForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+    otherAnswered: boolean;
+    runModelCallsAfterCancel: number;
+  }> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const latch = { held: false, released, release };
+    this._recoveryLatchForTest = latch;
+    this._modelStallForTest = { afterParts: 2, calls: 1 };
+    this.chatStreamStallTimeoutMs = 50;
+    const runId = crypto.randomUUID();
+    try {
+      await this.startAgentToolRun("stall, then get cancelled", { runId });
+      const deadline = Date.now() + 10_000;
+      while (!latch.held && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!latch.held) throw new Error("the recovery never asked");
+      const other = this.saveMessages([
+        {
+          id: "other-message",
+          role: "user",
+          parts: [{ type: "text", text: "another question" }]
+        }
+      ]);
+      const callsAtCancel = this._modelPromptsForTest.length;
+      // The cancel is asked while the recovery waits, then the recovery
+      // is let go: whichever way the host orders the two, the run ends.
+      const cancelled = this.cancelAgentToolRun(runId, "cancelled");
+      latch.release();
+      await cancelled;
+      let inspection = await this.inspectAgentToolRun(runId);
+      while (
+        inspection?.status !== "completed" &&
+        inspection?.status !== "error" &&
+        inspection?.status !== "aborted" &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inspection = await this.inspectAgentToolRun(runId);
+      }
+      await other;
+      await this.waitUntilStable({ timeout: 5000 });
+      const asked = this.messages.findIndex(
+        (message) => message.id === "other-message"
+      );
+      const prompts = this._modelPromptsForTest.slice(callsAtCancel);
+      return {
+        status: inspection?.status,
+        error: inspection?.error,
+        otherAnswered:
+          asked !== -1 && this.messages[asked + 1]?.role === "assistant",
+        runModelCallsAfterCancel: prompts.filter(
+          (prompt) =>
+            !prompt.some((line) => String(line).includes("another question"))
+        ).length
+      };
+    } finally {
+      latch.release();
+      this._recoveryLatchForTest = null;
+      this._modelStallForTest = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
+  }
+
   override onChatError(error: unknown): unknown {
     const msg = error instanceof Error ? error.message : String(error);
     this._chatErrorLog.push(msg);
     return error;
   }
-
-  private _attachRaceInjection: { runId: string; body: string } | null = null;
-
-  private _progressInjection: {
-    runId: string;
-    progressBody: string;
-    milestoneBody: string;
-  } | null = null;
 
   /** Delay the next root-owned sub-agent send to expose routing races. */
   async delayNextSubAgentConnectionSendForTest(delayMs: number): Promise<void> {
@@ -2497,73 +2827,6 @@ export class ThinkTestAgent extends Think {
     this._streamChunkDelayMs = ms;
   }
 
-  /**
-   * #1589: arm a one-shot chunk injection that fires from inside
-   * `getAgentToolChunks` — i.e. AFTER the stored snapshot is read but (in the
-   * buggy ordering) BEFORE `tailAgentToolRun` attaches its live forwarder. This
-   * deterministically reproduces the drain↔register window a network-paced
-   * proxied remote stream (a sub-agent returning a remote
-   * `toUIMessageStreamResponse()`) hits constantly.
-   */
-  armAttachRaceInjectionForTest(runId: string, body: string): void {
-    this._attachRaceInjection = { runId, body };
-  }
-
-  /**
-   * Arm a one-shot injection of NON-stored progress + milestone frames (the
-   * `reportProgress` wire shape) that fire from inside `getAgentToolChunks`,
-   * while the parent is still in the stored-replay → live-forwarding handoff.
-   * Unlike a streamed chunk these are broadcast-only — no stored chunk_index —
-   * so they rely on the in-memory live sequence counter to be forwarded. Guards
-   * that they survive the handoff and reach the parent.
-   */
-  armProgressInjectionForTest(
-    runId: string,
-    progressBody: string,
-    milestoneBody: string
-  ): void {
-    this._progressInjection = { runId, progressBody, milestoneBody };
-  }
-
-  /** Persist a milestone the way `reportProgress({ milestone })` does. */
-  persistAgentToolMilestoneForTest(
-    runId: string,
-    name: string,
-    data: unknown
-  ): number {
-    return this["_agentToolRuns"].store.addMilestone(
-      runId,
-      name,
-      data,
-      Date.now()
-    );
-  }
-
-  /**
-   * Bounded-poll until the live child turn has bound its request id (written to
-   * the child-run row at turn start) and opened its resumable stream, so a test
-   * injection attributes (and, for a stored chunk, persists) exactly like a
-   * real streamed chunk. Returns null if the turn never came up in the window.
-   */
-  private async _waitForLiveTurnForTest(
-    runId: string
-  ): Promise<{ requestId: string; streamId: string } | null> {
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
-      const requestId =
-        this["_agentToolRuns"].store.read(runId)?.requestId ?? undefined;
-      if (requestId) {
-        const streamId =
-          this["_replyStreams"]
-            .getAllStreamMetadata()
-            .find((m) => m.request_id === requestId)?.id ?? undefined;
-        if (streamId) return { requestId, streamId };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    return null;
-  }
-
   private _failNextChunkRead = false;
 
   failNextAgentToolChunkReadForTest(): void {
@@ -2579,59 +2842,6 @@ export class ThinkTestAgent extends Think {
       throw new Error("chunk read failed");
     }
     const chunks = await super.getAgentToolChunks(runId, options);
-
-    const race = this._attachRaceInjection;
-    if (race && race.runId === runId) {
-      this._attachRaceInjection = null;
-      // Land a STORED + broadcast chunk in the drain↔register window. Runs
-      // INSIDE getAgentToolChunks — before tailAgentToolRun's post-drain
-      // forwarder registration in the buggy ordering — so it faithfully lands in
-      // the attach window. With the #1589 fix the forwarder is already attached,
-      // so the chunk is buffered and replayed in order instead of being dropped.
-      const live = await this._waitForLiveTurnForTest(runId);
-      if (live) {
-        this["_replyStreams"].storeChunk(live.streamId, race.body);
-        this["_replyStreams"].flushBuffer();
-        this.broadcast(
-          JSON.stringify({
-            type: "cf_agent_use_chat_response",
-            id: live.requestId,
-            body: race.body,
-            done: false
-          })
-        );
-      }
-    }
-
-    const progress = this._progressInjection;
-    if (progress && progress.runId === runId) {
-      this._progressInjection = null;
-      // Land NON-stored progress + milestone frames in the same window. These
-      // are broadcast-only (exactly like `reportProgress`): no stored
-      // chunk_index, so they depend on the in-memory live sequence to be
-      // forwarded. Sourcing the forward sequence from the stored chunk count
-      // would collide them with the last stored chunk and the tail's high-water
-      // dedupe would silently drop them — the regression this guards against.
-      const live = await this._waitForLiveTurnForTest(runId);
-      if (live) {
-        this.broadcast(
-          JSON.stringify({
-            type: "cf_agent_use_chat_response",
-            id: live.requestId,
-            body: progress.progressBody,
-            done: false
-          })
-        );
-        this.broadcast(
-          JSON.stringify({
-            type: "cf_agent_use_chat_response",
-            id: live.requestId,
-            body: progress.milestoneBody,
-            done: false
-          })
-        );
-      }
-    }
 
     return chunks;
   }
@@ -2651,463 +2861,6 @@ export class ThinkTestAgent extends Think {
         body: "unrelated turn failure"
       })
     );
-  }
-
-  /**
-   * #1575: simulate a DO restart mid-run — the in-memory request-id map is
-   * empty (wiped by the restart), but the child-run row persisted its
-   * `request_id` at turn start. `AgentToolRuns.runForRequest` must still attribute
-   * a frame to the run via the SQL fallback, and an unknown request resolves
-   * to null.
-   */
-  resolveAgentToolRunAfterRestartForTest(
-    runId: string,
-    requestId: string
-  ): { running: string | null; unknown: string | null } {
-    this["_agentToolRuns"].store.ensure();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs (run_id, request_id, status, started_at)
-      VALUES (${runId}, ${requestId}, 'running', ${Date.now()})
-    `;
-    // Cold in-memory map, as after a restart.
-    this["_agentToolRuns"].runsByRequestId.clear();
-    return {
-      running: this["_agentToolRuns"].runForRequest(requestId),
-      unknown: this["_agentToolRuns"].runForRequest("no-such-request")
-    };
-  }
-
-  /**
-   * Inspect a stale `running` child-run row (no live run, no recovery) with
-   * `reconcile: false`. Returns the reported and the stored status afterwards.
-   */
-  async inspectStaleRunReadOnlyForTest(): Promise<{
-    reported: string | undefined;
-    stored: string | undefined;
-  }> {
-    const runId = crypto.randomUUID();
-    this["_agentToolRuns"].store.ensure();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs (run_id, status, started_at)
-      VALUES (${runId}, 'running', ${Date.now()})
-    `;
-    const inspection = await this.inspectAgentToolRun(runId, {
-      reconcile: false
-    });
-    return {
-      reported: inspection?.status,
-      stored: this["_agentToolRuns"].store.read(runId)?.status
-    };
-  }
-
-  /**
-   * A child turn that streams error text, then an in-band error, and persists
-   * its assistant reply — but is "evicted" before `startAgentToolRun`'s
-   * finalizer seals the row `error`. Holds the finalizer at the point the turn
-   * returns, drops the run's in-memory state as an eviction would, then
-   * inspects (reconciling the stale `running` row).
-   */
-  async reconcileEvictedErroredRunForTest(): Promise<{
-    before: string | null;
-    assistantText: string;
-    inspection: Awaited<ReturnType<Think["inspectAgentToolRun"]>>;
-  }> {
-    const runId = crypto.randomUUID();
-    const self = this as unknown as {
-      _runProgrammaticMessagesTurn: (...args: unknown[]) => Promise<unknown>;
-    };
-    const original = self._runProgrammaticMessagesTurn;
-    let reached!: () => void;
-    let release!: () => void;
-    const reachedGate = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    self._runProgrammaticMessagesTurn = async (...args) => {
-      self._runProgrammaticMessagesTurn = original;
-      const result = await original.apply(this, args);
-      reached();
-      await released;
-      return result;
-    };
-    this._inBandErrorResponse = {
-      errorText: "model exploded",
-      textChunks: ["Sorry, something went wrong."]
-    };
-    try {
-      await this.startAgentToolRun("fail midway", { runId });
-      await reachedGate;
-      this["_agentToolRuns"].controllers.delete(runId);
-      this["_agentToolRuns"].lastErrors.delete(runId);
-      this["_agentToolRuns"].liveSequences.delete(runId);
-      this["_agentToolRuns"].preTurnAssistantIds.delete(runId);
-      this["_agentToolRuns"].runsByRequestId.clear();
-      const before = this["_agentToolRuns"].store.read(runId)?.status ?? null;
-      const assistantText = this.messages
-        .filter((message) => message.role === "assistant")
-        .flatMap((message) => message.parts)
-        .map((part) => (part.type === "text" ? part.text : ""))
-        .join("");
-      const inspection = await this.inspectAgentToolRun(runId);
-      return { before, assistantText, inspection };
-    } finally {
-      this._inBandErrorResponse = null;
-      release();
-    }
-  }
-
-  /**
-   * Post-restart cold-counter realign: seed a RUNNING run with a stored backlog
-   * 0..2, wipe the in-memory live sequence, tail after `afterSequence` (parent
-   * recovery passes the last stored index), then broadcast a new chunk. Returns
-   * the live counter after the drain and the forwarded chunk (null if dropped).
-   */
-  async coldCounterReattachForTest(afterSequence: number): Promise<{
-    liveSequenceAfterDrain: number | undefined;
-    postRestart: { sequence: number; body: string } | null;
-  }> {
-    const runId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    this["_agentToolRuns"].store.ensure();
-    const streamId = this["_replyStreams"].start(requestId);
-    const backlog = ["a", "b", "c"].map((delta) =>
-      JSON.stringify({ type: "text-delta", id: "t", delta })
-    );
-    for (const body of backlog) {
-      this["_replyStreams"].storeChunk(streamId, body);
-    }
-    this["_replyStreams"].flushBuffer();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, stream_id, status, started_at)
-      VALUES (${runId}, ${requestId}, ${streamId}, 'running', ${Date.now()})
-    `;
-    this["_agentToolRuns"].liveSequences.delete(runId);
-
-    const stream = (await this.tailAgentToolRun(runId, {
-      afterSequence
-    })) as unknown as ReadableStream<Uint8Array>;
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const readLine = async (timeoutMs: number): Promise<string | null> => {
-      const deadline = Date.now() + timeoutMs;
-      for (;;) {
-        const nl = buffer.indexOf("\n");
-        if (nl >= 0) {
-          const line = buffer.slice(0, nl);
-          buffer = buffer.slice(nl + 1);
-          if (line) return line;
-          continue;
-        }
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) return null;
-        const next = await Promise.race([
-          reader.read(),
-          new Promise<"timeout">((resolve) =>
-            setTimeout(() => resolve("timeout"), remaining)
-          )
-        ]);
-        if (next === "timeout" || next.done) return null;
-        buffer += decoder.decode(next.value, { stream: true });
-      }
-    };
-    for (let i = afterSequence + 1; i < backlog.length; i++) {
-      if ((await readLine(2000)) === null) break;
-    }
-    const deadline = Date.now() + 500;
-    while (
-      this["_agentToolRuns"].liveSequences.get(runId) !== backlog.length &&
-      Date.now() < deadline
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    const liveSequenceAfterDrain =
-      this["_agentToolRuns"].liveSequences.get(runId);
-
-    const postBody = JSON.stringify({
-      type: "text-delta",
-      id: "t",
-      delta: "post-restart"
-    });
-    this.broadcast(
-      JSON.stringify({
-        type: "cf_agent_use_chat_response",
-        id: requestId,
-        body: postBody,
-        done: false
-      })
-    );
-    const postLine = await readLine(500);
-    await reader.cancel();
-    return {
-      liveSequenceAfterDrain,
-      postRestart:
-        postLine === null
-          ? null
-          : (JSON.parse(postLine) as { sequence: number; body: string })
-    };
-  }
-
-  /**
-   * A warm run that streamed a chunk too large to store, then a tail
-   * re-attaching while a stored chunk is broadcast during its drain, followed
-   * by another oversized chunk and a stored one. Returns what the tail
-   * forwarded (oversized deltas summarized).
-   */
-  async skippedChunkReattachForTest(): Promise<
-    Array<{ sequence: number; delta: string; unstored: boolean }>
-  > {
-    const runId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    this["_agentToolRuns"].store.ensure();
-    const streamId = this["_replyStreams"].start(requestId);
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, stream_id, status, started_at)
-      VALUES (${runId}, ${requestId}, ${streamId}, 'running', ${Date.now()})
-    `;
-    this["_agentToolRuns"].liveSequences.set(runId, 0);
-    const broadcast = (body: string) =>
-      this.broadcast(
-        JSON.stringify({
-          type: "cf_agent_use_chat_response",
-          id: requestId,
-          body,
-          done: false
-        })
-      );
-    const send = (body: string) => {
-      this["_replyStreams"].storeChunk(streamId, body);
-      broadcast(body);
-    };
-    const delta = (value: string) =>
-      JSON.stringify({ type: "text-delta", id: "t", delta: value });
-    const oversized = delta("x".repeat(REPLAY_CHUNK_BYTES + 100_000));
-
-    send(delta("a"));
-    send(delta("b"));
-    send(oversized);
-    this["_replyStreams"].storeChunk(streamId, delta("c"));
-    this["_replyStreams"].flushBuffer();
-
-    const tail = this.tailAgentToolRun(runId, { afterSequence: -1 });
-    broadcast(delta("c"));
-    const reader = (
-      (await tail) as unknown as ReadableStream<Uint8Array>
-    ).getReader();
-    send(oversized);
-    send(delta("d"));
-
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const deadline = Date.now() + 500;
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      const next = await Promise.race([
-        reader.read(),
-        new Promise<"timeout">((resolve) =>
-          setTimeout(() => resolve("timeout"), remaining)
-        )
-      ]);
-      if (next === "timeout" || next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-    }
-    await reader.cancel();
-    this["_agentToolRuns"].liveSequences.delete(runId);
-    return buffer
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const chunk = JSON.parse(line) as AgentToolStoredChunk;
-        const { delta: value } = JSON.parse(chunk.body) as { delta: string };
-        return {
-          sequence: chunk.sequence,
-          delta: value.length > 10 ? "<oversized>" : value,
-          unstored: chunk.unstoredId !== undefined
-        };
-      });
-  }
-
-  /**
-   * A running run with a cold live counter (as after a restart) and a stored
-   * backlog 0..2, tailed while the recovered turn stores and broadcasts a new
-   * chunk after the drain read its snapshot. Returns the forwarded sequences
-   * and the new chunk (null if dropped).
-   */
-  async broadcastDuringDrainForTest(): Promise<{
-    drained: number[];
-    postRestart: { sequence: number; body: string } | null;
-  }> {
-    const runId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    this["_agentToolRuns"].store.ensure();
-    const streamId = this["_replyStreams"].start(requestId);
-    const backlog = ["a", "b", "c"].map((delta) =>
-      JSON.stringify({ type: "text-delta", id: "t", delta })
-    );
-    for (const body of backlog) {
-      this["_replyStreams"].storeChunk(streamId, body);
-    }
-    this["_replyStreams"].flushBuffer();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, stream_id, status, started_at)
-      VALUES (${runId}, ${requestId}, ${streamId}, 'running', ${Date.now()})
-    `;
-    this["_agentToolRuns"].liveSequences.delete(runId);
-
-    const self = this as unknown as {
-      getAgentToolChunks: (
-        runId: string,
-        options?: { afterSequence?: number }
-      ) => Promise<AgentToolStoredChunk[]>;
-    };
-    const original = self.getAgentToolChunks;
-    let reached!: () => void;
-    const afterSnapshot = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    self.getAgentToolChunks = async (id, options) => {
-      const chunks = await original.call(this, id, options);
-      reached();
-      await gate;
-      return chunks;
-    };
-
-    try {
-      const tail = this.tailAgentToolRun(runId, { afterSequence: -1 });
-      await afterSnapshot;
-      const postBody = JSON.stringify({
-        type: "text-delta",
-        id: "t",
-        delta: "post-restart"
-      });
-      this["_replyStreams"].storeChunk(streamId, postBody);
-      this.broadcast(
-        JSON.stringify({
-          type: "cf_agent_use_chat_response",
-          id: requestId,
-          body: postBody,
-          done: false
-        })
-      );
-      release();
-
-      const reader = (
-        (await tail) as unknown as ReadableStream<Uint8Array>
-      ).getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const deadline = Date.now() + 500;
-      for (;;) {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
-        const next = await Promise.race([
-          reader.read(),
-          new Promise<"timeout">((resolve) =>
-            setTimeout(() => resolve("timeout"), remaining)
-          )
-        ]);
-        if (next === "timeout" || next.done) break;
-        buffer += decoder.decode(next.value, { stream: true });
-      }
-      await reader.cancel();
-      const chunks = buffer
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { sequence: number; body: string });
-      return {
-        drained: chunks
-          .filter((chunk) => chunk.body !== postBody)
-          .map((chunk) => chunk.sequence),
-        postRestart: chunks.find((chunk) => chunk.body === postBody) ?? null
-      };
-    } finally {
-      release();
-      self.getAgentToolChunks = original;
-      this["_agentToolRuns"].liveSequences.delete(runId);
-    }
-  }
-
-  /**
-   * A warm run that already broadcast a progress frame, then a tail attaching
-   * while a progress frame and a chunk (stored before the attach) are
-   * broadcast during its drain. Returns every body the tail forwarded.
-   */
-  async progressDuringDrainForTest(): Promise<string[]> {
-    const runId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    this["_agentToolRuns"].store.ensure();
-    const streamId = this["_replyStreams"].start(requestId);
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, stream_id, status, started_at)
-      VALUES (${runId}, ${requestId}, ${streamId}, 'running', ${Date.now()})
-    `;
-    this["_agentToolRuns"].liveSequences.set(runId, 0);
-    const broadcast = (body: string) =>
-      this.broadcast(
-        JSON.stringify({
-          type: "cf_agent_use_chat_response",
-          id: requestId,
-          body,
-          done: false
-        })
-      );
-    const progress = (message: string) =>
-      JSON.stringify({
-        type: "data-agent-progress",
-        transient: true,
-        data: { message }
-      });
-
-    const stored = ["a", "b", "c"].map((delta) =>
-      JSON.stringify({ type: "text-delta", id: "t", delta })
-    );
-    for (const body of stored.slice(0, 2)) {
-      this["_replyStreams"].storeChunk(streamId, body);
-      broadcast(body);
-    }
-    broadcast(progress("before-attach"));
-    this["_replyStreams"].storeChunk(streamId, stored[2]);
-    this["_replyStreams"].flushBuffer();
-
-    const tail = this.tailAgentToolRun(runId, { afterSequence: -1 });
-    broadcast(progress("during-drain"));
-    broadcast(stored[2]);
-    const reader = (
-      (await tail) as unknown as ReadableStream<Uint8Array>
-    ).getReader();
-
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const deadline = Date.now() + 500;
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      const next = await Promise.race([
-        reader.read(),
-        new Promise<"timeout">((resolve) =>
-          setTimeout(() => resolve("timeout"), remaining)
-        )
-      ]);
-      if (next === "timeout" || next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-    }
-    await reader.cancel();
-    this["_agentToolRuns"].liveSequences.delete(runId);
-    return buffer
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => (JSON.parse(line) as { body: string }).body);
   }
 
   private _beforeTurnLog: Array<{
@@ -3153,6 +2906,8 @@ export class ThinkTestAgent extends Think {
   private _stepConfigOverride: StepConfig | null = null;
   private _beforeStepAsyncDelayMs = 0;
   private _beforeStepGate: Promise<void> | null = null;
+  /** Called when a turn parks in the armed `beforeStep` gate. */
+  private _onBeforeStepEntered: (() => void) | undefined;
   private _releaseBeforeStepGate: (() => void) | null = null;
   private _beforeStepGateEntered = false;
   private _lastModelCallSettings: CapturedModelCallSettings | null = null;
@@ -3280,6 +3035,32 @@ export class ThinkTestAgent extends Think {
     return this._agentToolOutputForTest.get(runId);
   }
 
+  private _appShapesAgentToolRuns = false;
+
+  /** From now on this app shapes an agent-tool run's input message and summary itself. */
+  async shapeAgentToolRunsForTest(): Promise<void> {
+    this._appShapesAgentToolRuns = true;
+  }
+
+  protected override formatAgentToolInput(input: unknown): UIMessage {
+    const message = super.formatAgentToolInput(input);
+    if (!this._appShapesAgentToolRuns) return message;
+    return {
+      ...message,
+      parts: [{ type: "text", text: `APP INPUT: ${JSON.stringify(input)}` }]
+    };
+  }
+
+  protected override getAgentToolSummary(
+    runId: string,
+    output: unknown
+  ): string {
+    if (!this._appShapesAgentToolRuns) {
+      return super.getAgentToolSummary(runId, output);
+    }
+    return `APP SUMMARY of ${runId}`;
+  }
+
   private _agentErrorLog: string[] = [];
 
   override onError(connection: Connection, error: unknown): void;
@@ -3340,12 +3121,55 @@ export class ThinkTestAgent extends Think {
       }
       return;
     }
+    // A test can keep the recovery's turn from starting until it lets go;
+    // a recovery that arrived (from its schedule) while held is counted.
+    if (this._recoveryTurnGateForTest) {
+      this._recoveryContinuesHeldForTest += 1;
+      await this._recoveryTurnGateForTest;
+    }
     return super._chatRecoveryContinue(data);
+  }
+
+  private _recoveryTurnGateForTest: Promise<void> | null = null;
+  private _recoveryContinuesHeldForTest = 0;
+
+  private _beforeTurnHoldForTest:
+    | { entered: boolean; release: () => void; released: Promise<void> }
+    | undefined;
+
+  /** Hold the next turn in its `beforeTurn` until released. */
+  async holdBeforeTurnForTest(): Promise<void> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._beforeTurnHoldForTest = { entered: false, release, released };
+  }
+
+  /** Whether the held turn has reached its `beforeTurn`. */
+  async beforeTurnHeldForTest(): Promise<boolean> {
+    return this._beforeTurnHoldForTest?.entered ?? false;
+  }
+
+  /** Let the held `beforeTurn` go on, and hold no later one. */
+  async releaseBeforeTurnForTest(): Promise<void> {
+    this._beforeTurnHoldForTest?.release();
+    this._beforeTurnHoldForTest = undefined;
+  }
+
+  /** The status of a request's run, or null when it has none. */
+  async runStatusForTest(requestId: string): Promise<string | null> {
+    return this.tasks.peek(requestId)?.status ?? null;
   }
 
   override beforeTurn(
     ctx: TurnContext
   ): TurnConfig | void | Promise<TurnConfig | void> {
+    const setupHold = this._beforeTurnHoldForTest;
+    if (setupHold && !setupHold.entered) {
+      setupHold.entered = true;
+      return setupHold.released.then(() => undefined);
+    }
     if (this._probeAttemptFromTurn) {
       this._probeAttemptFromTurn = false;
       const runId = `probe-attempt-${crypto.randomUUID()}`;
@@ -3444,7 +3268,7 @@ export class ThinkTestAgent extends Think {
     return this._responseLog.map((response) => response.requestId);
   }
 
-  async getActiveTurnForTest(): Promise<ActiveTurn | null> {
+  async getActiveTurnForTest(): Promise<Think["activeTurn"] | null> {
     return this.activeTurn ?? null;
   }
 
@@ -3489,6 +3313,48 @@ export class ThinkTestAgent extends Think {
     }
   }
 
+  /**
+   * Run a turn on a model whose first `failures` calls fail as an overloaded
+   * provider does (a retryable API error), with `maxRetries` as `beforeTurn`
+   * returns it. Reports how many times the model was called.
+   */
+  async testChatWithRetryableFailuresForTest(
+    failures: number,
+    maxRetries: number
+  ): Promise<{ calls: number; done: boolean }> {
+    const answering = createMockModel("answered after the provider recovered");
+    let calls = 0;
+    // SAFETY: the mock is a provider model object; only its stream call is wrapped.
+    const inner = answering as unknown as {
+      doStream(options: unknown): Promise<unknown>;
+    };
+    const model = {
+      ...inner,
+      doStream(options: unknown) {
+        calls += 1;
+        if (calls <= failures) {
+          return Promise.reject(
+            new APICallError({
+              message: "Overloaded",
+              url: "https://provider.test/v1/chat",
+              requestBodyValues: {},
+              statusCode: 529,
+              isRetryable: true
+            })
+          );
+        }
+        return inner.doStream(options);
+      }
+    } as unknown as LanguageModel;
+    this._turnConfigOverride = { model, maxRetries };
+    try {
+      const result = await this.testChat("answer when the provider recovers");
+      return { calls, done: result.done };
+    } finally {
+      this._turnConfigOverride = null;
+    }
+  }
+
   async resolveModelWithAsyncGatewayForTest(): Promise<string> {
     const gateway = Promise.resolve({ id: "async" });
     this.getGateway = () => gateway as unknown as GatewayOptions;
@@ -3522,7 +3388,12 @@ export class ThinkTestAgent extends Think {
       return continuation ? { ...stamp, ...continuationMetadata } : stamp;
     };
     try {
-      const result = await this.testChatWithStallThenRecover(3, 50);
+      // The watchdog is well above the time a loaded machine takes to
+      // deliver the first chunks: a stall that fires before them is a retry
+      // of the question, not the continuation this test is about.
+      const result = await this.testChatWithStallThenRecover(3, 500);
+      // The continuation has ended before its writer calls are read.
+      await this.waitUntilStable({ timeout: 8_000 });
       const assistant = (await this.getMessages()).filter(
         (message) => message.role === "assistant"
       );
@@ -3571,6 +3442,16 @@ export class ThinkTestAgent extends Think {
   }
 
   /** Whether `resolveModel` returns a `LanguageModel` object unchanged. */
+  /** The model id a bare `resolveModel()` gives, and `getModel()`'s own. */
+  async resolveModelDefaultsToGetModelForTest(): Promise<[string, string]> {
+    const idOf = (model: LanguageModel) =>
+      typeof model === "string" ? model : model.modelId;
+    return [
+      idOf(this.resolveModel()),
+      idOf(this.resolveModel(this.getModel()))
+    ];
+  }
+
   async resolveModelPassesThroughObjectForTest(): Promise<boolean> {
     const model = createMockModel("pass-through");
     return this.resolveModel(model) === model;
@@ -3728,34 +3609,6 @@ export class ThinkTestAgent extends Think {
     return this.getMessages();
   }
 
-  /**
-   * Queue continuations, in order, behind a held turn so none of them starts
-   * before the last is admitted.
-   */
-  async runQueuedContinuationsForTest(
-    channels: Array<string | undefined>
-  ): Promise<void> {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const queue = (
-      this as unknown as {
-        _turnQueue: {
-          enqueue(id: string, fn: () => Promise<void>): Promise<unknown>;
-        };
-      }
-    )._turnQueue;
-    const blocker = queue.enqueue(crypto.randomUUID(), () => gate);
-    const runs: Promise<unknown>[] = [];
-    for (const channel of channels) {
-      runs.push(this.continueLastTurn(undefined, { channel }));
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    release();
-    await Promise.all([blocker, ...runs]);
-  }
-
   /** Start continuations, in order, without waiting for any to finish. */
   async runConcurrentContinuationsForTest(
     channels: Array<string | undefined>
@@ -3775,6 +3628,11 @@ export class ThinkTestAgent extends Think {
     this._capturedTurnChannels = [];
   }
 
+  /** What `onError` has heard, in order. */
+  async agentErrorsForTest(): Promise<string[]> {
+    return [...this._agentErrorLog];
+  }
+
   /** Make `beforeTurn` throw for turns on `channel` (null disables). */
   async setBeforeTurnThrowChannelForTest(
     channel: string | null
@@ -3784,6 +3642,109 @@ export class ThinkTestAgent extends Think {
 
   async setTurnConfigOverride(config: TurnConfig | null): Promise<void> {
     this._turnConfigOverride = config;
+  }
+
+  /** Tool names `beforeToolCall` and `afterToolCall` saw, while set. */
+  private _toolHookCalls: string[] | undefined;
+
+  override beforeToolCall(ctx: ToolCallContext): void {
+    this._toolHookCalls?.push(`before:${ctx.toolName}`);
+  }
+
+  override afterToolCall(ctx: ToolCallResultContext): void {
+    this._toolHookCalls?.push(`after:${ctx.toolName}`);
+  }
+
+  async testBeforeTurnToolsForTest(): Promise<{
+    runs: number;
+    offered: string[][];
+    hooks: string[];
+  }> {
+    let runs = 0;
+    const offered: string[][] = [];
+    const hooks: string[] = [];
+    this._toolHookCalls = hooks;
+    const inner = createToolCallingMockModel() as unknown as {
+      doStream(options: Record<string, unknown>): Promise<unknown>;
+    };
+    this._turnConfigOverride = {
+      model: {
+        ...inner,
+        doStream(options: Record<string, unknown>) {
+          offered.push(
+            ((options.tools ?? []) as { name: string }[]).map(
+              (entry) => entry.name
+            )
+          );
+          return inner.doStream(options);
+        }
+      } as unknown as LanguageModel,
+      tools: {
+        echo: tool({
+          inputSchema: z.object({ message: z.string() }),
+          execute: async ({ message }) => {
+            runs++;
+            return message;
+          }
+        })
+      }
+    };
+    try {
+      await this.testChat("Use the turn tool");
+      return { runs, offered, hooks };
+    } finally {
+      this._turnConfigOverride = null;
+      this._toolHookCalls = undefined;
+    }
+  }
+
+  /**
+   * A turn whose `beforeTurn` rewrites the prompt and gives a tool with its
+   * own formatter: each model call's tool results, as sent.
+   */
+  async testBeforeTurnToolFormatterForTest(): Promise<string[][]> {
+    const results: string[][] = [];
+    const inner = createToolCallingMockModel() as unknown as {
+      doStream(options: Record<string, unknown>): Promise<unknown>;
+    };
+    this._turnConfigOverride = {
+      model: {
+        ...inner,
+        doStream(options: Record<string, unknown>) {
+          const prompt = (options.prompt ?? []) as {
+            role: string;
+            content: unknown;
+          }[];
+          results.push(
+            prompt
+              .filter((message) => message.role === "tool")
+              .flatMap((message) =>
+                (message.content as { output?: unknown }[]).map((part) =>
+                  JSON.stringify(part.output)
+                )
+              )
+          );
+          return inner.doStream(options);
+        }
+      } as unknown as LanguageModel,
+      messages: [{ role: "user", content: "Use the turn tool" }],
+      tools: {
+        echo: tool({
+          inputSchema: z.object({ message: z.string() }),
+          execute: async ({ message }) => ({ said: message }),
+          toModelOutput: ({ output }) => ({
+            type: "text",
+            value: `formatted ${output.said}`
+          })
+        })
+      }
+    };
+    try {
+      await this.testChat("Use the turn tool");
+      return results;
+    } finally {
+      this._turnConfigOverride = null;
+    }
   }
 
   async setSendReasoningDefault(sendReasoning: boolean): Promise<void> {
@@ -3893,13 +3854,38 @@ export class ThinkTestAgent extends Think {
     }
     if (this._beforeStepGate) {
       this._beforeStepGateEntered = true;
+      this._onBeforeStepEntered?.();
       await this._beforeStepGate;
+    }
+    if (this.ctx.storage.kv.get<boolean>("test:wait-for-release") === true) {
+      if (!this.recoveredTurnReleased) {
+        this.recoveredTurnHeld = true;
+        await new Promise<void>((resolve) => {
+          this.onRecoveredTurnReleased = resolve;
+        });
+      }
+      this.ctx.storage.kv.delete("test:wait-for-release");
+    }
+    if (this.ctx.storage.kv.get<boolean>("test:wait-for-tail") === true) {
+      if (!this.tailOpened) {
+        await new Promise<void>((resolve) => {
+          this.onTailOpened = resolve;
+        });
+      }
+      this.ctx.storage.kv.delete("test:wait-for-tail");
     }
     if (this._stepConfigOverride) return this._stepConfigOverride;
   }
 
   async setStepConfigOverride(config: StepConfig | null): Promise<void> {
     this._stepConfigOverride = config;
+  }
+
+  /** Every step's `beforeStep` returns these provider options. */
+  async setStepProviderOptionsForTest(
+    providerOptions: Record<string, Record<string, string | number>>
+  ): Promise<void> {
+    this._stepConfigOverride = { providerOptions };
   }
 
   async setStepModelOverride(response: string): Promise<void> {
@@ -3925,6 +3911,44 @@ export class ThinkTestAgent extends Think {
   /** Whether a turn is currently parked inside the armed `beforeStep` gate. */
   async hasEnteredBeforeStepForTest(): Promise<boolean> {
     return this._beforeStepGateEntered;
+  }
+
+  /**
+   * One `saveMessages` turn stopped through its public `signal`: before it
+   * starts, or once its message is stored (parked before its model step).
+   * Its status, and how many messages the chat holds after it.
+   */
+  async saveMessagesStoppedForTest(
+    when: "before" | "after-store"
+  ): Promise<{ status: string; stored: number }> {
+    const controller = new AbortController();
+    if (when === "before") controller.abort(new Error("stopped before"));
+    else await this.holdBeforeStepForTest();
+    const turn = this.saveMessages(
+      [
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "Stop me" }]
+        }
+      ],
+      { signal: controller.signal }
+    );
+    if (when === "after-store") {
+      if (!this._beforeStepGateEntered) {
+        await new Promise<void>((resolve) => {
+          this._onBeforeStepEntered = resolve;
+        });
+      }
+      this._onBeforeStepEntered = undefined;
+      controller.abort(new Error("stopped after the message was stored"));
+      await this.releaseBeforeStepForTest();
+    }
+    const result = await turn;
+    return {
+      status: result.status,
+      stored: (await this.getMessages()).length
+    };
   }
 
   /** Release the parked turn (and disarm the gate for later steps). */
@@ -3995,6 +4019,13 @@ export class ThinkTestAgent extends Think {
     return this._modelPromptsForTest;
   }
 
+  private _modelPromptToolNamesForTest: string[][] = [];
+
+  /** The tools each model call's prompt names, oldest call first. */
+  async getModelPromptToolNamesForTest(): Promise<string[][]> {
+    return this._modelPromptToolNamesForTest;
+  }
+
   async getBeforeStepLog(): Promise<
     Array<{
       stepNumber: number;
@@ -4008,252 +4039,6 @@ export class ThinkTestAgent extends Think {
 
   async getChunkCount(): Promise<number> {
     return this._chunkCount;
-  }
-
-  protected override _transformInferenceResult(
-    result: StreamableResult
-  ): StreamableResult {
-    if (
-      !this._errorConfig &&
-      !this._stripTextResponseForTest &&
-      this._stallAfterChunks == null &&
-      this._streamChunkDelayMs == null &&
-      this._midStreamHookForTest == null
-    )
-      return result;
-
-    let config = this._errorConfig;
-    if (config && this._errorAttemptsRemaining != null) {
-      if (this._errorAttemptsRemaining > 0) {
-        this._errorAttemptsRemaining--;
-      } else {
-        config = null;
-      }
-    }
-    const stripText = this._stripTextResponseForTest;
-    // Per-inference stall gating: if attempt-limited (#1626), only stall while
-    // attempts remain (decrement here so the continuation inference streams).
-    let willStall = this._stallAfterChunks != null;
-    if (willStall && this._stallAttemptsRemaining != null) {
-      if (this._stallAttemptsRemaining > 0) {
-        this._stallAttemptsRemaining--;
-      } else {
-        willStall = false;
-      }
-    }
-    const stallAfter = willStall ? this._stallAfterChunks : null;
-    const stallPrefix: unknown[] =
-      willStall && this._stallWithFinalAnswerOnlyForTest
-        ? [
-            { type: "start" },
-            {
-              type: "tool-input-start",
-              toolCallId: "final-answer-1",
-              toolName: "think_final_answer"
-            }
-          ]
-        : [];
-    const chunkDelayMs = this._streamChunkDelayMs;
-    const abortAll = () => this.cancelAllChats();
-    let midStreamHook = willStall ? null : this._midStreamHookForTest;
-    if (midStreamHook) this._midStreamHookForTest = null;
-
-    return {
-      toUIMessageStream(options?: {
-        sendReasoning?: boolean;
-        onError?: (error: unknown) => string;
-      }) {
-        // `StreamableResult.toUIMessageStream()` returns an `AsyncIterable`
-        // (not a `ReadableStream`), so consume it via its async iterator
-        // rather than `getReader()`.
-        const iterator = (
-          result.toUIMessageStream(options) as AsyncIterable<unknown>
-        )[Symbol.asyncIterator]();
-        let chunkCount = 0;
-        let shouldThrow = false;
-        let erroredInStream = false;
-
-        const wrapped: AsyncIterable<unknown> = {
-          [Symbol.asyncIterator]() {
-            return {
-              async next() {
-                const prefix = stallPrefix.shift();
-                if (prefix !== undefined) {
-                  return { done: false as const, value: prefix };
-                }
-                // Simulate a parked/hung provider: emit `stallAfter` chunks,
-                // then never resolve. The stall watchdog must abort the turn.
-                if (stallAfter != null && chunkCount >= stallAfter) {
-                  return new Promise<IteratorResult<unknown>>(() => {});
-                }
-                // Simulate a slow-but-steady stream: each chunk arrives after a
-                // delay. With a watchdog timeout larger than the delay, the
-                // watchdog must reset on every chunk and never fire.
-                if (chunkDelayMs != null) {
-                  await new Promise((r) => setTimeout(r, chunkDelayMs));
-                }
-                if (erroredInStream) {
-                  return { done: true as const, value: undefined };
-                }
-                while (true) {
-                  if (shouldThrow && config) {
-                    await iterator.return?.();
-                    if (config.abortFirst) abortAll();
-                    if (config.inStream) {
-                      erroredInStream = true;
-                      const errorText =
-                        config.error === undefined
-                          ? config.message
-                          : (options?.onError?.(config.error) ??
-                            config.message);
-                      return {
-                        done: false as const,
-                        value: { type: "error", errorText }
-                      };
-                    }
-                    throw (
-                      config.error ?? new SimulatedChatError(config.message)
-                    );
-                  }
-                  const { done, value } = await iterator.next();
-                  if (done) return { done: true as const, value: undefined };
-                  // Count from the first chunk of content. A reply cut off
-                  // before it has any (after `start` and `start-step` alone)
-                  // holds nothing and is not stored, and these tests are
-                  // about a partial reply that is.
-                  const type = (value as { type?: string } | null)?.type;
-                  if (type !== "start" && type !== "start-step") chunkCount++;
-                  if (
-                    midStreamHook &&
-                    chunkCount === midStreamHook.afterChunks
-                  ) {
-                    const { run } = midStreamHook;
-                    midStreamHook = null;
-                    await run();
-                  }
-                  if (config && chunkCount >= config.afterChunks) {
-                    shouldThrow = true;
-                  }
-                  if (
-                    stripText &&
-                    value != null &&
-                    typeof value === "object" &&
-                    "type" in value &&
-                    (value.type === "text-start" ||
-                      value.type === "text-delta" ||
-                      value.type === "text-end")
-                  ) {
-                    continue;
-                  }
-                  return { done: false as const, value };
-                }
-              },
-              async return() {
-                await iterator.return?.();
-                return { done: true as const, value: undefined };
-              }
-            };
-          }
-        };
-
-        return wrapped;
-      }
-    };
-  }
-
-  // ── Test-specific public methods ───────────────────────────────
-  // These are callable via DurableObject RPC stubs (no @callable needed).
-
-  /**
-   * Simulate an in-flight resumable stream without actually running a
-   * turn. Used by the `onConnect` broadcast regression tests — the
-   * suspended state lets a fresh WebSocket observe what the server
-   * sends on connect mid-stream.
-   */
-  async testStartResumableStream(requestId: string): Promise<string> {
-    return this._replyStreams.start(requestId);
-  }
-
-  async testStoreResumableChunk(streamId: string, body: string): Promise<void> {
-    this._replyStreams.storeChunk(streamId, body);
-    this._replyStreams.flushBuffer();
-  }
-
-  /**
-   * Offer a live stream to the connection, which never ACKs, then end the
-   * stream with `close` and broadcast its done frame on the chat channel.
-   */
-  async testEndStreamOfferedWithoutAck(
-    requestId: string,
-    close: "finish" | "complete" | "error"
-  ): Promise<void> {
-    const streamId = this._replyStreams.start(requestId);
-    const [connection] = [...this.getConnections()];
-    if (!connection) {
-      throw new Error(
-        "ThinkTestAgent.testEndStreamOfferedWithoutAck requires a connection"
-      );
-    }
-    // SAFETY: This test-only method drives Think's private resume and
-    // broadcast paths with a real connection returned by this Agent instance.
-    const internals = this as unknown as {
-      _resumeHandshake(): {
-        notifyStreamResuming(connection: Connection): void;
-      };
-      _frames: { broadcast(message: Record<string, unknown>): void };
-    };
-    internals._resumeHandshake().notifyStreamResuming(connection);
-    if (close === "finish") {
-      this["_replyStreams"].finish(streamId);
-      this._replyStreams.finalizePending();
-    } else if (close === "complete") {
-      this["_replyStreams"].complete(streamId);
-    } else {
-      this["_replyStreams"].error(streamId);
-    }
-    internals._frames.broadcast({
-      type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-      id: requestId,
-      done: true,
-      body: ""
-    });
-  }
-
-  /** Emit the real resume notification followed by a terminal broadcast. */
-  async testSendStreamResumingBeforeTerminal(requestId: string): Promise<void> {
-    const streamId = this._replyStreams.start(requestId);
-    const [connection] = [...this.getConnections()];
-    if (!connection) {
-      throw new Error(
-        "ThinkTestAgent.testSendStreamResumingBeforeTerminal requires a connection"
-      );
-    }
-
-    // SAFETY: This test-only method drives Think's private resume path with a
-    // real connection returned by this Agent instance.
-    (
-      this as unknown as {
-        _resumeHandshake(): {
-          notifyStreamResuming(connection: Connection): void;
-        };
-      }
-    )
-      ._resumeHandshake()
-      .notifyStreamResuming(connection);
-    this._replyStreams.complete(streamId);
-    this.broadcast(
-      JSON.stringify({
-        type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-        id: requestId,
-        done: true,
-        body: ""
-      })
-    );
-  }
-
-  /** Pair with `testStartResumableStream` — clean up the simulated stream. */
-  async testCompleteResumableStream(streamId: string): Promise<void> {
-    this._replyStreams.complete(streamId);
   }
 
   /**
@@ -4273,32 +4058,6 @@ export class ThinkTestAgent extends Think {
     )._recordTerminalChatStatus("interrupted", requestId, body);
   }
 
-  /**
-   * Stand in for a child restarted mid-run (#2298): a persisted in-flight
-   * agent-tool run with empty in-memory state, rebound to a recovery turn's
-   * request id, whose chunk is then broadcast.
-   */
-  async broadcastRecoveredAgentToolChunkForTest(
-    eventDelivery: "full" | "terminal"
-  ): Promise<void> {
-    this["_agentToolRuns"].store.ensure();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, status, started_at, event_delivery)
-      VALUES (${crypto.randomUUID()}, 'pre-restart', 'running', ${Date.now()},
-        ${eventDelivery === "terminal" ? "terminal" : null})
-    `;
-    this["_agentToolRuns"].rebind("recovered-request", "pre-restart");
-    this.broadcast(
-      JSON.stringify({
-        type: "cf_agent_use_chat_response",
-        id: "recovered-request",
-        body: JSON.stringify({ type: "text-delta", id: "t", delta: "hi" }),
-        done: false
-      })
-    );
-  }
-
   /** Read the durable terminal record (#1645) so a test can assert it is
    *  cleared when the conversation is cleared. */
   async getPendingChatTerminalForTest(): Promise<{
@@ -4312,15 +4071,6 @@ export class ThinkTestAgent extends Think {
     );
   }
 
-  async getLatestStreamStatusForTest(): Promise<string | null> {
-    return this._replyStreams.getAllStreamMetadata()[0]?.status ?? null;
-  }
-
-  /** Store a `think_config` value, as an earlier isolate would have. */
-  async seedThinkConfigRowForTest(key: string, value: string): Promise<void> {
-    this["_cfConfig"].set(key, value);
-  }
-
   /** A raw `think_config` value, or null when no row holds the key. */
   async thinkConfigRowForTest(key: string): Promise<string | null> {
     const rows = this.sql<{ value: string }>`
@@ -4330,7 +4080,7 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
-   * Recovery as an app sees it, on both Thinks: the model stalls on its
+   * Recovery as an app sees it: the model stalls on its
    * first `stalledCalls` calls after `afterParts` parts, the turn runs, and
    * the agent is waited on until it is stable. Only public API is read.
    */
@@ -4415,6 +4165,37 @@ export class ThinkTestAgent extends Think {
    * as long as the agent lives; then ask once. Read the ids with
    * {@link recoveryIdsForTest}.
    */
+  /**
+   * The model's next call goes silent after `afterParts` parts, and the
+   * stall watchdog is armed: for a turn a test starts itself, over a socket.
+   */
+  async armModelStallForTest(
+    afterParts: number,
+    timeoutMs: number
+  ): Promise<void> {
+    this._modelStallForTest = { afterParts, calls: 1 };
+    this.chatStreamStallTimeoutMs = timeoutMs;
+    this._recoveryCallsForTest = [];
+  }
+
+  /**
+   * Every model call from now on stalls after two parts, and recovery
+   * gives up after `maxAttempts` with `terminalMessage`.
+   */
+  async armStallUntilGivenUpForTest(
+    maxAttempts: number,
+    terminalMessage: string
+  ): Promise<void> {
+    this._modelStallForTest = { afterParts: 2, calls: 1000 };
+    this.chatStreamStallTimeoutMs = 50;
+    this.chatRecovery = { maxAttempts, terminalMessage };
+  }
+
+  /** How many armed stalls the model has not gone through yet. */
+  async modelStallsLeftForTest(): Promise<number> {
+    return this._modelStallForTest?.calls ?? 0;
+  }
+
   async armGiveUpForTest(maxAttempts: number): Promise<void> {
     this._modelStallForTest = { afterParts: 2, calls: 1000 };
     this.chatStreamStallTimeoutMs = 50;
@@ -4452,6 +4233,52 @@ export class ThinkTestAgent extends Think {
       hooks: this.ctx.storage.kv.get(STORED_RECOVERY_IDS) ?? [],
       onChatRecovery: this.ctx.storage.kv.get(STORED_RECOVERY_CALLS_IDS) ?? []
     };
+  }
+
+  /**
+   * `chat()` over a model whose first call stalls after `afterChunks`
+   * chunks: what the caller's callback heard, and the reply as stored once
+   * the turn has ended. Reads nothing of the turn's inner state.
+   */
+  async testChatStalledOnce(
+    afterChunks: number,
+    timeoutMs: number
+  ): Promise<{
+    interruptedCalls: number;
+    done: boolean;
+    error: string | undefined;
+    /** Chunk types the callback was sent, in order. */
+    heard: string[];
+    assistantMessages: number;
+    finalAssistantText: string;
+  }> {
+    this._stallAfterChunks = afterChunks;
+    this._stallAttemptsRemaining = 1;
+    this.chatStreamStallTimeoutMs = timeoutMs;
+    try {
+      const first = await this.testChat("stall once, then answer");
+      await this.waitUntilStable({ timeout: 10_000 });
+      const assistant = (await this.getMessages()).filter(
+        (m) => m.role === "assistant"
+      );
+      return {
+        interruptedCalls: first.interruptedCalls,
+        done: first.done,
+        error: first.error,
+        heard: first.events.map(
+          (json) => (JSON.parse(json) as { type: string }).type
+        ),
+        assistantMessages: assistant.length,
+        finalAssistantText: (assistant.at(-1)?.parts ?? [])
+          .filter((p): p is { type: "text"; text: string } => p.type === "text")
+          .map((p) => p.text)
+          .join("")
+      };
+    } finally {
+      this._stallAfterChunks = null;
+      this._stallAttemptsRemaining = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
   }
 
   async testChat(message: string): Promise<TestChatResult> {
@@ -4503,11 +4330,7 @@ export class ThinkTestAgent extends Think {
   }
 
   private async _waitForTurnQueueIdleForTest(): Promise<void> {
-    // The harness-backed Think (`pnpm test:harness`) has no turn queue: its
-    // programmatic turns have ended when their calls return.
-    await (
-      this as unknown as { _turnQueue?: { waitForIdle(): Promise<void> } }
-    )._turnQueue?.waitForIdle();
+    await waitForThinkIdleForTest(this);
   }
 
   /** Start an RPC turn and park it inside `beforeStep`. */
@@ -4689,8 +4512,8 @@ export class ThinkTestAgent extends Think {
   /** Stream the next turns slowly, one chunk every `delayMs`. */
   #runReads = 0;
   /**
-   * Count the reads of an operation's state on the harness, if this agent
-   * has one (the harness-backed Think): a tail that spins reads it in a loop.
+   * Count the reads of an operation's state on the harness: a tail that
+   * spins reads it in a loop.
    */
   async countRunReadsForTest(): Promise<void> {
     const harness = (this as unknown as { harness?: Record<string, unknown> })
@@ -4709,6 +4532,51 @@ export class ThinkTestAgent extends Think {
   async useSlowModelForTest(chunks: string[], delayMs: number): Promise<void> {
     this._turnConfigOverride = {
       model: createDelayedMultiChunkMockModel(chunks, delayMs)
+    };
+  }
+
+  private _slowModelHold: ChunkHoldForTest | null = null;
+
+  /**
+   * As {@link useSlowModelForTest}, but the reply stops after its first
+   * `after` chunks until the isolate resets: a reset then always cuts it
+   * off there.
+   */
+  async useSlowModelHeldAfterForTest(
+    chunks: string[],
+    delayMs: number,
+    after: number
+  ): Promise<void> {
+    this._slowModelHold = {
+      after,
+      reached: false,
+      released: new Promise<void>(() => {}),
+      open: () => {}
+    };
+    this._turnConfigOverride = {
+      model: createDelayedMultiChunkMockModel(
+        chunks,
+        delayMs,
+        this._slowModelHold
+      )
+    };
+  }
+
+  /** Whether the {@link useSlowModelHeldAfterForTest} reply has stopped. */
+  async slowModelHeldForTest(): Promise<boolean> {
+    return this._slowModelHold?.reached === true;
+  }
+
+  /**
+   * The next turns' model never answers its call, and the turn carries
+   * `timeout` in its `TurnConfig`: only that timeout can end the call.
+   */
+  async hangModelWithTurnTimeoutForTest(
+    timeout: NonNullable<TurnConfig["timeout"]>
+  ): Promise<void> {
+    this._turnConfigOverride = {
+      model: createAbortAwareMockModel("connect", () => {}),
+      timeout
     };
   }
 
@@ -4795,6 +4663,13 @@ export class ThinkTestAgent extends Think {
         shouldKeepRecovering: () => options.keepRecovering === true
       })
     };
+  }
+
+  private _modelCutForTest: { afterParts: number; calls: number } | null = null;
+
+  /** The next `calls` model calls close after `afterParts` parts, unfinished. */
+  async armModelCutForTest(afterParts: number, calls = 1): Promise<void> {
+    this._modelCutForTest = { afterParts, calls };
   }
 
   /** Model calls this isolate made through the default model. */
@@ -4886,6 +4761,46 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
   }
 
+  /**
+   * As {@link callToolThatHangsForTest}, but `slowTool` returns
+   * `{ done: true }` once {@link releaseSlowToolForTest} is called (in this
+   * isolate). For a tab that closes while the tool runs (LC-2).
+   */
+  async callToolThatWaitsForTest(): Promise<void> {
+    this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    this._slowToolRelease = { promise, resolve };
+  }
+
+  /** Let a waiting `slowTool` return. */
+  async releaseSlowToolForTest(): Promise<void> {
+    this._slowToolRelease?.resolve();
+  }
+
+  private _slowToolRelease:
+    | { promise: Promise<void>; resolve: () => void }
+    | undefined;
+
+  /**
+   * From now on, across resets: the first reply reasons and then, by
+   * `stage`, stops in its reasoning, opens a text part, or calls the
+   * server's `slowTool` (which never returns); later calls answer.
+   */
+  async reasonThenHangForTest(
+    stage: "reasoning" | "text-open" | "tool"
+  ): Promise<void> {
+    this.ctx.storage.kv.put(REASONING_HANGS_KEY, stage);
+    if (stage === "tool") this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
+  }
+
+  /** The roles of each model call's prompt under that model, across resets. */
+  async reasoningModelAskedForTest(): Promise<string[][]> {
+    return this.ctx.storage.kv.get<string[][]>(REASONING_ASKED_KEY) ?? [];
+  }
+
   /** How many times `slowTool`'s execute has started, across resets. */
   async slowToolRunsForTest(): Promise<number> {
     return this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0;
@@ -4896,14 +4811,17 @@ export class ThinkTestAgent extends Think {
       return {
         ...super.getTools(),
         slowTool: tool({
-          description: "Never returns",
+          description: "Returns when a test lets it, or never",
           inputSchema: z.object({}),
           execute: async () => {
             this.ctx.storage.kv.put(
               TOOL_RUNS_KEY,
               (this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0) + 1
             );
-            await new Promise<never>(() => {});
+            const release = this._slowToolRelease;
+            if (!release) await new Promise<never>(() => {});
+            await release?.promise;
+            return { done: true };
           }
         })
       };
@@ -4930,6 +4848,19 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put(CLIENT_TOOL_MODEL_KEY, true);
     this.ctx.storage.kv.put(RECOVERY_CONFIG_KEY, config);
     this.chatRecovery = config;
+  }
+
+  /**
+   * From now on, across resets: no model call answers (the server-tool
+   * model set before is dropped), and `chatRecovery` is `config`.
+   */
+  async hangFromNowForTest(config: {
+    maxAttempts?: number;
+    maxInterruptedAttempts?: number;
+    noProgressTimeoutMs?: number;
+  }): Promise<void> {
+    this.ctx.storage.kv.delete(SERVER_TOOL_THEN_SLOW_KEY);
+    await this.hangAcrossResetsForTest(config);
   }
 
   /** From now on, across resets: no model call answers, and `config`. */
@@ -4980,6 +4911,22 @@ export class ThinkTestAgent extends Think {
   /** What onChatRecovery answers from now on, across resets. */
   async answerRecoveryForTest(answer: ChatRecoveryOptions): Promise<void> {
     this.ctx.storage.kv.put(RECOVERY_ANSWER_KEY, answer);
+  }
+
+  /** From now on, across resets: onChatRecovery throws an app error. */
+  async throwInRecoveryAcrossResetsForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:recovery-throws", true);
+  }
+
+  /**
+   * After the next reset, the new isolate's first model call fails as
+   * `armClassifiedErrorForTest(options)` makes it fail (with a slow model
+   * kept across resets): the recovery's own attempt is the one that fails.
+   */
+  async armClassifiedErrorAfterResetForTest(
+    options: Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+  ): Promise<void> {
+    this.ctx.storage.kv.put("test:classified-after-reset", options);
   }
 
   /** The next turn stashes `data` in its beforeTurn. */
@@ -5187,34 +5134,6 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
-   * An agent-tool run is cancelled while its turn waits in the queue behind
-   * a running turn.
-   */
-  async cancelQueuedAgentToolRunForTest(): Promise<{
-    status: string | null;
-    userTexts: string[];
-    steps: number;
-  }> {
-    const active = await this._holdActiveRpcTurnForTest();
-    const runId = crypto.randomUUID();
-    await this.startAgentToolRun("queued run", { runId });
-    await this.cancelAgentToolRun(runId, "stop");
-    await this.releaseBeforeStepForTest();
-    await active.turn;
-    const controllers = this["_agentToolRuns"].controllers;
-    const deadline = Date.now() + 5000;
-    while (controllers.size > 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    await this._waitForTurnQueueIdleForTest();
-    return {
-      status: this._readChildRunStatusForTest(runId),
-      userTexts: this._userTextsForTest(),
-      steps: this._beforeStepLog.length
-    };
-  }
-
-  /**
    * An agent-tool run is cancelled (by `cancelAgentToolRun` or by its
    * caller's signal) while its turn waits behind a running turn, read
    * through the public API only.
@@ -5418,65 +5337,40 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
-   * A reply stalls, and the user stops the request right after the watchdog
-   * aborted it, before recovery is scheduled.
+   * The same stop right after a stall, told by what an app can see: the
+   * hooks that ran, what its caller was told, and whether the chat settles.
    */
-  async stopRightAfterStallForTest(
-    via: "chat" | "save" | "submit" = "chat",
-    /** Stop while the stall is routed, before the incident is written. */
-    inRoute = false
+  async stopRightAfterStallSeenForTest(
+    via: "chat" | "save" | "submit"
   ): Promise<{
-    scheduled: number;
     stepsAfterStop: number;
     done: boolean;
     error: string | null;
     responses: string[];
-    activeIncidents: number;
-    /** A resumable stream is still open once the turn ended. */
-    activeStream: boolean;
-    /** What each routed stall came to. */
-    routeOutcomes: string[];
-    /**
-     * The running submission's result stamp when the stream was closed
-     * (`submit` only): a reset right then reads this.
-     */
-    stampAtClose?: string | null;
+    stable: boolean;
+    /** Stalls the app heard of, each answered with a stop. */
+    stops: number;
+    saved?: string;
+    /** How the submission ended (`submit` only). */
+    submitted?: string;
   }> {
     this._stallAfterChunks = 2;
     this._stallAttemptsRemaining = 1;
     this.chatStreamStallTimeoutMs = 50;
-    this._stopRightAfterStall = !inRoute;
     this._responseLog = [];
-    this._routeOutcomesForTest = [];
-    const self = this as unknown as {
-      _routeStreamInterruption(input: unknown): Promise<string>;
-    };
-    const route = self._routeStreamInterruption.bind(this);
-    self._routeStreamInterruption = async (input: unknown) => {
-      if (inRoute) {
-        this.cancelChat((input as { requestId: string }).requestId, "stop");
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-      const outcome = await route(input);
-      this._routeOutcomesForTest.push(outcome);
-      return outcome;
-    };
     const callback = new TestCollectingCallback();
-    let stampAtClose: string | null | undefined;
-    // SAFETY: the fixture wraps the log's private row settle, which every
-    // close of a stream goes through.
-    const stream = this._replyStreams as unknown as {
-      _completeRow(streamId: string, outcome?: string): void;
-    };
-    const complete = stream._completeRow.bind(stream);
-    stream._completeRow = (streamId, outcome) => {
-      complete(streamId, outcome);
-      if (via === "submit" && stampAtClose === undefined) {
-        const [running] = submissionRecords(this, ["running"]);
-        stampAtClose = (running && progressOf(running).resultStatus) ?? null;
+    // The stop comes as an app would send it: on hearing of the stall.
+    let stops = 0;
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type !== "chat:stream:stalled" || event.name !== this.name) {
+        return;
       }
-    };
+      stops++;
+      this.cancelChat(event.payload.requestId, "user stop");
+    });
     try {
+      let saved: string | undefined;
+      let submitted: string | undefined;
       if (via === "chat") await this.chat("stall, then stop", callback);
       else if (via === "submit") {
         const { submissionId } = await this.submitMessages([
@@ -5486,258 +5380,39 @@ export class ThinkTestAgent extends Think {
             parts: [{ type: "text", text: "stall, then stop" }]
           }
         ]);
-        await this.waitForSubmission(submissionId, { timeoutMs: 8000 });
+        submitted = (
+          await this.waitForSubmission(submissionId, { timeoutMs: 8_000 })
+        )?.status;
       } else {
-        await this.saveMessages([
-          {
-            id: crypto.randomUUID(),
-            role: "user",
-            parts: [{ type: "text", text: "stall, then stop" }]
-          }
-        ]);
+        saved = (
+          await this.saveMessages([
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              parts: [{ type: "text", text: "stall, then stop" }]
+            }
+          ])
+        ).status;
       }
-      await new Promise((resolve) => setTimeout(resolve, 50));
       const steps = this._beforeStepLog.length;
-      const scheduled = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
-      if (scheduled > 0) {
-        await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
-      }
-      await this._waitForTurnQueueIdleForTest();
-      const incidents = await this.ctx.storage.list<{ status: string }>({
-        prefix: "cf:chat-recovery:incident:"
-      });
+      // Nothing is left to recover: the chat settles with no further step.
+      const stable = await this.waitUntilStable({ timeout: 8_000 });
       return {
-        scheduled,
         stepsAfterStop: this._beforeStepLog.length - steps,
         done: callback.doneCalled,
         error: callback.errorMessage ?? null,
         responses: this._responseLog.map((response) => response.status),
-        activeIncidents: [...incidents.values()].filter((incident) =>
-          ["detected", "scheduled", "attempting"].includes(incident.status)
-        ).length,
-        routeOutcomes: this._routeOutcomesForTest,
-        stampAtClose,
-        activeStream:
-          this._replyStreams.hasActiveStream() ||
-          this._replyStreams.pendingCutoverId !== null
+        stable,
+        stops,
+        ...(saved !== undefined && { saved }),
+        ...(submitted !== undefined && { submitted })
       };
     } finally {
-      stream._completeRow = complete;
-      self._routeStreamInterruption = route;
-      this._stopRightAfterStall = false;
+      unsubscribe();
       this._stallAfterChunks = null;
       this._stallAttemptsRemaining = null;
       this.chatStreamStallTimeoutMs = 0;
     }
-  }
-
-  /**
-   * An agent-tool run's reply stalls, so the run is left open for chat
-   * recovery, with a parent tailing it. Then the run's request is stopped
-   * on the child, one of the ways an app or a client can stop it.
-   */
-  async stopLeftOpenAgentToolRunForTest(
-    how: "cancelChat" | "abortRequest" | "abortAllRequests" | "client-cancel"
-  ): Promise<{
-    beforeStop: string | null;
-    status: string | undefined;
-    error: string | undefined;
-    tailClosed: boolean;
-    recoveryRan: number;
-    steps: number;
-  }> {
-    let runId = "";
-    try {
-      const runs = this["_agentToolRuns"];
-      let tailClosed = false;
-      let beforeStop: string | null = null;
-      // The stalled reply's recovery is scheduled with no backoff, so on a
-      // busy machine it can finish the run before the stop below. Start
-      // over until the stop lands on a run that is still left open.
-      for (
-        let attempt = 0;
-        attempt < 5 && beforeStop !== "running";
-        attempt++
-      ) {
-        runId = crypto.randomUUID();
-        this._stallAfterChunks = 2;
-        this._stallAttemptsRemaining = 1;
-        this.chatStreamStallTimeoutMs = 50;
-        await this.startAgentToolRun("stall, then get stopped", { runId });
-        // A parent's tail of the run. `tailClosed` flips when it ends.
-        tailClosed = false;
-        const reader = (
-          (await this.tailAgentToolRun(runId, {
-            afterSequence: -1
-          })) as unknown as ReadableStream<Uint8Array>
-        ).getReader();
-        void (async () => {
-          try {
-            while (!(await reader.read()).done) {
-              // Drain.
-            }
-          } catch {
-            // A broken tail has ended too.
-          }
-          tailClosed = true;
-        })();
-        const deadline = Date.now() + 8000;
-        while (runs.isLive(runId) && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 1));
-        }
-        beforeStop = this._readChildRunStatusForTest(runId);
-      }
-      const requestId = runs.store.read(runId)?.requestId;
-      if (!requestId) throw new Error("the run never bound a request");
-      const steps = this._beforeStepLog.length;
-
-      if (how === "cancelChat") {
-        this.cancelChat(requestId, "stopped");
-      } else if (how === "abortRequest") {
-        this.abortRequest(requestId, "stopped");
-      } else if (how === "abortAllRequests") {
-        this.abortAllRequests();
-      } else {
-        // What the `cancel` WebSocket message does.
-        await dispatchChatMessageForTest(
-          this,
-          { id: "cancel-probe", send() {} },
-          { type: CHAT_MESSAGE_TYPES.CHAT_REQUEST_CANCEL, id: requestId }
-        );
-      }
-      // The stop's bookkeeping, then whatever recovery is still queued.
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      const recoveryRan = recoveryWorkCountForTest(
-        this,
-        "_chatRecoveryContinue"
-      );
-      if (recoveryRan > 0) {
-        await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
-      }
-      const tailDeadline = Date.now() + 1000;
-      while (!tailClosed && Date.now() < tailDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      const closedBeforeInspect = tailClosed;
-      // Read the row, not an inspection: an inspection would settle it.
-      const row = runs.store.read(runId);
-      return {
-        beforeStop,
-        status: row?.status,
-        error: row?.error ?? undefined,
-        tailClosed: closedBeforeInspect,
-        recoveryRan,
-        steps: this._beforeStepLog.length - steps
-      };
-    } finally {
-      this._stallAfterChunks = null;
-      this._stallAttemptsRemaining = null;
-      this.chatStreamStallTimeoutMs = 0;
-    }
-  }
-
-  /**
-   * An agent-tool run whose reply stalls once and is then finished by chat
-   * recovery, in one isolate.
-   */
-  async agentToolRunWithStallForTest(): Promise<{
-    afterCutOff: string | null;
-    scheduled: number;
-    final: string | undefined;
-    summary: string | undefined;
-  }> {
-    const runId = crypto.randomUUID();
-    this._stallAfterChunks = 2;
-    this._stallAttemptsRemaining = 1;
-    this.chatStreamStallTimeoutMs = 50;
-    try {
-      await this.startAgentToolRun("stall then recover", { runId });
-      const runs = this["_agentToolRuns"];
-      const deadline = Date.now() + 8000;
-      // The run's own lifecycle ends when its turn hands back.
-      while (runs.isLive(runId) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      const afterCutOff = this._readChildRunStatusForTest(runId);
-      const scheduled = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
-      if (scheduled > 0) {
-        await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
-      }
-      // The recovery attempt settles the run after its turn leaves the queue.
-      let inspection = await this.inspectAgentToolRun(runId);
-      while (inspection?.status === "running" && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        inspection = await this.inspectAgentToolRun(runId);
-      }
-      return {
-        afterCutOff,
-        scheduled,
-        final: inspection?.status,
-        summary: inspection?.summary
-      };
-    } finally {
-      this._stallAfterChunks = null;
-      this._stallAttemptsRemaining = null;
-      this.chatStreamStallTimeoutMs = 0;
-    }
-  }
-
-  /**
-   * A run started with the parent's signal is stopped through that signal
-   * while its turn waits in the queue behind a running turn.
-   */
-  async signalCancelsQueuedAgentToolRunForTest(): Promise<{
-    atAbort: { status: string | undefined; error: string | undefined };
-    userTexts: string[];
-    steps: number;
-  }> {
-    const active = await this._holdActiveRpcTurnForTest();
-    const runId = crypto.randomUUID();
-    const parent = new AbortController();
-    await this.startAgentToolRun("queued run", {
-      runId,
-      signal: parent.signal
-    });
-    parent.abort(new Error("parent stopped"));
-    // Read while the active turn still holds the queue.
-    const inspection = await this.inspectAgentToolRun(runId);
-    await this.releaseBeforeStepForTest();
-    await active.turn;
-    const runs = this["_agentToolRuns"];
-    const deadline = Date.now() + 5000;
-    while (runs.isLive(runId) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    await this._waitForTurnQueueIdleForTest();
-    return {
-      atAbort: { status: inspection?.status, error: inspection?.error },
-      userTexts: this._userTextsForTest(),
-      steps: this._beforeStepLog.length
-    };
-  }
-
-  /**
-   * The stored chunks of a run that is still running are read by its
-   * turn's request id: the row records a stream only when the run ends.
-   */
-  async chunksOfRunningRunForTest(): Promise<number> {
-    const runId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    // Any read creates the run table.
-    await this.inspectAgentToolRun(runId);
-    const streamId = this["_replyStreams"].start(requestId);
-    for (const delta of ["a", "b", "c"]) {
-      this["_replyStreams"].storeChunk(
-        streamId,
-        JSON.stringify({ type: "text-delta", id: "t", delta })
-      );
-    }
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, status, started_at)
-      VALUES (${runId}, ${requestId}, 'running', ${Date.now()})
-    `;
-    return (await this.getAgentToolChunks(runId)).length;
   }
 
   /**
@@ -5787,49 +5462,6 @@ export class ThinkTestAgent extends Think {
       SELECT status FROM cf_agent_tool_child_runs WHERE run_id = ${runId}
     `;
     return rows[0]?.status ?? null;
-  }
-
-  /**
-   * P1 (#1630): a child facet that was evicted mid agent-tool run strands its
-   * `cf_agent_tool_child_runs` row `running`. Its own durable chat-recovery
-   * settles the turn OUTSIDE `startAgentToolRun`'s finalizer, so the `finally`
-   * of BOTH recovery entrypoints must reconcile that stranded row — otherwise a
-   * re-attached parent waits out a full no-progress window for an already-
-   * settled child. This drives each entrypoint into a benign no-op path (no real
-   * inference) that still runs its `finally`, and asserts the row finalized:
-   * `completed` when a recovered assistant turn exists, else `error`.
-   */
-  async reconcileStaleChildRunViaRecoveryForTest(
-    path: "continue" | "retry",
-    withAssistantTurn: boolean
-  ): Promise<{ before: string | null; after: string | null }> {
-    if (withAssistantTurn) {
-      // A completed assistant turn the reconcile recognises as recovered.
-      await this.testChat("seed a completed assistant turn");
-    }
-    const runId = crypto.randomUUID();
-    // `inspectAgentToolRun` ensures the child-run table exists; the run does not
-    // exist yet, so it returns null.
-    await this.inspectAgentToolRun(runId);
-    // Strand a `running` row with no live abort controller — exactly the post-
-    // eviction shape the reconcile repairs.
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs (run_id, status, started_at)
-      VALUES (${runId}, 'running', ${Date.now()})
-    `;
-    const before = this._readChildRunStatusForTest(runId);
-    if (path === "continue") {
-      // A non-leaf `targetAssistantId` → benign "conversation_changed" skip
-      // that still reaches the `finally`.
-      await this._chatRecoveryContinueDetached({
-        targetAssistantId: "no-such-leaf"
-      });
-    } else {
-      // No `recoveredRequestId` (avoids the pre-`try` early return) + a non-user
-      // leaf (or empty transcript) → benign skip that still reaches `finally`.
-      await this._chatRecoveryRetryDetached({});
-    }
-    return { before, after: this._readChildRunStatusForTest(runId) };
   }
 
   /**
@@ -6005,8 +5637,7 @@ export class ThinkTestAgent extends Think {
 
   /**
    * A turn whose model stream fails after two text chunks. The model comes
-   * from `beforeTurn`, so the turn fails the way a provider's would, on
-   * Think and on the harness-backed Think alike.
+   * from `beforeTurn`, so the turn fails the way a provider's would.
    */
   /**
    * Two chats, the second waiting behind the first, and a clear. With
@@ -6063,23 +5694,8 @@ export class ThinkTestAgent extends Think {
       await started;
       const waiting = this.chat("second", second);
       await queued;
-      // Think hears the start before it admits the request: wait until the
-      // request waits on the chat lane behind the first. The harness-backed
-      // Think has accepted it by the time it reports the start.
-      if ((this as unknown as { _turnQueue?: unknown })._turnQueue) {
-        const deadline = Date.now() + 5000;
-        for (;;) {
-          const [row] = this.sql<{ count: number }>`
-            SELECT COUNT(*) AS count FROM cf_agents_task_runs
-            WHERE lane = 'chat' AND status = 'pending'
-          `;
-          if ((row?.count ?? 0) > 0) break;
-          if (Date.now() >= deadline) {
-            throw new Error("the second chat never waited on the lane");
-          }
-          await new Promise((resolve) => setTimeout(resolve, 5));
-        }
-      }
+      // Think has accepted the second request by the time it reports the
+      // start.
       if (cancelFirst) void this.cancelChat(first.requestId ?? "");
       await this.clearMessages();
       await Promise.all([running, waiting]);
@@ -6131,7 +5747,7 @@ export class ThinkTestAgent extends Think {
 
   /**
    * A turn whose model writes some text, then reports an in-band error, from
-   * the model `beforeTurn` gives: public on both configs.
+   * the model `beforeTurn` gives: public.
    */
   async testChatWithInBandModelError(
     text: string,
@@ -6160,11 +5776,6 @@ export class ThinkTestAgent extends Think {
     } finally {
       this._turnConfigOverride = null;
     }
-  }
-
-  /** The close outcome recorded on the request's latest chat stream. */
-  async getStreamOutcomeForTest(requestId: string): Promise<string | null> {
-    return this._replyStreams.getOutcome(requestId) ?? null;
   }
 
   /**
@@ -6276,65 +5887,6 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
-   * #2780: stall the first inference so recovery continues the interrupted
-   * assistant message. While that continuation streams, recover its stream
-   * twice, as a reconnect and a fiber recovery each can, then let it finish.
-   */
-  async testRecoverContinuationStreamForTest(): Promise<{
-    leaf: { id: string; partTypes: string[] };
-    recorded: { messageId: string | null; basePartCount: number | null };
-    afterRecovery: Array<{ id: string; partsJson: string }>;
-    finalAssistantIds: string[];
-  }> {
-    const assistants = async () =>
-      (await this.getMessages()).filter((m) => m.role === "assistant");
-    const internals = this as unknown as {
-      _persistOrphanedStream(streamId: string): Promise<void>;
-    };
-    this._stallAfterChunks = 3;
-    this._stallAttemptsRemaining = 1;
-    this.chatStreamStallTimeoutMs = 50;
-    try {
-      await this.testChat("stall, then continue");
-      const leaf = (await assistants()).at(-1);
-      if (!leaf) throw new Error("the stalled turn persisted no assistant");
-      let recorded: { messageId: string | null; basePartCount: number | null } =
-        { messageId: null, basePartCount: null };
-      let afterRecovery: Array<{ id: string; partsJson: string }> = [];
-      // Chunks 1-4 (start, start-step, text-start, text-delta) are stored.
-      this._midStreamHookForTest = {
-        afterChunks: 5,
-        run: async () => {
-          const streamId = this._replyStreams.activeStreamId;
-          if (!streamId) throw new Error("no active continuation stream");
-          recorded = {
-            messageId: this._replyStreams.getStreamMessageId(streamId),
-            basePartCount: this._replyStreams.getStreamBasePartCount(streamId)
-          };
-          await internals._persistOrphanedStream(streamId);
-          await internals._persistOrphanedStream(streamId);
-          afterRecovery = (await assistants()).map((m) => ({
-            id: m.id,
-            partsJson: JSON.stringify(m.parts)
-          }));
-        }
-      };
-      await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
-      return {
-        leaf: { id: leaf.id, partTypes: leaf.parts.map((p) => p.type) },
-        recorded,
-        afterRecovery,
-        finalAssistantIds: (await assistants()).map((m) => m.id)
-      };
-    } finally {
-      this._midStreamHookForTest = null;
-      this._stallAfterChunks = null;
-      this._stallAttemptsRemaining = null;
-      this.chatStreamStallTimeoutMs = 0;
-    }
-  }
-
-  /**
    * Stall the first inference after `afterChunks` chunks, then report what
    * recovery did: which callback it scheduled, what `onChatRecovery` saw, and
    * (after running the scheduled work) the final transcript. `recovery` is what
@@ -6410,6 +5962,14 @@ export class ThinkTestAgent extends Think {
   }
 
   /** Stall the next inference after `afterChunks` chunks (one attempt only). */
+  /** Every model call from now on streams two chunks, then fails. */
+  async failEveryModelCallForTest(message = "the provider is down") {
+    this._turnConfigOverride = {
+      model: createMidStreamErrorMockModel("partial answer", message)
+    };
+    this.classifyChatError = () => undefined;
+  }
+
   /**
    * #2085: the first inference fails after `afterChunks` chunks (thrown, or as
    * an in-stream error chunk), and `classifyChatError` returns
@@ -6422,13 +5982,7 @@ export class ThinkTestAgent extends Think {
     inStream?: boolean;
     afterChunks?: number;
     message?: string;
-    /**
-     * Hold the recovery attempt until {@link runScheduledRecoveryForTest}
-     * runs it: for a test that looks at it from another event.
-     */
-    hold?: boolean;
   }): Promise<void> {
-    if (options.hold) holdTurnAttemptsForTest(this);
     this._errorConfig = {
       afterChunks: options.afterChunks ?? 2,
       message: options.message ?? "upstream connection reset",
@@ -6439,11 +5993,42 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
-   * As an app sees it, on both Thinks: the first model call fails after
+   * As an app sees it: the first model call fails after
    * `afterChunks` chunks, `classifyChatError` gives `classification`, and a
    * chat() runs. Returns what the caller was told; read the transcript and
    * the model's calls afterwards.
    */
+  /**
+   * The retry after an armed classified error holds its reply after
+   * `afterParts` of the model's parts, until released: the recovered
+   * attempt is sending.
+   */
+  async holdRetryStreamForTest(afterParts = 3): Promise<void> {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._retryHoldForTest = { afterParts, entered: false, released, release };
+  }
+
+  async retryStreamHeldForTest(): Promise<boolean> {
+    return this._retryHoldForTest?.entered ?? false;
+  }
+
+  async releaseRetryStreamForTest(): Promise<void> {
+    this._retryHoldForTest?.release();
+    this._retryHoldForTest = undefined;
+  }
+
+  private _retryHoldForTest:
+    | {
+        afterParts: number;
+        entered: boolean;
+        released: Promise<void>;
+        release: () => void;
+      }
+    | undefined;
+
   async chatWithClassifiedErrorForTest(
     options: Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
   ): Promise<TestChatResult> {
@@ -6638,67 +6223,11 @@ export class ThinkTestAgent extends Think {
     return { afterFailure, final, finalAssistantText };
   }
 
-  /** Fail the turn and `failures - 1` recoveries fast; collect each delay. */
-  async collectTransientBackoffForTest(failures: number): Promise<{
-    delays: Array<number | null>;
-    keyed: boolean[];
-    incidentStatuses: string[];
-    finalRoles: string[];
-  }> {
-    await this.armTransientErrorForTest({
-      classification: "transient",
-      inStream: true
-    });
-    this._errorAttemptsRemaining = failures;
-    trackTurnAttemptReasons(this);
-    await this.testChat("trigger transient error");
-    const delays: Array<number | null> = [];
-    const keyed: boolean[] = [];
-    const incidentStatuses: string[] = [];
-    for (let i = 0; i <= failures; i++) {
-      const continues = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
-      const retries = recoveryWorkCountForTest(this, "_chatRecoveryRetry");
-      if (continues === 0 && retries === 0) break;
-      const pending = latestRecoveryAttemptForTest(this, true);
-      delays.push(pending?.delay ?? null);
-      keyed.push(pending?.keyed ?? false);
-      await runRecoveryWorkForTest(
-        this,
-        continues > 0 ? "_chatRecoveryContinue" : "_chatRecoveryRetry"
-      );
-      const incidents = await this.ctx.storage.list<{ status: string }>({
-        prefix: "cf:chat-recovery:incident:"
-      });
-      incidentStatuses.push(
-        [...incidents.values()].map((incident) => incident.status).join(",") ||
-          "none"
-      );
-    }
-    this._errorConfig = null;
-    this._errorAttemptsRemaining = null;
-    Reflect.deleteProperty(this, "classifyChatError");
-    return {
-      delays,
-      keyed,
-      incidentStatuses,
-      finalRoles: (await this.getMessages()).map((m) => m.role)
-    };
-  }
-
   /** What `onChatRecovery` returns from now on. */
   async setRecoveryHookForTest(
     recovery: ChatRecoveryOptions | null
   ): Promise<void> {
     this._recoveryHookForTest = recovery;
-  }
-
-  async armStallForTest(afterChunks: number, timeoutMs: number): Promise<void> {
-    // The test looks at the attempt from another event: it must still be
-    // there.
-    holdTurnAttemptsForTest(this);
-    this._stallAfterChunks = afterChunks;
-    this._stallAttemptsRemaining = 1;
-    this.chatStreamStallTimeoutMs = timeoutMs;
   }
 
   async runScheduledRecoveryForTest(): Promise<{
@@ -7085,62 +6614,6 @@ export class ThinkTestAgent extends Think {
           AND status IN ('pending', 'running')
       `[0]?.count ?? 0
     );
-  }
-
-  /**
-   * A turn is cut off and its recovery scheduled. The recovery continuation
-   * runs and streams slowly; the user stops the turn by the request id they
-   * know (the original one) while it streams.
-   */
-  async testCancelDuringRunningRecoveryForTest(): Promise<{
-    textBeforeCancel: string;
-    finalText: string;
-    incident: { status: string; reason?: string } | undefined;
-  }> {
-    await this.armTransientErrorForTest({
-      classification: "transient",
-      inStream: true
-    });
-    const assistantText = async () =>
-      (
-        (await this.getMessages()).filter((m) => m.role === "assistant").at(-1)
-          ?.parts ?? []
-      )
-        .map((p) => (p.type === "text" ? p.text : ""))
-        .join("");
-    try {
-      await this.testChat("trigger transient error");
-      const textBeforeCancel = await assistantText();
-      const [scheduled] = await this._recoveryIncidentsForTest();
-      this._errorConfig = null;
-      this._errorAttemptsRemaining = null;
-      this._streamChunkDelayMs = 150;
-      const queue = (this as unknown as { _turnQueue: { isActive: boolean } })
-        ._turnQueue;
-      const recovery = runRecoveryWorkForTest(this, "_chatRecoveryContinue");
-      const deadline = Date.now() + 5_000;
-      while (!queue.isActive && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      this.cancelChat(
-        scheduled?.recoveryRootRequestId ?? scheduled?.requestId ?? ""
-      );
-      await recovery;
-      const [incident] = await this._recoveryIncidentsForTest();
-      return {
-        textBeforeCancel,
-        finalText: await assistantText(),
-        incident: incident && {
-          status: incident.status,
-          reason: incident.reason
-        }
-      };
-    } finally {
-      this._streamChunkDelayMs = null;
-      this._errorConfig = null;
-      this._errorAttemptsRemaining = null;
-      Reflect.deleteProperty(this, "classifyChatError");
-    }
   }
 
   /**
@@ -7773,6 +7246,21 @@ export class ThinkTestAgent extends Think {
     if (this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
       return serverToolThenSlowAnswerModelForTest(150);
     }
+    const reasoningStage = this.ctx.storage.kv.get<
+      "reasoning" | "text-open" | "tool"
+    >(REASONING_HANGS_KEY);
+    if (reasoningStage) {
+      return reasoningThenHangModelForTest(
+        reasoningStage,
+        () => this.ctx.storage.kv.get<boolean>(REASONING_STARTED_KEY) === true,
+        () => this.ctx.storage.kv.put(REASONING_STARTED_KEY, true),
+        (roles) =>
+          this.ctx.storage.kv.put(REASONING_ASKED_KEY, [
+            ...(this.ctx.storage.kv.get<string[][]>(REASONING_ASKED_KEY) ?? []),
+            roles
+          ])
+      );
+    }
     if (this.ctx.storage.kv.get<boolean>(TOOL_HANGS_KEY)) {
       return slowToolThenAnswerModelForTest();
     }
@@ -7797,8 +7285,33 @@ export class ThinkTestAgent extends Think {
     const slow = this.ctx.storage.kv.get<{ chunks: string[]; delayMs: number }>(
       SLOW_MODEL_KEY
     );
-    if (slow)
-      return createDelayedMultiChunkMockModel(slow.chunks, slow.delayMs);
+    if (slow) {
+      const slowModel = createDelayedMultiChunkMockModel(
+        slow.chunks,
+        slow.delayMs
+      );
+      // A classified error a test kept for the isolate after a reset is
+      // armed here, once, by that isolate's first model call.
+      const kept = this.ctx.storage.kv.get<
+        Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+      >("test:classified-after-reset");
+      if (kept) {
+        this.ctx.storage.kv.delete("test:classified-after-reset");
+        void this.armClassifiedErrorForTest(kept);
+      }
+      // An armed classified error (in memory) fails this isolate's first
+      // call; after a reset the slow model answers.
+      const armed = this._classifiedErrorForTest;
+      return armed
+        ? failingModelForTest(slowModel, armed, () => {
+            armed.calls++;
+            armed.times?.push(Date.now());
+            if (armed.failures <= 0) return false;
+            armed.failures--;
+            return true;
+          })
+        : slowModel;
+    }
     // A lasting stall that makes progress: each call writes new text, in
     // enough chunks that some land in the stream log before the stall.
     if (this._progressingForTest) this._progressCallsForTest++;
@@ -7812,11 +7325,24 @@ export class ThinkTestAgent extends Think {
       : this._baseModelForTest();
     const failing = this._classifiedErrorForTest;
     if (failing && typeof model !== "string") {
-      return failingModelForTest(model, failing, () => {
-        failing.calls++;
-        failing.times?.push(Date.now());
-        if (failing.failures <= 0) return false;
-        failing.failures--;
+      const hold = this._retryHoldForTest;
+      return failingModelForTest(
+        hold ? heldModelForTest(model, hold) : model,
+        failing,
+        () => {
+          failing.calls++;
+          failing.times?.push(Date.now());
+          if (failing.failures <= 0) return false;
+          failing.failures--;
+          return true;
+        }
+      );
+    }
+    const modelCut = this._modelCutForTest;
+    if (modelCut && typeof model !== "string") {
+      return cutModelForTest(model, modelCut.afterParts, () => {
+        if (modelCut.calls <= 0) return false;
+        modelCut.calls--;
         return true;
       });
     }
@@ -7828,23 +7354,36 @@ export class ThinkTestAgent extends Think {
         return true;
       });
     }
-    // The harness-backed Think has no `_transformInferenceResult`: a stall
-    // armed by a test is the model's own silence there.
-    if (
-      this._stallAfterChunks == null ||
-      !isHarnessBackedForTest(this) ||
-      typeof model === "string"
-    ) {
+    // Think has no `_transformInferenceResult`: a stall armed by a test
+    // is the model's own silence.
+    if (this._stallAfterChunks == null || typeof model === "string") {
       return model;
     }
     // Counted per model call, as `_transformInferenceResult` counts them:
     // a turn reads its model more than once.
-    return stallingModelForTest(model, this._stallAfterChunks, () => {
-      if (this._stallAttemptsRemaining == null) return true;
-      if (this._stallAttemptsRemaining <= 0) return false;
-      this._stallAttemptsRemaining--;
-      return true;
-    });
+    return stallingModelForTest(
+      model,
+      this._stallAfterChunks,
+      () => {
+        if (this._stallAttemptsRemaining == null) return true;
+        if (this._stallAttemptsRemaining <= 0) return false;
+        this._stallAttemptsRemaining--;
+        return true;
+      },
+      // The stalled call
+      // had begun the model's internal final-answer call, and nothing else.
+      () =>
+        this._stallWithFinalAnswerOnlyForTest
+          ? [
+              (this._finalAnswerCallsStalledForTest++,
+              {
+                type: "tool-input-start",
+                id: "final-answer-1",
+                toolName: "think_final_answer"
+              } as { type: string })
+            ]
+          : []
+    );
   }
 
   /** When set, the model answers with a stream that holds nothing. */
@@ -7874,14 +7413,17 @@ export class ThinkTestAgent extends Think {
     if (this._multiChunks) {
       return createMultiChunkMockModel(this._multiChunks);
     }
-    // The harness-backed Think has no `_transformInferenceResult`: a reply
-    // stripped of its text is the model's own answer with no text part.
-    if (this._stripTextResponseForTest && isHarnessBackedForTest(this)) {
+    // Think has no `_transformInferenceResult`: a reply stripped of its
+    // text is the model's own answer with no text part.
+    if (this._stripTextResponseForTest) {
       return createMultiChunkMockModel([]);
     }
     return createMockModel(
       (callOptions) => {
         this._modelPromptsForTest.push(promptLinesForTest(callOptions));
+        this._modelPromptToolNamesForTest.push(
+          promptToolNamesForTest(callOptions)
+        );
         return this._response;
       },
       {
@@ -8022,23 +7564,6 @@ export class ThinkTestAgent extends Think {
 
   async getResponseLog(): Promise<ChatResponseResult[]> {
     return this._responseLog;
-  }
-
-  async seedAgentToolLastErrorForTest(
-    runId: string,
-    error: string
-  ): Promise<void> {
-    this["_agentToolRuns"].lastErrors.set(runId, error);
-  }
-
-  async getAgentToolCleanupMapSizesForTest(): Promise<{
-    lastErrors: number;
-    preTurnAssistantIds: number;
-  }> {
-    return {
-      lastErrors: this["_agentToolRuns"].lastErrors.size,
-      preTurnAssistantIds: this["_agentToolRuns"].preTurnAssistantIds.size
-    };
   }
 
   // ── Static method proxies for unit testing ─────────────────────
@@ -8348,20 +7873,52 @@ export class ThinkAgentToolParent extends Agent {
    * its end, public steps only. Returns the agent-tool events the parent
    * broadcast and the child's stored reply text.
    */
-  async followThinkChildThroughResetForTest(): Promise<{
+  /** Resolves once a followed child has been reset (this isolate). */
+  private childReset = false;
+  private onChildReset: (() => void) | undefined;
+
+  /** Wait until the child `followThinkChildThroughResetForTest` follows was reset. */
+  async childResetForTest(): Promise<void> {
+    if (this.childReset) return;
+    await new Promise<void>((resolve) => {
+      this.onChildReset = resolve;
+    });
+  }
+
+  /** Let the child's recovered turn, held for a tab, go on. */
+  /** Whether the child's turn held after its reset has reached its hold. */
+  async childRecoveredTurnHeldForTest(runId: string): Promise<boolean> {
+    return (
+      await this.subAgent(ThinkTestAgent, runId)
+    ).recoveredTurnHeldForTest();
+  }
+
+  async releaseChildRecoveredTurnForTest(runId: string): Promise<void> {
+    await (
+      await this.subAgent(ThinkTestAgent, runId)
+    ).releaseRecoveredTurnForTest();
+  }
+
+  async followThinkChildThroughResetForTest(
+    eventDelivery?: "full" | "terminal",
+    /** The run's id, and hold the recovered turn until a test releases it. */
+    heldRun?: string
+  ): Promise<{
     status: string;
     events: AgentToolEventMessage[];
     reply: string;
   }> {
     this.events = [];
-    const runId = crypto.randomUUID();
+    this.childReset = false;
+    const runId = heldRun ?? crypto.randomUUID();
     const child = await this.subAgent(ThinkTestAgent, runId);
     await child.useSlowModelForTest(["one ", "two ", "three ", "four "], 100);
     const running = this.runAgentTool(ThinkTestAgent, {
       runId,
       parentToolCallId: "think-tool-call",
       input: "count through a reset",
-      inputPreview: "count through a reset"
+      inputPreview: "count through a reset",
+      ...(eventDelivery && { eventDelivery })
     });
     const streaming = Date.now() + 5000;
     while (
@@ -8370,7 +7927,13 @@ export class ThinkAgentToolParent extends Agent {
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    // The recovered reply waits until this parent has attached again, so
+    // none of it is stored before the tail that forwards it is open.
+    await child.waitForTailAfterResetForTest();
+    if (heldRun) await child.holdRecoveredTurnAfterResetForTest();
     await child.resetIsolateForTest().catch(() => {});
+    this.childReset = true;
+    this.onChildReset?.();
     const result = await running;
     const fresh = await this.subAgent(ThinkTestAgent, runId);
     const reply = (await fresh.getMessages())
@@ -8637,70 +8200,6 @@ export class ThinkAgentToolParent extends Agent {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  /**
-   * #1589: run a Think child that injects a chunk into the tail attach window
-   * and return the forwarded agent-tool events so the test can assert the chunk
-   * survives the stored-replay → live-forwarding handoff.
-   */
-  async runThinkChildWithAttachRaceForTest(
-    input: string,
-    raceBody: string,
-    chunkDelayMs: number,
-    runId = crypto.randomUUID()
-  ): Promise<{ result: RunAgentToolResult; events: AgentToolEventMessage[] }> {
-    this.events = [];
-    this.finishes = [];
-    const child = await this.subAgent(ThinkTestAgent, runId);
-    await child.setStreamChunkDelayForTest(chunkDelayMs);
-    await child.armAttachRaceInjectionForTest(runId, raceBody);
-    const result = await this.runAgentTool(ThinkTestAgent, {
-      runId,
-      parentToolCallId: "think-tool-call",
-      input,
-      inputPreview: input
-    });
-    return { result, events: this.events };
-  }
-
-  /**
-   * Run a Think child that injects NON-stored progress + milestone frames into
-   * the tail attach window and return the forwarded events, so the test can
-   * assert broadcast-only `reportProgress` frames survive the stored-replay →
-   * live-forwarding handoff (they have no stored chunk_index, so the in-memory
-   * live sequence counter is load-bearing for forwarding them).
-   */
-  async runThinkChildWithProgressInjectionForTest(
-    input: string,
-    progressBody: string,
-    milestoneBody: string,
-    chunkDelayMs: number,
-    runId = crypto.randomUUID(),
-    eventDelivery?: "full" | "terminal"
-  ): Promise<{ result: RunAgentToolResult; events: AgentToolEventMessage[] }> {
-    this.events = [];
-    this.finishes = [];
-    const child = await this.subAgent(ThinkTestAgent, runId);
-    await child.setStreamChunkDelayForTest(chunkDelayMs);
-    await child.armProgressInjectionForTest(runId, progressBody, milestoneBody);
-    const result = await this.runAgentTool(ThinkTestAgent, {
-      runId,
-      parentToolCallId: "think-tool-call",
-      input,
-      inputPreview: input,
-      ...(eventDelivery ? { eventDelivery } : {})
-    });
-    return { result, events: this.events };
-  }
-
-  async persistChildMilestoneForTest(
-    runId: string,
-    name: string,
-    data: unknown
-  ): Promise<number> {
-    const child = await this.subAgent(ThinkTestAgent, runId);
-    return child.persistAgentToolMilestoneForTest(runId, name, data);
   }
 
   async failNextChildChunkReadForTest(runId: string): Promise<void> {
@@ -9722,6 +9221,94 @@ export class ThinkAgentToolParent extends Agent {
     };
   }
 
+  /**
+   * A child that reset while this parent followed its tail, and stored the
+   * first chunk of its recovered attempt BEFORE the parent asked again: the
+   * tail that broke had delivered chunks 0..2 (events 1..3), the child's
+   * store then holds 0, 1, 2 and 14, and the new tail (after 14) brings 15
+   * and 16. The events this parent broadcasts for the run from there.
+   */
+  async reattachAfterChunkStoredDuringBreakForTest(): Promise<{
+    status?: string;
+    events: Array<{ sequence: number; body?: string }>;
+    tailedAfter: number[];
+  }> {
+    const runId = crypto.randomUUID();
+    const chunk = (sequence: number): AgentToolStoredChunk =>
+      ({ runId, sequence, body: `chunk-${sequence}` }) as AgentToolStoredChunk;
+    const tailedAfter: number[] = [];
+    const adapter = {
+      startAgentToolRun: async (): Promise<AgentToolRunInspection> => {
+        throw new Error("scripted adapter should never start");
+      },
+      cancelAgentToolRun: async (): Promise<void> => {},
+      getAgentToolChunks: async (): Promise<AgentToolStoredChunk[]> =>
+        [0, 1, 2, 14].map(chunk),
+      inspectAgentToolRun:
+        async (): Promise<AgentToolRunInspection | null> => ({
+          runId,
+          status: "completed",
+          startedAt: 0,
+          completedAt: Date.now(),
+          output: "ok",
+          summary: "done"
+        }),
+      tailAgentToolRun: async (
+        _runId: string,
+        options?: { afterSequence?: number }
+      ): Promise<ReadableStream<AgentToolStoredChunk>> => {
+        tailedAfter.push(options?.afterSequence ?? -1);
+        return new ReadableStream<AgentToolStoredChunk>({
+          start(controller) {
+            controller.enqueue(chunk(15));
+            controller.enqueue(chunk(16));
+            controller.close();
+          }
+        });
+      }
+    };
+    this.events = [];
+    const reattach = await (
+      agentToolsOf(this) as {
+        _reattachAgentToolRunToTerminal(
+          adapter: unknown,
+          row: {
+            run_id: string;
+            agent_type: string;
+            parent_tool_call_id: string | null;
+          },
+          sequence: number,
+          noProgressTimeoutMs?: number,
+          maxWindowMs?: number,
+          delivered?: number
+        ): Promise<{ result?: { status?: string } }>;
+      }
+    )._reattachAgentToolRunToTerminal(
+      adapter,
+      {
+        run_id: runId,
+        agent_type: "ScriptedAdapter",
+        parent_tool_call_id: null
+      },
+      // The broken tail sent `started` (0) and three chunks (1..3): the
+      // child's 0, 1 and 2.
+      4,
+      5_000,
+      10_000,
+      2
+    );
+    return {
+      status: reattach.result?.status,
+      events: this.events
+        .filter((message) => message.event.kind === "chunk")
+        .map((message) => ({
+          sequence: message.sequence,
+          body: (message.event as { body?: string }).body
+        })),
+      tailedAfter
+    };
+  }
+
   async scheduleStuckThinkChildRecoveryForTest(
     runId = crypto.randomUUID()
   ): Promise<{
@@ -9792,6 +9379,8 @@ export class ThinkAgentToolParent extends Agent {
     this.events = [];
     this.finishes = [];
     this.startupObservedStatuses = [];
+    // The upgrade's migration, then the start that follows it.
+    await migrateReleasedAgentToolRunsForTest(this);
     const startedAt = Date.now();
     await this.onStart();
     const startupElapsedMs = Date.now() - startedAt;
@@ -9833,6 +9422,8 @@ export class ThinkAgentToolParent extends Agent {
     this.finishes = [];
     this.startupObservedStatuses = [];
     this.insertRunDuringOnStartId = onStartRunId;
+    // The upgrade's migration, then the start that follows it.
+    await migrateReleasedAgentToolRunsForTest(this);
     try {
       await this.onStart();
     } finally {
@@ -9878,9 +9469,46 @@ function listAgentToolRunsForTest(
 
 /** Carry the parent rows a released version left into their tasks. */
 async function carryForwardAgentToolRunsForTest(agent: unknown): Promise<void> {
-  await (
-    agentToolsOf(agent) as { _carryForwardAgentToolRuns(): Promise<void> }
-  )._carryForwardAgentToolRuns();
+  await migrateReleasedAgentToolRunsForTest(agent);
+}
+
+/**
+ * What the upgrade does with the released version's agent-tool rows, for
+ * an agent that is already running: the migration's step (rows to runs,
+ * the table dropped), with the runs written through Tasks so each is
+ * woken, then the start's cancel of the released schedule rows.
+ */
+async function migrateReleasedAgentToolRunsForTest(
+  agent: unknown
+): Promise<void> {
+  type Run = Parameters<Agent["tasks"]["importRun"]>[0];
+  const host = agent as {
+    ctx: DurableObjectState;
+    tasks: Agent["tasks"];
+    _resolvedOptions: { detachedMaxBudgetMs: number };
+    _agentTools: {
+      constructor: {
+        releasedRunsMigration(
+          budget: () => number,
+          importRun: (sql: SqlStorage, run: Run) => boolean
+        ): (storage: { sql: SqlStorage; kv: SyncKvStorage }) => void;
+      };
+      _cancelReleasedAgentToolSchedules(): Promise<void>;
+    };
+  };
+  const runs: Run[] = [];
+  const step = host._agentTools.constructor.releasedRunsMigration(
+    () => host._resolvedOptions.detachedMaxBudgetMs,
+    (_sql, run) => {
+      runs.push(run);
+      return true;
+    }
+  );
+  host.ctx.storage.transactionSync(() =>
+    step({ sql: host.ctx.storage.sql, kv: host.ctx.storage.kv })
+  );
+  for (const run of runs) await host.tasks.importRun(run);
+  await host._agentTools._cancelReleasedAgentToolSchedules();
 }
 
 type ThinkPropsTestProps = {
@@ -9975,10 +9603,6 @@ export class ThinkSessionTestAgent extends Think {
     await this.context.setBlock(label, content);
   }
 
-  async getAssembledSystemPrompt(): Promise<string> {
-    return this._buildBaseSystemPrompt();
-  }
-
   async getContextReminder(): Promise<string | null> {
     return this.context.reminder();
   }
@@ -10058,10 +9682,6 @@ export class ThinkSystemPromptSkillsWarningAgent extends Think {
         ]
       })
     ];
-  }
-
-  async getAssembledSystemPrompt(): Promise<string> {
-    return this._buildBaseSystemPrompt();
   }
 
   async runChatTurnForWarningTest(): Promise<TestChatResult> {
@@ -10245,10 +9865,6 @@ export class ThinkAsyncConfigSessionAgent extends Think {
     await this.context.setBlock(label, content);
   }
 
-  async getAssembledSystemPrompt(): Promise<string> {
-    return this._buildBaseSystemPrompt();
-  }
-
   async getContextReminder(): Promise<string | null> {
     return this.context.reminder();
   }
@@ -10305,10 +9921,6 @@ export class ThinkLegacyConfigMigrationAgent extends Think<Cloudflare.Env> {
 
   async setTestConfig(config: TestConfig): Promise<void> {
     this.configure<TestConfig>(config);
-  }
-
-  rerunLegacyMigrationForTest(): void {
-    this._migrateLegacyConfigToThinkTable();
   }
 
   /**
@@ -10550,8 +10162,63 @@ function createAttachReplyMockModel(): LanguageModel {
 // connection-independent continuation after approval). While the latest tool
 // result is still paused, that text (and a reasoning part) describes the
 // pending state, as a real model would.
+/**
+ * A model call that never ends on its own: by `stage`, it waits before any
+ * stream (`connect`) or after 12 text deltas (`after-text`), until it is
+ * aborted. `started` runs as it waits.
+ */
+function hangingCallModelForTest(
+  stage: "connect" | "after-text",
+  started: () => void
+): LanguageModel {
+  const aborted = (signal: AbortSignal | undefined) =>
+    new Promise<void>((resolve) => {
+      if (!signal || signal.aborted) return resolve();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-hanging-call",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      if (stage === "connect") {
+        started();
+        await aborted(options.abortSignal);
+        throw new Error("aborted");
+      }
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({ type: "text-start", id: "t-partial" });
+          for (let i = 0; i < 12; i++) {
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-partial",
+              delta: "partial "
+            });
+          }
+          started();
+          await aborted(options.abortSignal);
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as LanguageModel;
+}
+
 function createDurablePauseMockModel(
-  onPrompt?: (prompt: string) => void
+  onPrompt?: (prompt: string) => void,
+  /** Call the action twice in the parking step (`dp1`, `dp2`). */
+  twoCalls = false,
+  /** Awaited before the text written while the call waits is streamed. */
+  beforePendingText?: () => Promise<void>,
+  /** The continuation after an outcome calls the action again as `dp1`. */
+  reuseIdInContinuation = false
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -10602,6 +10269,27 @@ function createDurablePauseMockModel(
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          const continuingOutcome =
+            reuseIdInContinuation &&
+            hasToolResult &&
+            !pausePending &&
+            toolMessages.length === 1;
+          if (continuingOutcome) {
+            // The model calls the action again, reusing the call id.
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "dp1",
+              toolName: "pauseAction",
+              input: JSON.stringify({ message: "again" })
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: v3FinishReason("tool-calls"),
+              usage: v3Usage(10, 5)
+            });
+            controller.close();
+            return;
+          }
           if (!hasToolResult && callCount === 1 && userAskedToPause) {
             controller.enqueue({
               type: "tool-input-start",
@@ -10620,6 +10308,14 @@ function createDurablePauseMockModel(
               toolName: "pauseAction",
               input: JSON.stringify({ message: "hello" })
             });
+            if (twoCalls) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "dp2",
+                toolName: "pauseAction",
+                input: JSON.stringify({ message: "again" })
+              });
+            }
             controller.enqueue({
               type: "finish",
               finishReason: v3FinishReason("tool-calls"),
@@ -10627,6 +10323,25 @@ function createDurablePauseMockModel(
             });
           } else {
             const id = `dp-text-${callCount}`;
+            if (pausePending && beforePendingText) {
+              // The reply is held mid-stream: nothing of it is stored yet.
+              void beforePendingText().then(() => {
+                controller.enqueue({ type: "text-start", id });
+                controller.enqueue({
+                  type: "text-delta",
+                  id,
+                  delta: "Once approved, the change will be applied."
+                });
+                controller.enqueue({ type: "text-end", id });
+                controller.enqueue({
+                  type: "finish",
+                  finishReason: v3FinishReason("stop"),
+                  usage: v3Usage(20, 10)
+                });
+                controller.close();
+              });
+              return;
+            }
             if (pausePending) {
               const reasoningId = `dp-reasoning-${callCount}`;
               controller.enqueue({ type: "reasoning-start", id: reasoningId });
@@ -10704,7 +10419,24 @@ function createFinalAnswerMockModel(
         async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           controller.enqueue({ type: "tool-input-start", id, toolName });
-          controller.enqueue({ type: "tool-input-delta", id, delta: input });
+          if (hold?.midInput) {
+            // Half of the arguments, then a wait: the call is incomplete.
+            const half = Math.floor(input.length / 2);
+            controller.enqueue({
+              type: "tool-input-delta",
+              id,
+              delta: input.slice(0, half)
+            });
+            hold.reached = true;
+            await hold.released;
+            controller.enqueue({
+              type: "tool-input-delta",
+              id,
+              delta: input.slice(half)
+            });
+          } else {
+            controller.enqueue({ type: "tool-input-delta", id, delta: input });
+          }
           controller.enqueue({ type: "tool-input-end", id });
           controller.enqueue({
             type: "tool-call",
@@ -10712,7 +10444,7 @@ function createFinalAnswerMockModel(
             toolName,
             input
           });
-          if (hold) {
+          if (hold && !hold.midInput) {
             hold.reached = true;
             await hold.released;
           }
@@ -10728,6 +10460,11 @@ function createFinalAnswerMockModel(
     }
   } as LanguageModel;
 }
+
+const KEPT_DURABLE_PAUSE_KEY = "test:kept-durable-pause";
+const KEPT_PENDING_APPROVAL_TTL_KEY = "test:kept-pending-approval-ttl";
+const PAUSE_NEXT_CALL_HANGS_KEY = "test:next-call-hangs";
+const DURABLE_PAUSE_RUNS_KEY = "test:durable-pause-runs";
 
 export class ThinkToolsTestAgent extends Think {
   override maxSteps = 3;
@@ -10784,8 +10521,12 @@ export class ThinkToolsTestAgent extends Think {
     });
     if (this._approveParkedInNextStepForTest && ctx.stepNumber > 0) {
       this._approveParkedInNextStepForTest = false;
-      const [pending] = this._listActionPendingRowsForTest();
-      if (pending) void this.approveExecution(pending.execution_id);
+      const rows = this._listActionPendingRowsForTest();
+      for (const pending of this._approveAllParkedForTest
+        ? rows
+        : rows.slice(0, 1)) {
+        void this.approveExecution(pending.execution_id);
+      }
     }
     if (this._rejectParkedInNextStepForTest && ctx.stepNumber > 0) {
       const options = this._rejectParkedInNextStepForTest;
@@ -11004,9 +10745,26 @@ export class ThinkToolsTestAgent extends Think {
 
   override getModel(): LanguageModel {
     if (this._useAttachReplyAction) return createAttachReplyMockModel();
+    const hang = this.ctx.storage.kv.get<"connect" | "after-text">(
+      PAUSE_NEXT_CALL_HANGS_KEY
+    );
+    if (hang) {
+      this.ctx.storage.kv.delete(PAUSE_NEXT_CALL_HANGS_KEY);
+      return hangingCallModelForTest(hang, () => {
+        this._nextCallHangingForTest = true;
+      });
+    }
     if (this._useDurablePauseAction) {
-      return createDurablePauseMockModel((prompt) =>
-        this._durablePausePrompts.push(prompt)
+      return createDurablePauseMockModel(
+        (prompt) => this._durablePausePrompts.push(prompt),
+        this._durablePauseTwoCalls,
+        this._pendingReplyHold
+          ? async () => {
+              this._pendingReplyHeld = true;
+              await this._pendingReplyHold?.promise;
+            }
+          : undefined,
+        this._durablePauseReuseId
       );
     }
     if (this._repairToolCalls) {
@@ -11102,6 +10860,7 @@ export class ThinkToolsTestAgent extends Think {
           execute: async function* ({ message }: { message: string }) {
             self._echoExecuteCount++;
             self._echoConnectionId = getCurrentAgent().connection?.id;
+            if (self._echoWritesState) self._recordEchoCaller();
             yield `echo-prelim-1: ${message}`;
             yield `echo-prelim-2: ${message}`;
             yield `echo: ${message}`;
@@ -11197,19 +10956,35 @@ export class ThinkToolsTestAgent extends Think {
         this._durablePauseApproval === "predicate-hello"
           ? ({ input }: { input: { message: string } }) =>
               input.message === "hello"
-          : this._durablePauseApproval;
+          : this._durablePauseApproval === "slow-predicate"
+            ? async () => {
+                // Slower than the action's timeout.
+                await new Promise((resolve) => setTimeout(resolve, 60));
+                return true;
+              }
+            : this._durablePauseApproval;
       actions.pauseAction = action({
         name: "pauseAction",
         description: "A durable-pause action awaiting human approval",
         inputSchema: z.object({ message: z.string() }),
-        kind: "durable-pause",
+        kind: this._durablePauseUngated ? "server" : "durable-pause",
         approvalSummary: "Approve pause action",
         approvalRisk: "high",
         permissions: ["pause:run"],
         idempotencyKey: this._durablePauseIdempotencyKey ?? undefined,
-        ...(approval !== undefined && { approval }),
+        ...(approval !== undefined &&
+          !this._durablePauseUngated && { approval }),
+        ...(this._durablePauseApproval === "slow-predicate" && {
+          timeoutMs: 20
+        }),
         execute: async ({ message }, ctx): Promise<unknown> => {
           this._durablePauseExecCount++;
+          this._durablePauseRunRequestId = ctx.requestId;
+          this._durablePauseSignalAbortedAtRun = ctx.signal.aborted;
+          this.ctx.storage.kv.put(
+            DURABLE_PAUSE_RUNS_KEY,
+            (this.ctx.storage.kv.get<number>(DURABLE_PAUSE_RUNS_KEY) ?? 0) + 1
+          );
           if (this._durablePauseAttachReply) {
             ctx.attachReply({ type: "voice_note" });
           }
@@ -11403,6 +11178,46 @@ export class ThinkToolsTestAgent extends Think {
     super(ctx, env);
     // Before this isolate's start, whose sweep reads the retention.
     this._applyKeptLedgerAction();
+    if (this.ctx.storage.kv.get<boolean>(KEPT_DURABLE_PAUSE_KEY)) {
+      this._useDurablePauseAction = true;
+    }
+    const ttl = this.ctx.storage.kv.get<number>(KEPT_PENDING_APPROVAL_TTL_KEY);
+    if (ttl !== undefined) this.actionPendingApprovalTtlMs = ttl;
+  }
+
+  /** `actionPendingApprovalTtlMs`, kept across resets (read before start). */
+  async keepActionPendingApprovalTtlForTest(ms: number): Promise<void> {
+    this.ctx.storage.kv.put(KEPT_PENDING_APPROVAL_TTL_KEY, ms);
+    this.actionPendingApprovalTtlMs = ms;
+  }
+
+  /** The durable-pause action, kept across resets. */
+  async keepDurablePauseActionForTest(): Promise<void> {
+    this.ctx.storage.kv.put(KEPT_DURABLE_PAUSE_KEY, true);
+    this._useDurablePauseAction = true;
+  }
+
+  /**
+   * The next model call (in this isolate or a later one) hangs, before any
+   * stream or after some text, until the isolate is reset.
+   */
+  async hangNextModelCallForTest(
+    stage: "connect" | "after-text"
+  ): Promise<void> {
+    this._nextCallHangingForTest = false;
+    this.ctx.storage.kv.put(PAUSE_NEXT_CALL_HANGS_KEY, stage);
+  }
+
+  private _nextCallHangingForTest = false;
+
+  /** Whether that call has started and hangs. */
+  async nextCallHangingForTest(): Promise<boolean> {
+    return this._nextCallHangingForTest;
+  }
+
+  /** What the durable-pause action has run, across resets. */
+  async durablePauseRunsKeptForTest(): Promise<number> {
+    return this.ctx.storage.kv.get<number>(DURABLE_PAUSE_RUNS_KEY) ?? 0;
   }
 
   /**
@@ -11470,8 +11285,11 @@ export class ThinkToolsTestAgent extends Think {
     | "attach-then-throw" = "two";
   private _useDurablePauseAction = false;
   private _durablePausePrompts: string[] = [];
-  private _durablePauseApproval: boolean | "predicate-hello" | undefined =
-    undefined;
+  private _durablePauseApproval:
+    | boolean
+    | "predicate-hello"
+    | "slow-predicate"
+    | undefined = undefined;
   private _durablePauseIdempotencyKey: string | null = null;
   private _durablePauseExecCount = 0;
   private _durablePauseExecThrows: boolean | "large" = false;
@@ -11773,26 +11591,87 @@ export class ThinkToolsTestAgent extends Think {
     `;
   }
 
-  async migrateLegacyActionLedgerForTest(): Promise<boolean> {
-    await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
-    return (
-      this.sql<{ name: string }>`
-        SELECT name FROM sqlite_master
-        WHERE type = 'table' AND name = 'cf_think_action_ledger'
-      `.length > 0
-    );
+  /**
+   * Run a keyed effect as a keyed action does, with `input` (a number
+   * `at` becomes a `Date`, as a schema that parses a timestamp gives one).
+   * Returns how it went.
+   */
+  async runKeyedEffectForTest(
+    key: string,
+    /** `at: null`: an object with no keys where a Date could be. */
+    input: { at?: number | null; n?: number }
+  ): Promise<string> {
+    const outcome = await runEffectOnce(this.tasks, createEffectState(), {
+      key,
+      name: "keyed",
+      input:
+        input.at === undefined
+          ? { n: input.n }
+          : { at: input.at === null ? {} : new Date(input.at) },
+      run: async () => "ran",
+      reclaimAfterMs: false
+    });
+    return outcome.status;
   }
 
   // ── Durable-pause action test helpers ───────────────────────────
 
+  private _durablePauseTwoCalls = false;
+  private _approveAllParkedForTest = false;
+
+  private _pendingReplyHold: {
+    promise: Promise<void>;
+    resolve: () => void;
+  } | null = null;
+  private _pendingReplyHeld = false;
+
+  /**
+   * The parking reply is held after its paused calls, before the text the
+   * model writes while they wait: nothing of the reply is stored until
+   * released. With `twoCalls`, the parking step calls the action twice.
+   */
+  async holdParkingReplyForTest(options?: {
+    twoCalls?: boolean;
+  }): Promise<void> {
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    this._pendingReplyHold = { promise, resolve };
+    this._pendingReplyHeld = false;
+    this._durablePauseTwoCalls = options?.twoCalls ?? false;
+  }
+
+  async parkingReplyHeldForTest(): Promise<boolean> {
+    return this._pendingReplyHeld;
+  }
+
+  async releaseParkingReplyForTest(): Promise<void> {
+    this._pendingReplyHold?.resolve();
+    this._pendingReplyHold = null;
+  }
+
+  /** The parking step calls the action twice; both are approved mid-reply. */
+  async twoPausesApprovedMidReplyForTest(): Promise<void> {
+    this._durablePauseTwoCalls = true;
+    this._approveAllParkedForTest = true;
+    this._approveParkedInNextStepForTest = true;
+  }
+
   async useDurablePauseActionForTest(options?: {
-    approval?: boolean | "predicate-hello";
+    approval?: boolean | "predicate-hello" | "slow-predicate";
     idempotencyKey?: string;
     execThrows?: boolean | "large";
     largeOutput?: boolean;
     attachReply?: boolean;
+    /** The same name, as an action that asks no one (`kind: "server"`). */
+    ungated?: boolean;
+    /** The outcome's continuation calls the action again under `dp1`. */
+    reuseIdInContinuation?: boolean;
   }): Promise<void> {
     this._useDurablePauseAction = true;
+    this._durablePauseReuseId = options?.reuseIdInContinuation ?? false;
+    this._durablePauseUngated = options?.ungated ?? false;
     this._durablePauseApproval = options?.approval;
     this._durablePauseIdempotencyKey = options?.idempotencyKey ?? null;
     this._durablePauseExecThrows = options?.execThrows ?? false;
@@ -11811,6 +11690,22 @@ export class ThinkToolsTestAgent extends Think {
 
   async waitUntilStableForTest(): Promise<boolean> {
     return this.waitUntilStable({ timeout: 5_000 });
+  }
+
+  private _durablePauseSignalAbortedAtRun: boolean | null = null;
+  private _durablePauseUngated = false;
+  private _durablePauseReuseId = false;
+
+  /** Whether the action's signal was already aborted when it last ran. */
+  async durablePauseSignalAbortedAtRunForTest(): Promise<boolean | null> {
+    return this._durablePauseSignalAbortedAtRun;
+  }
+
+  private _durablePauseRunRequestId: string | null = null;
+
+  /** The request id the durable-pause action last ran with. */
+  async durablePauseRunRequestIdForTest(): Promise<string | null> {
+    return this._durablePauseRunRequestId;
   }
 
   async getDurablePauseExecCount(): Promise<number> {
@@ -11985,6 +11880,9 @@ export class ThinkToolsTestAgent extends Think {
     executionId: string;
     output: string;
   }): Promise<void> {
+    // The release writes its schema version at every start it makes: the
+    // key is how this version knows to read what the release left.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     await this.ctx.storage.put("cf_think_deferred_resolved_pauses", [
       [
         options.toolCallId,
@@ -11993,15 +11891,151 @@ export class ThinkToolsTestAgent extends Think {
     ]);
   }
 
-  /** Run the pause migration; true when the old table is still there. */
-  async migrateLegacyPauseRecordsForTest(): Promise<boolean> {
-    await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
-    return (
-      this.sql<{ name: string }>`
-        SELECT name FROM sqlite_master
-        WHERE type = 'table' AND name = 'cf_think_action_pending_approvals'
-      `.length > 0
+  /** The approvals waiting when the app's own `onStart` ran. */
+  override async onStart(): Promise<void> {
+    this.ctx.storage.kv.put(
+      "test:pending-at-start",
+      (await this.pendingApprovals()).map((entry) => entry.executionId)
     );
+  }
+
+  async pendingAtStartForTest(): Promise<string[]> {
+    return this.ctx.storage.kv.get<string[]>("test:pending-at-start") ?? [];
+  }
+
+  /**
+   * In sub-agent `child`: what think@0.24.0 stored for actions there (a
+   * parked approval, a settled keyed action), with the release's key.
+   */
+  async seedChildReleasedActionsForTest(child: string): Promise<void> {
+    const agent = await this.subAgent(ThinkToolsTestAgent, child);
+    await agent.insertLegacyActionPendingRowForTest({
+      executionId: "actpause_child",
+      message: "old"
+    });
+    await agent.insertLegacyKeyedActionRowForTest("recorded", { n: 1 });
+    // The action is there from each start on, so a count of 0 runs at a
+    // later start says nothing ran, not that there was nothing to run it.
+    await agent.keepDurablePauseActionForTest();
+    await agent.markReleaseRanForTest();
+  }
+
+  /**
+   * Replace sub-agent `child`'s storage with what a think@0.24.0 object
+   * left (a dump the release wrote: it holds a parked approval, with
+   * the release's Tasks, Sessions and action tables), before the child's
+   * first start on this version over it.
+   */
+  async seedChildFromReleaseDumpForTest(child: string): Promise<void> {
+    await (
+      await this.subAgent(ThinkToolsTestAgent, child)
+    ).seedReleaseDumpAsSubAgentForTest();
+  }
+
+  /** The dump as this object's storage, with its own sub-agent keys kept. */
+  async seedReleaseDumpAsSubAgentForTest(): Promise<void> {
+    // The keys that say which sub-agent this is stay this object's own:
+    // the dump was a root's, and without the flag the next start would
+    // take this object for one.
+    const identity = [
+      "cf_agents_facet_name",
+      "cf_agents_is_facet",
+      "cf_agents_parent_path"
+    ].flatMap((key) => {
+      const value = this.ctx.storage.kv.get(key);
+      return value === undefined ? [] : [[key, value] as const];
+    });
+    // A sub-agent has no alarm of its own.
+    await seedReleaseStorage(this.ctx, {
+      ...(releasedThinkStorage as ReleaseDump),
+      alarm: null
+    });
+    for (const [key, value] of identity) this.ctx.storage.kv.put(key, value);
+    // The fixture's own setting, beside the release's keys: the action is
+    // there from each start on.
+    await this.keepDurablePauseActionForTest();
+    await this.ctx.storage.sync();
+  }
+
+  /** A settled keyed action as think@0.24.0 recorded it. */
+  async insertLegacyKeyedActionRowForTest(
+    key: string,
+    input: { n: number }
+  ): Promise<void> {
+    this.sql`
+      CREATE TABLE IF NOT EXISTS cf_think_action_ledger (
+        key TEXT PRIMARY KEY,
+        action_name TEXT NOT NULL,
+        request_id TEXT,
+        tool_call_id TEXT,
+        input_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        result_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `;
+    this.sql`
+      INSERT INTO cf_think_action_ledger (
+        key, action_name, request_id, tool_call_id, input_hash, status,
+        result_json, created_at, updated_at
+      ) VALUES (
+        ${key}, ${"keyed"}, ${null}, ${null}, ${stableHash(input)},
+        ${"settled"},
+        ${JSON.stringify({ valuePresent: true, value: "ran on 0.24.0" })},
+        ${Date.now()}, ${Date.now()}
+      )
+    `;
+  }
+
+  /** Made once per instance: another value says another instance answers. */
+  readonly #instanceIdForTest = crypto.randomUUID();
+
+  async instanceIdForTest(): Promise<string> {
+    return this.#instanceIdForTest;
+  }
+
+  /** The instance of sub-agent `child` that answers now. */
+  async childInstanceIdForTest(child: string): Promise<string> {
+    return (
+      await this.subAgent(ThinkToolsTestAgent, child)
+    ).instanceIdForTest();
+  }
+
+  /** What sub-agent `child` has of the actions 0.24.0 stored there. */
+  async childReleasedActionsForTest(child: string): Promise<{
+    pending: string[];
+    keyed: string;
+    ran: number;
+  }> {
+    const agent = await this.subAgent(ThinkToolsTestAgent, child);
+    await agent.useDurablePauseActionForTest();
+    return {
+      pending: (await agent.pendingApprovals()).map(
+        (entry) => entry.executionId
+      ),
+      keyed: await agent.runKeyedEffectForTest("recorded", { n: 1 }),
+      ran: await agent.getDurablePauseExecCount()
+    };
+  }
+
+  /** Approve `executionId` in sub-agent `child`. */
+  async approveInChildForTest(
+    child: string,
+    executionId: string
+  ): Promise<unknown> {
+    const agent = await this.subAgent(ThinkToolsTestAgent, child);
+    await agent.useDurablePauseActionForTest();
+    return agent.approveExecutionForTest(executionId);
+  }
+
+  /**
+   * Leave the release's schema key, as it does at each of its starts: the
+   * next start of this version runs the one migration over what the
+   * fixtures seeded.
+   */
+  async markReleaseRanForTest(): Promise<void> {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** The resolved pauses whose outcome waits for the transcript. */
@@ -12137,6 +12171,47 @@ export class ThinkToolsTestAgent extends Think {
   /** The connection an async-generator `echo` saw on its first step. */
   private _echoConnectionId: string | undefined;
 
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  /** Whether an async-generator `echo` tries to write the agent's state. */
+  private _echoWritesState = false;
+  private _echoCaller:
+    | { connection: "readonly" | "writable" | null; setState: string }
+    | undefined;
+
+  async setEchoWritesStateForTest(): Promise<void> {
+    this._echoWritesState = true;
+  }
+
+  /** The connection the last state-writing `echo` ran with, and whether it could write. */
+  async echoCallerForTest() {
+    return this._echoCaller;
+  }
+
+  private _recordEchoCaller(): void {
+    const connection = getCurrentAgent().connection;
+    let setState = "ok";
+    try {
+      this.setState({ echoed: true } as never);
+    } catch (error) {
+      setState = `blocked: ${(error as Error).message}`;
+    }
+    this._echoCaller = {
+      connection: connection
+        ? this.isConnectionReadonly(connection)
+          ? "readonly"
+          : "writable"
+        : null,
+      setState
+    };
+  }
+
   async echoConnectionForTest(): Promise<{
     ran: string | undefined;
     open: string[];
@@ -12217,7 +12292,42 @@ export class ThinkToolsTestAgent extends Think {
     this._repairToolCalls = true;
   }
 
-  override beforeTurn(ctx: TurnContext): TurnConfig | void {
+  private _turnHoldForTest:
+    | { entered: boolean; release: () => void; released: Promise<void> }
+    | undefined;
+
+  /** Hold the next turn in its `beforeTurn` until released. */
+  async holdTurnForTest(): Promise<void> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._turnHoldForTest = { entered: false, release, released };
+  }
+
+  /** Whether the held turn has reached its `beforeTurn`. */
+  async turnHeldForTest(): Promise<boolean> {
+    return this._turnHoldForTest?.entered ?? false;
+  }
+
+  /** Let the held turn go on, and hold no later one. */
+  async releaseTurnForTest(): Promise<void> {
+    this._turnHoldForTest?.release();
+    this._turnHoldForTest = undefined;
+  }
+
+  override beforeTurn(
+    ctx: TurnContext
+  ): TurnConfig | void | Promise<TurnConfig | void> {
+    const hold = this._turnHoldForTest;
+    if (hold && !hold.entered) {
+      hold.entered = true;
+      return hold.released.then(() => this._beforeTurnNow(ctx));
+    }
+    return this._beforeTurnNow(ctx);
+  }
+
+  protected _beforeTurnNow(ctx: TurnContext): TurnConfig | void {
     if (this._oneStepOutput) {
       return {
         output: Output.object({ schema: z.object({ answer: z.string() }) }),
@@ -12551,6 +12661,8 @@ const STALE_WINDOW_KEY = "test:submission-stale-ms";
 /** Where {@link ThinkProgrammaticTestAgent} keeps a hold across a reset. */
 const HOLD_AFTER_RESET_KEY = "test:hold-chunks-after-reset";
 const FAIL_AFTER_RESET_KEY = "test:fail-in-band-after-reset";
+const FINAL_ANSWER_KEY = "test:final-answer";
+const WORKFLOW_EVENTS_KEY = "test:workflow-events";
 
 export class ThinkProgrammaticTestAgent extends Think {
   protected static override submissionRecoveryStaleMs = 15 * 60 * 1000;
@@ -12800,6 +12912,13 @@ export class ThinkProgrammaticTestAgent extends Think {
         this._chunkHold
       );
     }
+    // A final answer kept across a reset.
+    const keptAnswer = this.ctx.storage.kv.get<{ args: unknown }>(
+      FINAL_ANSWER_KEY
+    );
+    if (keptAnswer && this._finalAnswerResponse === undefined) {
+      this._finalAnswerResponse = keptAnswer.args;
+    }
     if (this._finalAnswerResponse !== undefined) {
       return createFinalAnswerMockModel(
         this._finalAnswerResponse,
@@ -12950,7 +13069,42 @@ export class ThinkProgrammaticTestAgent extends Think {
     };
   }
 
-  override onChatResponse(result: ChatResponseResult): void {
+  /** Reset the isolate inside the next response hook, as an eviction would. */
+  async resetInNextResponseHookForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:reset-in-response-hook", true);
+  }
+
+  #responseHookGate: { held: boolean; release: () => void } | null = null;
+
+  /** The next `onChatResponse` call does not return until released. */
+  async holdNextResponseHookForTest(): Promise<void> {
+    this.#responseHookGate = { held: false, release: () => {} };
+  }
+
+  async isResponseHookHeldForTest(): Promise<boolean> {
+    return this.#responseHookGate?.held ?? false;
+  }
+
+  async releaseResponseHookForTest(): Promise<void> {
+    this.#responseHookGate?.release();
+    this.#responseHookGate = null;
+  }
+
+  override onChatResponse(result: ChatResponseResult): void | Promise<void> {
+    const gate = this.#responseHookGate;
+    if (gate && !gate.held) {
+      this._responseLog.push(result);
+      gate.held = true;
+      return new Promise<void>((resolve) => {
+        gate.release = resolve;
+      });
+    }
+    if (this.ctx.storage.kv.get<boolean>("test:reset-in-response-hook")) {
+      this.ctx.storage.kv.delete("test:reset-in-response-hook");
+      return this.ctx.storage.sync().then(() => {
+        this.ctx.abort("test: forced reset");
+      });
+    }
     if (this._clearDuringResponseHook) {
       this._clearDuringResponseHook = false;
       this.resetTurnState();
@@ -12965,18 +13119,6 @@ export class ThinkProgrammaticTestAgent extends Think {
         `[0]
       : undefined;
     if (row) this._submissionSettlementRows.set(result.requestId, row);
-  }
-
-  /** Abort the request (not cancelSubmission), after it starts streaming. */
-  async abortSubmissionRequestForTest(requestId: string): Promise<void> {
-    for (let attempt = 0; attempt < 200; attempt++) {
-      if (this._replyStreams.latestActiveStreamInfoForRequest(requestId)) {
-        this.abortRequest(requestId);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    throw new Error("Submission request never started streaming");
   }
 
   /** Replay startup against the row captured before normal ledger settlement. */
@@ -13008,6 +13150,30 @@ export class ThinkProgrammaticTestAgent extends Think {
       throw new Error("simulated workflow event failure");
     }
     this._workflowEventLog.push({ workflowName, workflowId, event });
+    // Kept in storage too, so a test can count events across a reset.
+    this.ctx.storage.kv.put(WORKFLOW_EVENTS_KEY, [
+      ...(this.ctx.storage.kv.get<unknown[]>(WORKFLOW_EVENTS_KEY) ?? []),
+      { workflowName, workflowId, event }
+    ]);
+  }
+
+  /** Every workflow event sent, across resets. */
+  async workflowEventsKeptForTest(): Promise<
+    Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>
+  > {
+    return (
+      this.ctx.storage.kv.get<
+        Array<{
+          workflowName: string;
+          workflowId: string;
+          event: { type: string; payload?: unknown };
+        }>
+      >(WORKFLOW_EVENTS_KEY) ?? []
+    );
   }
 
   override async onSubmissionStatus(
@@ -13366,12 +13532,37 @@ export class ThinkProgrammaticTestAgent extends Think {
     this.ctx.storage.kv.put(FAIL_AFTER_RESET_KEY, errorText);
   }
 
+  /** Add messages through the public `addMessages`. */
+  async addMessagesForTest(messages: UIMessage[]): Promise<void> {
+    await this.addMessages(messages);
+  }
+
+  /** Delete messages through the session, as an app can. */
+  async deleteMessagesForTest(ids: string[]): Promise<void> {
+    await this.session.deleteMessages(ids);
+  }
+
   async holdChunksAfterForTest(after: number): Promise<void> {
     let open = () => {};
     const released = new Promise<void>((resolve) => {
       open = resolve;
     });
     this._chunkHold = { after, reached: false, released, open };
+  }
+
+  /** The next final-answer call waits halfway through its arguments. */
+  async holdFinalAnswerMidInputForTest(): Promise<void> {
+    let open = () => {};
+    const released = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    this._chunkHold = {
+      after: 0,
+      reached: false,
+      released,
+      open,
+      midInput: true
+    };
   }
 
   /** Resolve once no turn runs or waits. */
@@ -13417,6 +13608,33 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   async clearInBandStreamErrorResponse(): Promise<void> {
     this._inBandErrorResponse = null;
+  }
+
+  private _appWordsDetachedMessages = false;
+
+  /** From now on this app words the detached-run messages itself. */
+  async wordDetachedMessagesForTest(): Promise<void> {
+    this._appWordsDetachedMessages = true;
+  }
+
+  protected override formatDetachedCompletion(
+    run: AgentToolRunInfo,
+    result: AgentToolLifecycleResult
+  ): string {
+    if (!this._appWordsDetachedMessages) {
+      return super.formatDetachedCompletion(run, result);
+    }
+    return `APP: ${run.agentType} ${run.runId} ended ${result.status}`;
+  }
+
+  protected override formatDetachedMilestone(
+    run: AgentToolRunInfo,
+    milestone: Parameters<Think["formatDetachedMilestone"]>[1]
+  ): string {
+    if (!this._appWordsDetachedMessages) {
+      return super.formatDetachedMilestone(run, milestone);
+    }
+    return `APP: ${run.runId} reached ${milestone.name}`;
   }
 
   async notifyDetachedFinishForTest(options?: {
@@ -13490,54 +13708,6 @@ export class ThinkProgrammaticTestAgent extends Think {
     }
   }
 
-  /**
-   * Prove that a serialized detached delivery (the fast-path / backbone case)
-   * runs strictly BETWEEN turns: while a turn is occupying the queue, a
-   * `_runDetachedDelivery(_, { serialize: true })` must wait for it rather than
-   * interleave its state-mutating callback with the active turn (#1752 fix #2).
-   */
-  async serializedDetachedDeliveryOrderingForTest(): Promise<string[]> {
-    const order: string[] = [];
-    const internals = this as unknown as {
-      _turnQueue: {
-        enqueue: (id: string, fn: () => Promise<void>) => Promise<void>;
-      };
-      _runDetachedDelivery: (
-        invoke: () => Promise<void>,
-        options?: { serialize?: boolean }
-      ) => Promise<void>;
-    };
-
-    let releaseTurn!: () => void;
-    const turnGate = new Promise<void>((resolve) => {
-      releaseTurn = resolve;
-    });
-
-    // Occupy the turn queue with a still-running "turn".
-    const turnPromise = internals._turnQueue.enqueue(
-      "test-active-turn",
-      async () => {
-        await turnGate;
-        order.push("turn");
-      }
-    );
-
-    // A serialized delivery dispatched while the turn is active must queue
-    // behind it, not run concurrently.
-    const deliveryPromise = internals._runDetachedDelivery(
-      async () => {
-        order.push("delivery");
-      },
-      { serialize: true }
-    );
-
-    // Let the delivery (incorrectly) run first if it were NOT serialized.
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    releaseTurn();
-    await Promise.all([turnPromise, deliveryPromise]);
-    return order;
-  }
-
   async setThrowingStreamError(message: string | null): Promise<void> {
     this._throwBeforeTurnError = message;
   }
@@ -13604,6 +13774,12 @@ export class ThinkProgrammaticTestAgent extends Think {
     return JSON.stringify(this._finalAnswerCalls);
   }
 
+  /** As {@link setFinalAnswerResponseForTest}, and for the isolates after a reset. */
+  async keepFinalAnswerResponseForTest(args: unknown): Promise<void> {
+    this.ctx.storage.kv.put(FINAL_ANSWER_KEY, { args });
+    this._finalAnswerResponse = args;
+  }
+
   async setFinalAnswerResponseForTest(args: unknown): Promise<void> {
     this._finalAnswerResponse = args;
   }
@@ -13631,6 +13807,11 @@ export class ThinkProgrammaticTestAgent extends Think {
     this._workflowEventFailuresRemaining = count;
   }
 
+  /** How many of the failures set above are still to come. */
+  async workflowEventFailuresLeftForTest(): Promise<number> {
+    return this._workflowEventFailuresRemaining;
+  }
+
   private readonly _serverErrorLog: string[] = [];
 
   override onError(connectionOrError: unknown, error?: unknown): void {
@@ -13647,14 +13828,27 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   /** Emulate a reset that cut a submission's terminal report short. */
   async repeatSubmissionReportForTest(submissionId: string): Promise<void> {
-    // The run of a submission on the harness-backed Think is named by its
-    // session too.
+    // Think runs a submission on the agent's Tasks. Its run is named
+    // by the submission id; a harness session that is not on the shared
+    // chat dispatch names it by its session too. Whichever row exists.
     const shell = this as unknown as {
       harness?: { session(): { id: string } };
     };
-    const runId = shell.harness
-      ? JSON.stringify([shell.harness.session().id, submissionId])
-      : submissionId;
+    const candidates = [
+      submissionId,
+      ...(shell.harness
+        ? [JSON.stringify([shell.harness.session().id, submissionId])]
+        : [])
+    ];
+    const runId = candidates.find(
+      (id) =>
+        this.ctx.storage.sql
+          .exec("SELECT 1 FROM cf_agents_task_runs WHERE run_id = ?", id)
+          .toArray().length > 0
+    );
+    if (!runId) {
+      throw new Error(`no run for submission ${submissionId}`);
+    }
     this.ctx.storage.sql.exec(
       "UPDATE cf_agents_task_runs SET notified = NULL WHERE run_id = ?",
       runId
@@ -13680,7 +13874,7 @@ export class ThinkProgrammaticTestAgent extends Think {
   }
 
   /**
-   * The stale window for this object, kept across a reset (the class's own
+   * The stale window for this object, kept across a reset (Think's own
    * value is in memory): `onStart` puts it back.
    */
   async keepSubmissionRecoveryStaleMsForTest(ms: number): Promise<void> {
@@ -13801,6 +13995,52 @@ export class ThinkProgrammaticTestAgent extends Think {
     return this.runTurn({ mode: "submit", input: text, ...options });
   }
 
+  /**
+   * Call `cancelChat` and `cancelAllChats` without awaiting, as think@0.24.0's
+   * callers do. True when both returned nothing.
+   */
+  async cancelSynchronouslyForTest(requestId: string): Promise<boolean> {
+    const one: unknown = this.cancelChat(requestId);
+    const all: unknown = this.cancelAllChats();
+    return one === undefined && all === undefined;
+  }
+
+  /** `submitMessages` with two new user messages under one id. */
+  async testSubmitTwoUnderOneIdForTest(
+    id: string,
+    submissionId: string
+  ): Promise<SubmitMessagesResult> {
+    return this.submitMessages(
+      [
+        { id, role: "user", parts: [{ type: "text", text: "the first" }] },
+        { id, role: "user", parts: [{ type: "text", text: "the second" }] }
+      ],
+      { submissionId }
+    );
+  }
+
+  /** `saveMessages([])`: what it returned, or what it threw. */
+  async saveNothingForTest(): Promise<string> {
+    try {
+      return JSON.stringify(await this.saveMessages([]));
+    } catch (error) {
+      return `THROWS ${(error as Error).message}`;
+    }
+  }
+
+  /** `runTurn({ mode: "submit" })` with one user message under `id`. */
+  async testRunTurnSubmitMessage(
+    id: string,
+    text: string,
+    submissionId: string
+  ): Promise<SubmitMessagesResult> {
+    return this.runTurn({
+      mode: "submit",
+      input: [{ id, role: "user", parts: [{ type: "text", text }] }],
+      submissionId
+    });
+  }
+
   async testRunTurnStream(text: string): Promise<TestChatResult> {
     const callback = new TestCollectingCallback();
     await this.runTurn({ mode: "stream", input: text, callback });
@@ -13898,17 +14138,20 @@ export class ThinkProgrammaticTestAgent extends Think {
       submissionId?: string;
       idempotencyKey?: string;
       metadata?: Record<string, unknown>;
+      /** The user message's id; a new one when unset. */
+      messageId?: string;
     }
   ): Promise<SubmitMessagesResult> {
+    const { messageId, ...submitOptions } = options ?? {};
     return this.submitMessages(
       [
         {
-          id: crypto.randomUUID(),
+          id: messageId ?? crypto.randomUUID(),
           role: "user" as const,
           parts: [{ type: "text" as const, text }]
         }
       ],
-      options
+      submitOptions
     );
   }
 
@@ -14038,14 +14281,86 @@ export class ThinkProgrammaticTestAgent extends Think {
 
       active.release();
       await activeTurn;
-      await (
-        this as unknown as {
-          _turnQueue: { waitForIdle: () => Promise<void> };
-        }
-      )._turnQueue.waitForIdle();
+      await waitForThinkIdleForTest(this);
       await this.drainWorkflowNotificationsForTest();
 
       return {
+        submission: await this.inspectSubmission(submissionId),
+        messages: await this.getMessages(),
+        responses: this._responseLog,
+        submissionLog: this._submissionLog,
+        workflowEvents: this._workflowEventLog
+      };
+    } finally {
+      active.release();
+      await activeTurn.catch(() => {});
+    }
+  }
+
+  /**
+   * The same as `cancelQueuedRunningSubmissionBeforeSlotForTest`, through
+   * public steps only: a turn is parked in `beforeTurn`, a submission is
+   * accepted behind it and cancelled while it waits, then the turn is let
+   * go and the agent is left with no open run. A submission waiting behind
+   * a turn read `running` on think@0.24.0 and reads `pending` today
+   * (H11-DIFF section 3); the cancel lands on whichever it reads.
+   */
+  async cancelSubmissionWaitingBehindTurnForTest(options?: {
+    submissionId?: string;
+    metadata?: Record<string, unknown>;
+    messageTexts?: string[];
+    channel?: string;
+  }): Promise<{
+    waitingAs: ThinkSubmissionInspection["status"];
+    submission: ThinkSubmissionInspection | null;
+    messages: UIMessage[];
+    responses: ChatResponseResult[];
+    submissionLog: ThinkSubmissionInspection[];
+    workflowEvents: Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>;
+  }> {
+    const active = await this._holdActiveTurnForTest("active turn");
+    const activeTurn = active.turn;
+    try {
+      const submissionId = options?.submissionId ?? "sub-waiting-cancel";
+      const messageTexts = options?.messageTexts ?? ["queued then cancelled"];
+      await this.submitMessages(
+        messageTexts.map((text, index) => ({
+          id: `${submissionId}-message-${index}`,
+          role: "user" as const,
+          parts: [{ type: "text" as const, text }]
+        })),
+        {
+          submissionId,
+          metadata: options?.metadata,
+          channel: options?.channel
+        }
+      );
+      // think@0.24.0 read `running` here; Think reads `pending` (H11-DIFF
+      // section 3). The cancel lands on whichever the waiting submission
+      // reads.
+      const waiting = await this._waitForSubmissionForTest(
+        submissionId,
+        (submission) =>
+          submission.status === "running" || submission.status === "pending"
+      );
+      const waitingAs = waiting.status;
+      await this.cancelSubmission(submissionId, "cancelled before queue slot");
+
+      active.release();
+      await activeTurn;
+      const deadline = Date.now() + 10_000;
+      while (!(await this.isTasksIdleForTest())) {
+        if (Date.now() > deadline) throw new Error("runs never settled");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await this.drainWorkflowNotificationsForTest();
+
+      return {
+        waitingAs,
         submission: await this.inspectSubmission(submissionId),
         messages: await this.getMessages(),
         responses: this._responseLog,
@@ -14103,6 +14418,18 @@ export class ThinkProgrammaticTestAgent extends Think {
     limit?: number;
   }): Promise<ThinkSubmissionInspection[]> {
     return this.listSubmissions(options);
+  }
+
+  /** The next run Tasks is asked to start (a delivery's accept) is refused. */
+  async refuseNextTaskRunForTest(): Promise<void> {
+    const tasks = this.tasks as unknown as {
+      run(...args: unknown[]): Promise<unknown>;
+    };
+    const run = tasks.run;
+    tasks.run = async () => {
+      tasks.run = run;
+      throw new Error("storage refused the write");
+    };
   }
 
   async cancelSubmissionForTest(
@@ -14192,6 +14519,9 @@ export class ThinkProgrammaticTestAgent extends Think {
       outputJson?: string;
     }>
   ): Promise<void> {
+    // The release's schema version key, which it writes at every start:
+    // this version reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_think_submissions (
         submission_id TEXT PRIMARY KEY,
@@ -14299,14 +14629,13 @@ export class ThinkProgrammaticTestAgent extends Think {
     patchSubmissionProgressForTest(this, submissionId, progress);
   }
 
+  /**
+   * Whether the release's submissions are still to be carried: its schema
+   * version key is there until a start has carried them. (The table
+   * itself stays, for a rollback.)
+   */
   async hasLegacySubmissionTableForTest(): Promise<boolean> {
-    return (
-      this.ctx.storage.sql
-        .exec(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name='cf_think_submissions'"
-        )
-        .toArray().length > 0
-    );
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
   }
 
   async recoverSubmissionsForTest(): Promise<void> {
@@ -14322,25 +14651,6 @@ export class ThinkProgrammaticTestAgent extends Think {
         resultStatus: undefined,
         output: undefined
       });
-    }
-  }
-
-  /** Seed legacy terminal evidence or an overflow attempt awaiting its retry. */
-  async seedSubmissionStreamForTest(
-    requestId: string,
-    status: "completed" | "error" | "retry"
-  ): Promise<void> {
-    const streams = this["_replyStreams"];
-    const streamId = streams.start(requestId);
-    if (status === "error") streams.error(streamId, requestId);
-    else streams.complete(streamId);
-    if (status === "retry") {
-      const running = runningSubmissionForRequest(this, requestId);
-      if (running) {
-        patchSubmissionProgressForTest(this, running.runId, {
-          resultStatus: "retry"
-        });
-      }
     }
   }
 
@@ -14532,43 +14842,6 @@ export class ThinkProgrammaticTestAgent extends Think {
     for (let i = 0; i < times; i++) {
       await internals._persistOrphanedStream(streamId);
     }
-  }
-
-  async continueRecoveredChatForTest(requestId: string): Promise<void> {
-    await this._chatRecoveryContinueDetached({
-      recoveredRequestId: requestId
-    });
-  }
-
-  /**
-   * Like `continueRecoveredChatForTest` but catches in-DO and returns the
-   * thrown message (or `null` when nothing threw) — a rejection crossing the
-   * RPC boundary is also reported by workerd as an unhandled rejection, which
-   * pollutes test output even when the caller expects it.
-   */
-  async continueRecoveredChatCatchingForTest(
-    requestId: string
-  ): Promise<string | null> {
-    try {
-      await this._chatRecoveryContinueDetached({
-        recoveredRequestId: requestId
-      });
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
-  }
-
-  async cancelDuringRecoveredContinuationForTest(
-    requestId: string,
-    delayMs: number
-  ): Promise<void> {
-    const continuation = this._chatRecoveryContinueDetached({
-      recoveredRequestId: requestId
-    });
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    await this.cancelSubmission(requestId, "stop during recovery");
-    await continuation.catch(() => {});
   }
 
   async scheduleRecoveredContinuationForTest(requestId: string): Promise<void> {
@@ -14769,6 +15042,34 @@ export class ThinkProgrammaticTestAgent extends Think {
     );
   }
 
+  /**
+   * A retry of a workflow notification as the released version scheduled
+   * it: a persisted schedule that names `_cfDeliverWorkflowNotification`,
+   * with the retry's count and the time of its first failure.
+   */
+  async scheduleReleasedWorkflowRetryForTest(options: {
+    submissionId: string;
+    workflowId: string;
+    eventType: string;
+    attempts: number;
+    firstFailedAt: number;
+  }): Promise<void> {
+    await this.schedule(
+      new Date(Date.now() + 50),
+      "_cfDeliverWorkflowNotification" as keyof this,
+      {
+        workflowName: "TEST_WORKFLOW",
+        workflowId: options.workflowId,
+        event: {
+          type: options.eventType,
+          payload: { submissionId: options.submissionId, status: "completed" }
+        },
+        attempts: options.attempts,
+        firstFailedAt: options.firstFailedAt
+      }
+    );
+  }
+
   async listWorkflowNotificationsForTest(): Promise<
     Array<{
       notificationId: string;
@@ -14848,29 +15149,6 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   async testContinueLastTurn(): Promise<SaveMessagesResult> {
     return this.continueLastTurn();
-  }
-
-  private _streamStartContinuations: boolean[] = [];
-
-  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
-    super(ctx, env);
-    // Every reply's stream starts here (`pumpReply`). Only this Think has
-    // reply streams; on the harness-backed Think (`pnpm test:harness`) the
-    // agent still constructs, and only the tests that read the recorded
-    // continuations fail there.
-    const streams = this["_replyStreams"] as
-      | ThinkProgrammaticTestAgent["_replyStreams"]
-      | undefined;
-    if (!streams) return;
-    const start = streams.start.bind(streams);
-    streams.start = (requestId, options) => {
-      this._streamStartContinuations.push(options?.continuation ?? false);
-      return start(requestId, options);
-    };
-  }
-
-  async getStreamStartContinuationsForTest(): Promise<boolean[]> {
-    return this._streamStartContinuations;
   }
 
   async testContinueLastTurnWithBody(
@@ -15137,58 +15415,8 @@ export class ThinkProgrammaticTestAgent extends Think {
     return this.continueLastTurn(undefined, { signal: controller.signal });
   }
 
-  /**
-   * Returns the number of active controllers in the abort registry —
-   * non-zero between tests means a controller leaked.
-   */
-  async getAbortControllerCount(): Promise<number> {
-    const turns = (this as unknown as { _turns?: { aborts: { size: number } } })
-      ._turns;
-    // The harness-backed Think (`pnpm test:harness`) keeps no controller
-    // registry: what would leak is a turn still running.
-    if (!turns) return this.activeTurn === undefined ? 0 : 1;
-    return turns.aborts.size;
-  }
-
   async getStoredMessages(): Promise<UIMessage[]> {
     return this.getMessages();
-  }
-
-  /** Inspect a submission's stream evidence through the real resume handshake. */
-  async inspectSubmissionStreamEvidenceForTest(requestId: string): Promise<{
-    streamStatus: string | null;
-    resultStatus: string | null;
-    hasActiveStream: boolean;
-    hasActiveRequestStream: boolean;
-    resumeFrames: Array<{ type: string; reason?: string }>;
-  }> {
-    const resumeFrames: Array<{ type: string; reason?: string }> = [];
-    const connection = {
-      id: "submission-evidence-probe",
-      readyState: WebSocket.OPEN,
-      send(message: string) {
-        resumeFrames.push(JSON.parse(message));
-      }
-    };
-    await dispatchChatMessageForTest(this, connection, {
-      type: CHAT_MESSAGE_TYPES.STREAM_RESUME_REQUEST
-    });
-    return {
-      streamStatus:
-        this._replyStreams.latestStreamInfoForRequest(requestId)?.status ??
-        null,
-      resultStatus: (() => {
-        const record = submissionRecords(this).find(
-          (candidate) =>
-            (progressOf(candidate).requestId ?? candidate.runId) === requestId
-        );
-        return (record && progressOf(record).resultStatus) ?? null;
-      })(),
-      hasActiveStream: this._replyStreams.hasActiveStream(),
-      hasActiveRequestStream:
-        this._replyStreams.latestActiveStreamInfoForRequest(requestId) !== null,
-      resumeFrames
-    };
   }
 
   async getResponseLog(): Promise<ChatResponseResult[]> {
@@ -15515,6 +15743,15 @@ export class ThinkAsyncHookTestAgent extends Think {
 // ── ThinkRecoveryTestAgent ──────────────────────────────────
 // Tests chatRecovery, fiber wrapping, onChatRecovery hook.
 
+const HOOK_CALLS_KEY = "test:hook-calls";
+type HookCallForTest = {
+  requestId: string;
+  status: string;
+  messageId: string;
+  recovered: boolean;
+};
+const RESET_IN_HOOK_KEY = "test:reset-in-hook";
+
 export class ThinkRecoveryTestAgent extends Think {
   /**
    * Seed the agent-tool child rows a released version kept (its exact
@@ -15555,17 +15792,14 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   /**
-   * Start as an upgraded version does over those rows, then what a parent
-   * inspecting each run sees, and whether the released tables are left.
+   * What a parent inspecting each of those runs sees, and whether the
+   * released tables are left. Think carries the rows at start, so the test
+   * resets the isolate between seeding them and calling this.
    */
   async upgradedAgentToolChildRowsForTest(): Promise<{
     runs: Record<string, unknown>;
     tablesLeft: string[];
   }> {
-    // R3-identity's carry-forward of released child rows (not on main yet).
-    await (
-      this as unknown as { _carryForwardAgentToolChildRuns?(): Promise<void> }
-    )._carryForwardAgentToolChildRuns?.();
     const runs: Record<string, unknown> = {};
     for (const runId of [
       "released-done",
@@ -15640,13 +15874,87 @@ export class ThinkRecoveryTestAgent extends Think {
     owedHook?: unknown;
   } | null = null;
 
-  override onChatResponse(result: ChatResponseResult): void {
+  override async onChatResponse(result: ChatResponseResult): Promise<void> {
     this._chatResponses.push({
       requestId: result.requestId,
       status: result.status,
       messageId: result.message.id,
       ...(result.recovered !== undefined && { recovered: result.recovered })
     });
+    // Kept across a reset, for the tests that reset inside this hook.
+    const calls =
+      this.ctx.storage.kv.get<Array<Record<string, unknown>>>(HOOK_CALLS_KEY) ??
+      [];
+    this.ctx.storage.kv.put(HOOK_CALLS_KEY, [
+      ...calls,
+      {
+        requestId: result.requestId,
+        status: result.status,
+        messageId: result.message.id,
+        recovered: result.recovered === true
+      }
+    ]);
+    if (this.ctx.storage.kv.get<boolean>(RESET_IN_HOOK_KEY)) {
+      this.ctx.storage.kv.delete(RESET_IN_HOOK_KEY);
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: forced reset");
+    }
+  }
+
+  /** Reset the isolate inside the next response hook, as an eviction would. */
+  async resetInNextResponseHookForTest(): Promise<void> {
+    this.ctx.storage.kv.put(RESET_IN_HOOK_KEY, true);
+  }
+
+  /** Reset this agent's isolate, as an eviction does. */
+  async resetRecoveryIsolateForTest(): Promise<void> {
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: forced reset");
+  }
+
+  /**
+   * Leave a conversation with a reply and the response hook think@0.24.0
+   * would have kept owed for it in KV, then reset the isolate.
+   */
+  async leaveReleasedOwedHookThenResetForTest(): Promise<string> {
+    const assistantId = crypto.randomUUID();
+    await this.addMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "hello" }]
+      },
+      {
+        id: assistantId,
+        role: "assistant",
+        parts: [{ type: "text", text: "Answered before the reset" }]
+      }
+    ]);
+    await this.ctx.storage.put("cf_think_pending_response_hook:req-released", {
+      requestId: "req-released",
+      messageId: assistantId,
+      continuation: false,
+      status: "completed"
+    });
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: forced reset");
+    return assistantId;
+  }
+
+  /** The KV keys a released version's owed hooks are kept under. */
+  async releasedOwedHooksForTest(): Promise<string[]> {
+    return [
+      ...(
+        await this.ctx.storage.list({
+          prefix: "cf_think_pending_response_hook:"
+        })
+      ).keys()
+    ];
+  }
+
+  /** Every response hook call, kept across resets. */
+  async hookCallsForTest(): Promise<HookCallForTest[]> {
+    return this.ctx.storage.kv.get<HookCallForTest[]>(HOOK_CALLS_KEY) ?? [];
   }
 
   async getChatResponsesForTest(): Promise<
@@ -15722,14 +16030,39 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   /** Fail the next final assistant-message persist, as a storage error would. */
+  /**
+   * The next write of an assistant message to the transcript fails, once:
+   * the storage refuses it, as a full or failing disk does.
+   */
+  /** `classifyChatError` gives every error `classification`. */
+  async classifyEveryErrorAsForTest(
+    classification: "transient" | "fatal"
+  ): Promise<void> {
+    this.classifyChatError = () => classification;
+  }
+
   async failNextAssistantPersistForTest(): Promise<void> {
-    const self = this as unknown as {
-      _persistAssistantMessageWithCutover(...args: unknown[]): Promise<void>;
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const restore = () => {
+      (sql as unknown as { exec: unknown }).exec = exec;
     };
-    const original = self._persistAssistantMessageWithCutover;
-    self._persistAssistantMessageWithCutover = async () => {
-      self._persistAssistantMessageWithCutover = original;
-      throw new Error("simulated persist failure");
+    (sql as unknown as { exec: unknown }).exec = (
+      query: string,
+      ...bindings: unknown[]
+    ) => {
+      if (
+        /^\s*(INSERT|UPDATE)\b/i.test(query) &&
+        query.includes("_session_messages") &&
+        bindings.some(
+          (value) =>
+            typeof value === "string" && value.includes('"role":"assistant"')
+        )
+      ) {
+        restore();
+        throw new Error("simulated persist failure");
+      }
+      return exec(query, ...(bindings as never[]));
     };
   }
 
@@ -15814,7 +16147,60 @@ export class ThinkRecoveryTestAgent extends Think {
     };
   }
 
+  /** The next reply writes a little, then stays open until a reset. */
+  async holdNextReplyForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hold-reply", true);
+  }
+
+  private _replyHeldForTest = false;
+
+  /** Whether that reply is open, with its first words written. */
+  async replyHeldForTest(): Promise<boolean> {
+    return this._replyHeldForTest;
+  }
+
+  /** The reply chat recovery writes next cannot be stored (a storage fault). */
+  async failPersistInRecoveryForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:fail-persist-in-recovery", true);
+  }
+
   override getModel(): LanguageModel {
+    if (this.ctx.storage.kv.get<boolean>("test:hold-reply")) {
+      this.ctx.storage.kv.delete("test:hold-reply");
+      const held = () => {
+        this._replyHeldForTest = true;
+      };
+      return {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "mock-held-reply",
+        supportedUrls: {},
+        doGenerate() {
+          throw new Error("doGenerate not implemented in mock");
+        },
+        doStream() {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ type: "text-start", id: "t" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "t",
+                delta: "Partial answer"
+              });
+              held();
+              return new Promise<void>(() => {});
+            }
+          });
+          return Promise.resolve({ stream });
+        }
+      } as unknown as LanguageModel;
+    }
+    if (this.ctx.storage.kv.get<boolean>("test:fail-persist-in-recovery")) {
+      // The recovered reply's model is asked for: its store fails.
+      this.ctx.storage.kv.delete("test:fail-persist-in-recovery");
+      void this.failNextAssistantPersistForTest();
+    }
     if (this._rejectPrefill) {
       return createPrefillRejectingModel("Continued response.", {
         onCall: (role) => {
@@ -16014,13 +16400,6 @@ export class ThinkRecoveryTestAgent extends Think {
     this.chatRecovery = { shouldKeepRecovering: () => keepRecovering };
   }
 
-  async getChatRecoveryIncidentsForTest(): Promise<unknown[]> {
-    const entries = await this.ctx.storage.list({
-      prefix: "cf:chat-recovery:incident:"
-    });
-    return [...entries.values()];
-  }
-
   /**
    * Simulate forward recovery progress by adding one assistant message to the
    * cached message list (what `_persistOrphanedStream` -> `_persistAssistantMessage`
@@ -16039,21 +16418,6 @@ export class ThinkRecoveryTestAgent extends Think {
         parts: [{ type: "text", text: "progress" }]
       }
     ];
-  }
-
-  /** Simulate recovery forward progress: advance the durable progress counter
-   *  exactly as `_persistOrphanedStream` does when it materializes a non-empty
-   *  partial. The recovery budget keys off this counter (not the live message
-   *  count), so this is how a test marks "the turn advanced". */
-  async bumpRecoveryProgressForTest(): Promise<void> {
-    // One explicit credit — the same unit a flushed segment or a forwarded
-    // child chunk adds to the derived marker.
-    this._replyStreams.creditProgress();
-  }
-
-  /** The recovery progress marker as the engine would read it now. */
-  async readProgressMarkerForTest(): Promise<number> {
-    return this._replyStreams.progressMarker();
   }
 
   /** Simulate compaction collapsing the transcript by dropping all assistant
@@ -16160,98 +16524,6 @@ export class ThinkRecoveryTestAgent extends Think {
       input: { city: "Paris" }
     });
     return { beforeCall, afterCall: rawCount() };
-  }
-
-  /** Stream content (which durably flushes) then re-persist the same orphan,
-   *  reading the recovery-progress counter at each step. Proves the production-
-   *  time signal advances on new content but NOT on a reconnect/recovery
-   *  re-persist (#1637 reconnect-immunity). */
-  async probeProgressReconnectImmunityForTest(): Promise<{
-    start: number;
-    afterFlush: number;
-    afterPersist: number;
-  }> {
-    const self = this as unknown as {
-      _replyStreams: {
-        start(id: string): string;
-        store(
-          streamId: string,
-          chunk: { type: string; [key: string]: unknown },
-          chunkBody: string,
-          state: { chunksSinceFlush: number; hasFlushedContent: boolean }
-        ): number | undefined;
-      };
-      _persistOrphanedStream(streamId: string): Promise<void>;
-    };
-    const read = async (): Promise<number> =>
-      this._replyStreams.progressMarker();
-
-    const start = await read();
-    const streamId = self._replyStreams.start("req-progress-immunity");
-    const state = { chunksSinceFlush: 0, hasFlushedContent: false };
-    const store = async (chunk: {
-      type: string;
-      [key: string]: unknown;
-    }): Promise<void> => {
-      self._replyStreams.store(streamId, chunk, JSON.stringify(chunk), state);
-    };
-
-    await store({ type: "text-delta", id: "t", delta: "hello" });
-    await store({
-      type: "tool-input-available",
-      toolCallId: "tc1",
-      toolName: "x",
-      input: {}
-    });
-    await store({
-      type: "tool-output-available",
-      toolCallId: "tc1",
-      output: { ok: true }
-    });
-    const afterFlush = await read();
-
-    // A recovery/reconnect persist of the same already-streamed content must
-    // NOT be miscounted as new forward progress.
-    await self._persistOrphanedStream(streamId);
-    const afterPersist = await read();
-
-    return { start, afterFlush, afterPersist };
-  }
-
-  /** Simulate a parent re-attach that forwards `chunks` of a child's stream by
-   *  driving the real `_forwardAgentToolStream` over a synthetic child stream
-   *  (each chunk closed normally). The in-memory throttle is reset first so this
-   *  models a fresh post-restart isolate (where the first forwarded chunk always
-   *  credits). Returns the durable recovery-progress counter before/after so a
-   *  test can assert that forwarding child output credits the PARENT's progress
-   *  marker (N9) — and that a SILENT child (chunks = 0) does NOT. */
-  async forwardChildStreamProgressForTest(chunks: number): Promise<{
-    start: number;
-    after: number;
-  }> {
-    const self = agentToolsOf(this) as {
-      _forwardAgentToolStream(
-        stream: ReadableStream<{ body: string }>,
-        parentToolCallId: string | undefined,
-        runId: string,
-        sequence: number
-      ): Promise<number>;
-    };
-    const read = async (): Promise<number> =>
-      this._replyStreams.progressMarker();
-    const start = await read();
-    const bodies = Array.from({ length: chunks }, (_, i) => ({
-      body: `chunk-${i}`
-    }));
-    const stream = new ReadableStream<{ body: string }>({
-      start(controller) {
-        for (const b of bodies) controller.enqueue(b);
-        controller.close();
-      }
-    });
-    await self._forwardAgentToolStream(stream, undefined, "n9-probe-run", 1);
-    const after = await read();
-    return { start, after };
   }
 
   /** Seed a session that ends in a PARTIAL assistant message (the state a
@@ -16475,27 +16747,6 @@ export class ThinkRecoveryTestAgent extends Think {
     ).updateIncident(incidentId, status, reason);
   }
 
-  async seedIncidentForTest(incident: {
-    incidentId: string;
-    requestId: string;
-    recoveryKind: "retry" | "continue";
-    attempt: number;
-    maxAttempts: number;
-    status: string;
-    firstSeenAt: number;
-    lastAttemptAt: number;
-    lastProgressAt?: number;
-    progress?: number;
-    workBaseline?: number;
-    interruptedAttempts?: number;
-    replyRemoved?: boolean;
-  }): Promise<void> {
-    await this.ctx.storage.put(
-      `cf:chat-recovery:incident:${encodeURIComponent(incident.incidentId)}`,
-      incident
-    );
-  }
-
   /**
    * Leave the entry an attempt writes before its isolate dies: an
    * `attemptsInFlight` entry from an isolate that no longer exists (#2613). A
@@ -16628,267 +16879,6 @@ export class ThinkRecoveryTestAgent extends Think {
     };
   }
 
-  /**
-   * Make a recovery attempt throw (the catch path of `_chatRecoveryContinue`
-   * / `_chatRecoveryRetry`) and report the outcome.
-   *
-   * - A non-transient (application) throw must terminalize (fire `onExhausted`
-   *   + broadcast the terminal banner, seal the incident `exhausted`) and NOT
-   *   re-throw — so `Agent._executeScheduleCallback` doesn't swallow it and
-   *   delete the one-shot row with no terminal UX.
-   * - A PLATFORM TRANSIENT (deploy code-update reset / script supersede,
-   *   "Network connection lost.", a `retryable`-flagged error — bare or
-   *   wrapped like `SqlError`) must re-throw (so the platform re-runs recovery
-   *   once healthy) and NOT terminalize (#1730). The recovered submission must
-   *   stay `running` so the deferred re-run picks it up instead of skipping
-   *   with `submission_not_running`.
-   *
-   * `errorShape` controls how `errorMessage` is thrown:
-   *   - "plain" (default): `new Error(errorMessage)`
-   *   - "sql-wrapped": the `SqlError` shape — message prefixed with
-   *     "SQL query failed: ", original error only in `cause`, no flag
-   *   - "retryable": `retryable: true` set on the error object
-   *
-   * `seedRunningSubmission` inserts a `running` durable submission keyed by
-   * the incident's requestId and passes it as `recoveredRequestId`, so tests
-   * can assert what the handler does to it on each branch.
-   */
-  async testRecoveryCallbackError(input: {
-    errorMessage: string;
-    errorShape?: "plain" | "sql-wrapped" | "retryable";
-    seedRunningSubmission?: boolean;
-    maxAttempts?: number;
-    terminalMessage?: string;
-    seedMessengerDelivery?: boolean;
-  }): Promise<{
-    threw: boolean;
-    exhaustedContexts: number;
-    exhaustedReason: string | undefined;
-    terminalBroadcast: string | undefined;
-    incidentStatus: string | undefined;
-    submissionStatus: string | null;
-    messengerOutcome?: string | null;
-  }> {
-    const maxAttempts = input.maxAttempts ?? 5;
-    const terminalMessage =
-      input.terminalMessage ?? "Conversation interrupted.";
-    const captured: ChatRecoveryExhaustedContext[] = [];
-    this.chatRecovery = {
-      maxAttempts,
-      terminalMessage,
-      onExhausted: (ctx) => {
-        captured.push(ctx);
-      }
-    };
-
-    const requestId = `recovery-error-${crypto.randomUUID()}`;
-    const begun = await this.beginIncidentForTest({
-      requestId,
-      recoveryRootRequestId: requestId,
-      latestUserMessageId: null,
-      recoveryKind: "continue"
-    });
-
-    if (input.seedRunningSubmission) {
-      const now = Date.now();
-      await seedSubmissionForTest(this, this.ctx.storage, {
-        submissionId: requestId,
-        status: "running",
-        messages: [],
-        progress: { messagesAppliedAt: now },
-        createdAt: now,
-        startedAt: now
-      });
-    }
-
-    const messengerReply = recoveredReplyId(begun.incidentId);
-    if (input.seedMessengerDelivery) {
-      await sendDelivery(this.tasks, RECOVERED_REPLY_SINK, messengerReply, {
-        messengerId: "fake",
-        threadId: "fake:thread",
-        partialText: ""
-      });
-    }
-
-    let terminalBroadcast: string | undefined;
-    const frames = (
-      this as unknown as {
-        _frames: {
-          broadcast(m: {
-            body?: string;
-            error?: boolean;
-            done?: boolean;
-          }): void;
-        };
-      }
-    )._frames;
-    const realBroadcast = frames.broadcast.bind(frames);
-    frames.broadcast = (m) => {
-      if (m.error && m.done) terminalBroadcast = m.body;
-      realBroadcast(m);
-    };
-
-    const error =
-      input.errorShape === "sql-wrapped"
-        ? new Error(`SQL query failed: ${input.errorMessage}`, {
-            cause: new Error(input.errorMessage)
-          })
-        : new Error(input.errorMessage);
-    if (input.errorShape === "retryable") {
-      (error as unknown as { retryable: boolean }).retryable = true;
-    }
-
-    let threw = false;
-    try {
-      await this._runThrowingRecoveryAttemptForTest(
-        {
-          incidentId: begun.incidentId,
-          originalRequestId: requestId,
-          ...(input.seedRunningSubmission
-            ? { recoveredRequestId: requestId }
-            : {})
-        },
-        error
-      );
-    } catch {
-      threw = true;
-    } finally {
-      frames.broadcast = realBroadcast;
-    }
-
-    const incidents = await this.ctx.storage.list<{ status: string }>({
-      prefix: "cf:chat-recovery:incident:"
-    });
-    const seeded = input.seedRunningSubmission
-      ? this.tasks.peek(requestId)
-      : undefined;
-    const submissionRows = seeded
-      ? [{ status: submissionStatusOf(seeded) }]
-      : [];
-    return {
-      threw,
-      exhaustedContexts: captured.length,
-      exhaustedReason: captured[0]?.reason,
-      terminalBroadcast,
-      incidentStatus: [...incidents.values()][0]?.status,
-      submissionStatus: submissionRows[0]?.status ?? null,
-      ...(input.seedMessengerDelivery && {
-        messengerOutcome: await new Promise((resolve) =>
-          setTimeout(resolve, 50)
-        ).then(
-          async () =>
-            this.tasks.checkpointOf<string>(messengerReply, "outcome") ?? null
-        )
-      })
-    };
-  }
-
-  /**
-   * #1730 layer 3: drive the give-up path while the durable terminal write
-   * (`_recordTerminalChatStatus`) rejects with a platform transient — the
-   * exact window a give-up tends to run in. The FIRST give-up must re-throw
-   * (so the one-shot row is preserved) and must NOT seal the incident
-   * `exhausted` (a half-seal would make the deferred re-run a no-op and drop
-   * the durable terminal record). The SECOND give-up (the deferred re-run on
-   * a healthy isolate) must terminalize fully: banner + sealed incident.
-   */
-  async testGiveUpSealTransientDefer(input: {
-    transientMessage: string;
-    terminalMessage?: string;
-  }): Promise<{
-    firstThrew: boolean;
-    incidentStatusAfterFirst: string | undefined;
-    secondThrew: boolean;
-    incidentStatusAfterSecond: string | undefined;
-    terminalBroadcast: string | undefined;
-    exhaustedReasons: string[];
-  }> {
-    const terminalMessage =
-      input.terminalMessage ?? "Conversation interrupted.";
-    const captured: ChatRecoveryExhaustedContext[] = [];
-    this.chatRecovery = {
-      maxAttempts: 5,
-      terminalMessage,
-      onExhausted: (ctx) => {
-        captured.push(ctx);
-      }
-    };
-
-    const requestId = `seal-transient-${crypto.randomUUID()}`;
-    const begun = await this.beginIncidentForTest({
-      requestId,
-      recoveryRootRequestId: requestId,
-      latestUserMessageId: null,
-      recoveryKind: "continue"
-    });
-
-    let terminalBroadcast: string | undefined;
-    const self = this as unknown as {
-      _frames: {
-        broadcast(m: { body?: string; error?: boolean; done?: boolean }): void;
-      };
-      _recordTerminalChatStatus(
-        status: string,
-        requestId: string,
-        body: string
-      ): Promise<void>;
-    };
-    const realBroadcast = self._frames.broadcast.bind(self._frames);
-    self._frames.broadcast = (m) => {
-      if (m.error && m.done) terminalBroadcast = m.body;
-      realBroadcast(m);
-    };
-    const realRecordTerminal = self._recordTerminalChatStatus.bind(this);
-    let failTerminalWriteOnce = true;
-    self._recordTerminalChatStatus = async (status, reqId, body) => {
-      if (failTerminalWriteOnce) {
-        failTerminalWriteOnce = false;
-        throw new Error(`SQL query failed: ${input.transientMessage}`, {
-          cause: new Error(input.transientMessage)
-        });
-      }
-      await realRecordTerminal(status, reqId, body);
-    };
-
-    const data = { incidentId: begun.incidentId, originalRequestId: requestId };
-    const appError = new Error("model rejected the continuation");
-
-    const readIncidentStatus = async (): Promise<string | undefined> => {
-      const incidents = await this.ctx.storage.list<{ status: string }>({
-        prefix: "cf:chat-recovery:incident:"
-      });
-      return [...incidents.values()][0]?.status;
-    };
-
-    let firstThrew = false;
-    try {
-      await this._runThrowingRecoveryAttemptForTest(data, appError);
-    } catch {
-      firstThrew = true;
-    }
-    const incidentStatusAfterFirst = await readIncidentStatus();
-
-    let secondThrew = false;
-    try {
-      await this._runThrowingRecoveryAttemptForTest(data, appError);
-    } catch {
-      secondThrew = true;
-    } finally {
-      self._frames.broadcast = realBroadcast;
-      self._recordTerminalChatStatus = realRecordTerminal;
-    }
-    const incidentStatusAfterSecond = await readIncidentStatus();
-
-    return {
-      firstThrew,
-      incidentStatusAfterFirst,
-      secondThrew,
-      incidentStatusAfterSecond,
-      terminalBroadcast,
-      exhaustedReasons: captured.map((c) => c.reason)
-    };
-  }
-
   async setStashData(data: unknown): Promise<void> {
     this._stashData = data;
   }
@@ -16898,47 +16888,6 @@ export class ThinkRecoveryTestAgent extends Think {
     error?: string;
   } | null> {
     return this._stashResult;
-  }
-
-  async getLatestStreamSnapshot(): Promise<{
-    requestId: string;
-    status: "streaming" | "completed" | "error";
-    chunkCount: number;
-    text: string;
-  } | null> {
-    const stream = this._replyStreams.getAllStreamMetadata()[0] ?? null;
-    if (!stream) return null;
-
-    // Use ReplyStreams.getStreamChunks so packed segment rows are unpacked
-    // into individual chunk bodies (matching production replay/reconstruction).
-    const chunks = (
-      this as unknown as {
-        _replyStreams: {
-          getStreamChunks(id: string): Array<{ body: string }>;
-        };
-      }
-    )._replyStreams.getStreamChunks(stream.id);
-
-    const text = chunks
-      .map((chunk) => {
-        try {
-          const parsed = JSON.parse(chunk.body) as {
-            type?: string;
-            delta?: string;
-          };
-          return parsed.type === "text-delta" ? (parsed.delta ?? "") : "";
-        } catch {
-          return "";
-        }
-      })
-      .join("");
-
-    return {
-      requestId: stream.request_id,
-      status: stream.status as "streaming" | "completed" | "error",
-      chunkCount: chunks.length,
-      text
-    };
   }
 
   async testSaveMessages(text: string): Promise<SaveMessagesResult> {
@@ -16965,20 +16914,6 @@ export class ThinkRecoveryTestAgent extends Think {
 
   async testContinueLastTurn(): Promise<SaveMessagesResult> {
     return this.continueLastTurn();
-  }
-
-  async runRecoveryRetryForTest(options?: {
-    targetUserId?: string;
-    lastBody?: Record<string, unknown>;
-  }): Promise<void> {
-    await this._chatRecoveryRetryDetached(options);
-  }
-
-  async runRecoveryContinueForTest(options?: {
-    targetAssistantId?: string;
-    originMessageIds?: string[];
-  }): Promise<void> {
-    await this._chatRecoveryContinueDetached(options);
   }
 
   async runScheduledRecoveryRetryForTest(): Promise<void> {
@@ -17036,6 +16971,8 @@ export class ThinkRecoveryTestAgent extends Think {
         _cfConfig: { set(key: string, value: string): void };
       }
     )._cfConfig;
+    // As think 0.24 leaves an object it started on: its schema mark.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     config.set("lastClientTools", lastClientTools);
     config.set("lastBody", lastBody);
     await this.sessions
@@ -17129,7 +17066,7 @@ export class ThinkRecoveryTestAgent extends Think {
     requestId: string,
     chunks: Array<{ body: string; index: number }>,
     status: "streaming" | "completed" | "error" = "streaming",
-    options: { parentMessageId?: string; restore?: boolean } = {}
+    options: { parentMessageId?: string } = {}
   ): Promise<void> {
     const now = Date.now();
     const state = status === "error" ? "errored" : status;
@@ -17155,9 +17092,6 @@ export class ThinkRecoveryTestAgent extends Think {
                 ${body}, ${now}, ${now})
       `;
     }
-    // What startup does after a restart: pick the streaming row back up as
-    // the active stream, so recovery persists its partial.
-    if (options.restore) this["_replyStreams"].restore();
   }
 
   /**
@@ -17207,11 +17141,6 @@ export class ThinkRecoveryTestAgent extends Think {
     `;
   }
 
-  /** Status of a single stream row, or null if absent. */
-  async getStreamStatusForTest(streamId: string): Promise<string | null> {
-    return this._replyStreams.getStreamMetadata(streamId)?.status ?? null;
-  }
-
   /** Append a chunk to a stream dated `ageMs` in the past (last-activity sweep). */
   async insertStreamChunkForTest(
     streamId: string,
@@ -17220,21 +17149,6 @@ export class ThinkRecoveryTestAgent extends Think {
     this.streams
       .__DO_NOT_USE_WILL_BREAK__sync()
       .importChunk(streamId, '{"type":"text"}', Date.now() - ageMs);
-  }
-
-  /** Start a reply's stream (without ever finishing it). */
-  async startStreamForTest(requestId: string): Promise<string> {
-    return this["_replyStreams"].start(requestId);
-  }
-
-  /** Reclaim leftover streams now, as the next stream start does. */
-  async runStreamCleanupForTest(nowMs?: number): Promise<number> {
-    return this._replyStreams.reclaim(nowMs);
-  }
-
-  /** Complete a reply's stream (mirrors a real turn end). */
-  async completeStreamForTest(streamId: string): Promise<void> {
-    this["_replyStreams"].complete(streamId);
   }
 
   /**
@@ -17286,8 +17200,16 @@ export class ThinkRecoveryTestAgent extends Think {
   async triggerFiberRecoveryWithTransportForTest(
     callback: string
   ): Promise<{ tasks: number; schedules: number }> {
-    await recoverInterruptedTurnsForTest(this);
-    return recoveryTransportCountsForTest(this, callback);
+    // The attempt the recovery schedules has no backoff: its wake is held
+    // until it is counted, so the agent's own alarm does not run it first
+    // (as in `triggerFiberRecoveryHeldForTest`). The test runs it after.
+    holdRecoveryWakesForTest(this);
+    try {
+      await recoverInterruptedTurnsForTest(this);
+      return recoveryTransportCountsForTest(this, callback);
+    } finally {
+      releaseRecoveryWakeHoldForTest(this);
+    }
   }
 
   /** Leave a chat turn's fiber row, as a version before Tasks did. */
@@ -17322,49 +17244,6 @@ export class ThinkRecoveryTestAgent extends Think {
         }
       )._settleInterruptedReply(msg)
     );
-  }
-
-  /**
-   * Seed an in-flight (not-yet-completed) `cf_agent_tool_child_runs` row, as if
-   * this facet were running as an agent-tool child whose turn was interrupted
-   * before completing. Used to assert the recovery continuation re-binds the
-   * row's `request_id` so the parent's re-attach tail keeps attributing frames.
-   */
-  async seedAgentToolChildRunForTest(
-    runId: string,
-    requestId: string,
-    startedAt: number = Date.now()
-  ): Promise<void> {
-    this["_agentToolRuns"].store.ensure();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs (run_id, request_id, status, started_at)
-      VALUES (${runId}, ${requestId}, 'running', ${startedAt})
-    `;
-  }
-
-  /**
-   * Seed a SETTLED (terminal) child-run row — `completed` with `completed_at`
-   * set — to assert the rebind is a no-op for already-finished runs.
-   */
-  async seedSettledAgentToolChildRunForTest(
-    runId: string,
-    requestId: string
-  ): Promise<void> {
-    this["_agentToolRuns"].store.ensure();
-    const now = Date.now();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, status, started_at, completed_at)
-      VALUES (${runId}, ${requestId}, 'completed', ${now}, ${now})
-    `;
-  }
-
-  /** Directly invoke the rebind helper (bypassing the full recovery flow). */
-  async rebindAgentToolChildRunRequestIdForTest(
-    requestId: string,
-    rootRequestId: string
-  ): Promise<void> {
-    this["_agentToolRuns"].rebind(requestId, rootRequestId);
   }
 
   /**
@@ -17433,31 +17312,6 @@ export class ThinkRecoveryTestAgent extends Think {
     `;
   }
 
-  /**
-   * Seed an in-flight `eventDelivery: "terminal"` child-run row, rebind it the
-   * way a recovered turn does, then finalize it the way a settled recovered
-   * turn does. Returns whether the run is still in the terminal-only set.
-   */
-  async terminalOnlyRunAfterRecoveredTurnForTest(
-    runId: string,
-    requestId: string
-  ): Promise<{ afterRebind: boolean; afterFinalize: boolean }> {
-    const runs = this["_agentToolRuns"];
-    runs.store.ensure();
-    this.sql`
-      INSERT INTO cf_agent_tool_child_runs
-        (run_id, request_id, status, started_at, event_delivery)
-      VALUES (${runId}, 'old-req', 'running', ${Date.now()}, 'terminal')
-    `;
-    runs.rebind(requestId, "old-req");
-    const afterRebind = runs.terminalOnlyRuns.has(runId);
-    runs.closeTailers(runId);
-    return {
-      afterRebind,
-      afterFinalize: runs.terminalOnlyRuns.has(runId)
-    };
-  }
-
   /** Whether this facet has a `cf_agent_tool_child_runs` table at all. */
   async hasAgentToolChildRunTableForTest(): Promise<boolean> {
     const rows = this.sql<{ n: number }>`
@@ -17477,36 +17331,6 @@ export class ThinkRecoveryTestAgent extends Think {
     return rows[0]?.request_id ?? null;
   }
 
-  /** Resolve which agent-tool run a request id is attributed to (frame routing). */
-  async resolveAgentToolRunForRequestForTest(
-    requestId: string
-  ): Promise<string | null> {
-    return this["_agentToolRuns"].runForRequest(requestId);
-  }
-
-  /**
-   * Seed the in-flight reply (`ChatTurns.liveReply`) with `parts` (or clear
-   * it with `null`), simulating a mid-stream turn whose partial hasn't been
-   * persisted to `this.messages` yet — e.g. a parallel tool batch where a
-   * client-tool `input-available` part has streamed but the end-of-stream
-   * persist hasn't run. Lets tests exercise `hasPendingInteraction`'s
-   * accumulator scan in isolation.
-   */
-  async setStreamingAssistantForTest(
-    parts: UIMessage["parts"] | null
-  ): Promise<void> {
-    this["_turns"].liveReply =
-      parts === null
-        ? null
-        : new LiveReply(
-            "streaming-request",
-            new StreamAccumulator({
-              messageId: "streaming-assistant",
-              existingParts: parts
-            })
-          );
-  }
-
   async waitUntilStableForTest(timeout?: number): Promise<boolean> {
     return this.waitUntilStable({ timeout: timeout ?? 5000 });
   }
@@ -17519,373 +17343,12 @@ export class ThinkRecoveryTestAgent extends Think {
 
   private _stableWaitError: unknown = null;
 
-  /**
-   * Run a recovery continue attempt whose wait for a stable chat throws
-   * `error`: the path production takes when an attempt throws.
-   */
-  private async _runThrowingRecoveryAttemptForTest(
-    data: Parameters<Think["_chatRecoveryContinueDetached"]>[0],
-    error: unknown
-  ): Promise<void> {
-    this._stableWaitError = error;
-    try {
-      await this._chatRecoveryContinueDetached(data);
-    } finally {
-      this._stableWaitError = null;
-    }
-  }
-
   protected override async waitUntilStable(options?: {
     timeout?: number;
   }): Promise<boolean> {
     if (this._forceStableTimeout) return false;
     if (this._stableWaitError) throw this._stableWaitError;
     return super.waitUntilStable(options);
-  }
-
-  /**
-   * Gate real recovery work at each ownership boundary and run startup ledger
-   * reconciliation there. Only the seed is synthetic; Tasks and turns are real.
-   */
-  async reproduceSubmissionRecoveryHandoffGapForTest(
-    recoveryKind: "retry" | "continue",
-    pauseAt:
-      | "before-acceptance"
-      | "after-acceptance"
-      | "before-completion"
-      | "after-terminal-foreign-stream"
-      | "after-foreign-turn" = "before-acceptance",
-    streamOutcome: "completed" | "error" = "completed"
-  ): Promise<{
-    duringHandoff: string | null;
-    afterCompletion: string | null;
-    requestRebound: boolean;
-    handoffSignals: number;
-    activeChatTasks: number;
-    activeRecoveryTasks: number;
-    terminalStatuses: string[];
-    responseCount: number;
-    error: string | null;
-    foreignTurn?: {
-      submissionId: string;
-      requestId: string;
-      status: string;
-      requestIdAfterForeignTurn: string | null;
-      recoverySettledAfterForeignTurn: boolean;
-      successorQueuedBehindBlocker: boolean;
-      requestIdAtSuccessorAcceptance: string | null;
-      completedRequestId: string | null;
-      responseRequestIds: string[];
-      terminalRequestIds: Array<string | null>;
-    };
-  }> {
-    const submissionId = `handoff-${recoveryKind}-${crypto.randomUUID()}`;
-    const userMessage: UIMessage = {
-      id: `user-${submissionId}`,
-      role: "user",
-      parts: [{ type: "text", text: "Recover this submission" }]
-    };
-    await this.session.appendMessage(userMessage);
-    let targetAssistantId: string | undefined;
-    if (recoveryKind === "continue") {
-      targetAssistantId = `assistant-${submissionId}`;
-      await this.session.appendMessage({
-        id: targetAssistantId,
-        role: "assistant",
-        parts: [{ type: "text", text: "Partial" }]
-      });
-    }
-
-    // SAFETY: this inert fixture reaches Think's private startup/bookkeeping
-    // seams without exposing production test hooks. These are their signatures.
-    const internals = this as unknown as {
-      _turnQueue: TurnLane;
-      _chatRecoveryEngine(): unknown;
-    };
-    // The recovery engine writes the incident's outcome.
-    const recoveryEngine = internals._chatRecoveryEngine() as {
-      updateIncident(
-        incidentId: string | undefined,
-        status: string,
-        reason?: string
-      ): Promise<void>;
-    };
-    const now = Date.now();
-    await seedSubmissionForTest(this, this.ctx.storage, {
-      submissionId,
-      status: "running",
-      messages: [userMessage],
-      progress: { messagesAppliedAt: now },
-      createdAt: now,
-      startedAt: now
-    });
-
-    const callback =
-      recoveryKind === "retry"
-        ? ("_chatRecoveryRetry" as const)
-        : ("_chatRecoveryContinue" as const);
-    const data = {
-      incidentId: `incident-${submissionId}`,
-      originalRequestId: submissionId,
-      recoveredRequestId: submissionId,
-      ...(recoveryKind === "retry"
-        ? { targetUserId: userMessage.id }
-        : { targetAssistantId })
-    };
-    if (recoveryKind === "retry") {
-      await this.preScheduleRecoveryRetryForTest(data);
-    } else {
-      await this.preScheduleRecoveryContinueForTest(data);
-    }
-
-    const createGate = () => {
-      let resolve = () => {};
-      const promise = new Promise<void>((done) => {
-        resolve = done;
-      });
-      return { promise, resolve };
-    };
-    const paused = createGate();
-    const release = createGate();
-    const terminal = createGate();
-    const detachedFinished = createGate();
-    const successorQueued = createGate();
-    const releaseQueueBlocker = createGate();
-    const queue = internals._turnQueue;
-    const enqueue = queue.enqueue.bind(queue);
-    const pause = async () => {
-      paused.resolve();
-      await release.promise;
-    };
-    const session = this.session;
-    const getLatestLeaf = session.getLatestLeaf.bind(session);
-    const beforeStep = this.beforeStep.bind(this);
-    const updateIncident = recoveryEngine.updateIncident.bind(recoveryEngine);
-    const onSubmissionStatus = this.onSubmissionStatus.bind(this);
-    const onChatResponse = this.onChatResponse.bind(this);
-    const getModel = this.getModel.bind(this);
-    const retryDetached = this._chatRecoveryRetryDetached.bind(this);
-    const continueDetached = this._chatRecoveryContinueDetached.bind(this);
-    let handoffSignals = 0;
-    let responseCount = 0;
-    const terminalStatuses: string[] = [];
-    const responseRequestIds: string[] = [];
-    const terminalRequestIds: Array<string | null> = [];
-    let requestIdAtSuccessorAcceptance: string | null = null;
-    const readSubmissionRequestId = () => {
-      const record = this.tasks.peek(submissionId);
-      if (!record) return null;
-      return progressOf(record).requestId ?? record.runId;
-    };
-    const beforeAcceptance =
-      pauseAt === "before-acceptance" || pauseAt === "after-foreign-turn";
-    let latestLeafReads = 0;
-    session.getLatestLeaf = async () => {
-      const leaf = await getLatestLeaf();
-      latestLeafReads++;
-      if (beforeAcceptance && latestLeafReads === 2) {
-        await pause();
-      }
-      return leaf;
-    };
-    this.beforeStep = async (ctx) => {
-      if (pauseAt === "after-acceptance") await pause();
-      if (pauseAt === "after-foreign-turn" && responseCount === 1) {
-        requestIdAtSuccessorAcceptance = readSubmissionRequestId();
-      }
-      return beforeStep(ctx);
-    };
-    recoveryEngine.updateIncident = async (id, status, reason) => {
-      // The successor Task has been removed, but ledger completion has not
-      // started. This is the exact terminal-stream / ledger handoff window.
-      if (
-        (pauseAt === "before-completion" ||
-          pauseAt === "after-terminal-foreign-stream") &&
-        id === data.incidentId &&
-        (status === "completed" || status === "failed")
-      ) {
-        await pause();
-      }
-      return updateIncident(id, status, reason);
-    };
-    this.onSubmissionStatus = async (submission) => {
-      await onSubmissionStatus(submission);
-      if (
-        submission.submissionId === submissionId &&
-        submission.status !== "running"
-      ) {
-        terminalStatuses.push(submission.status);
-        terminalRequestIds.push(submission.requestId ?? null);
-        terminal.resolve();
-      }
-    };
-    this.onChatResponse = async (result) => {
-      responseCount++;
-      responseRequestIds.push(result.requestId);
-      await onChatResponse(result);
-    };
-    if (streamOutcome === "error") {
-      this.getModel = () => createInBandErrorMockModel("handoff stream error");
-    }
-    this._chatRecoveryRetryDetached = async (input, onTurnStarted) => {
-      try {
-        await retryDetached(input, () => {
-          handoffSignals++;
-          onTurnStarted?.();
-        });
-      } finally {
-        detachedFinished.resolve();
-      }
-    };
-    this._chatRecoveryContinueDetached = async (input, onTurnStarted) => {
-      try {
-        await continueDetached(input, () => {
-          handoffSignals++;
-          onTurnStarted?.();
-        });
-      } finally {
-        detachedFinished.resolve();
-      }
-    };
-
-    let recoverySettled = false;
-    const recoveryWork = runQueuedRecoveryTaskForTest(this, callback).then(
-      (result) => {
-        recoverySettled = true;
-        return result;
-      }
-    );
-    try {
-      await paused.promise;
-      // This turn originates outside the paused successor's async context. Let
-      // it finish before resuming the successor's pre-admission leaf read.
-      const foreignResult =
-        pauseAt === "after-foreign-turn"
-          ? await this.saveMessages([
-              {
-                id: `foreign-${submissionId}`,
-                role: "user",
-                parts: [{ type: "text", text: "An unrelated turn" }]
-              }
-            ])
-          : undefined;
-      // On the broken implementation the foreign acceptance releases recovery;
-      // await its settlement explicitly rather than depending on microtask order.
-      if (foreignResult && handoffSignals > 0) await recoveryWork;
-      const recoverySettledAfterForeignTurn = recoverySettled;
-      // Once accepted, explicitly wait for the predecessor to settle so the
-      // successor alone must protect the row. Before acceptance the signal
-      // count proves the predecessor has NOT been told to hand off.
-      if (!beforeAcceptance) await recoveryWork;
-      const handoffSignalsAtPause = handoffSignals;
-      const activeRecoveryTasks = recoveryWorkCountForTest(this, callback);
-      // Chat turns' runs: a run started only for a recovery attempt is
-      // counted with the recovery work above.
-      const chatTasks = this.sql<{ count: number }>`
-        SELECT COUNT(*) AS count FROM cf_agents_task_runs
-        WHERE definition = ${ThinkRecoveryTestAgent.CHAT_FIBER_NAME}
-          AND json_extract(metadata, '$.callback') IS NULL
-          AND status IN ('pending', 'running')
-      `;
-      const requestIdNow = readSubmissionRequestId();
-      const row =
-        requestIdNow === null ? undefined : { request_id: requestIdNow };
-      if (pauseAt === "after-terminal-foreign-stream") {
-        // A foreign producer invokes reclaim after the successor's cutover,
-        // while the recovery callback is still paused before ledger settlement.
-        // SAFETY: the fixture accesses the existing private stream adapter.
-        const { _replyStreams } = this as unknown as {
-          _replyStreams: ReplyStreams;
-        };
-        const foreignStream = _replyStreams.start("foreign-terminal-gap");
-        _replyStreams.complete(foreignStream);
-      }
-      await this.recoverSubmissionsOnStartForTest();
-      // Repeated reconciliation must not duplicate terminal notifications.
-      await this.recoverSubmissionsOnStartForTest();
-      const duringHandoff = await this.getSubmissionStatusForTest(submissionId);
-
-      // Occupy the real admission queue outside the successor's async context.
-      // Waiting behind this entry must preserve the successor's acceptance
-      // context, even though the predecessor releases it from a foreign context.
-      const blockerId = `queue-blocker-${submissionId}`;
-      const queueBlocker = foreignResult
-        ? enqueue(blockerId, () => releaseQueueBlocker.promise)
-        : undefined;
-      // The blocker's run starts once Tasks has accepted it.
-      for (let i = 0; foreignResult && i < 200; i++) {
-        if (queue.activeRequestId === blockerId) break;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      if (foreignResult) {
-        queue.enqueue = (requestId, fn, options) => {
-          const result = enqueue(requestId, fn, options);
-          successorQueued.resolve();
-          return result;
-        };
-      }
-      release.resolve();
-      let successorQueuedBehindBlocker = false;
-      if (foreignResult) {
-        await successorQueued.promise;
-        successorQueuedBehindBlocker =
-          queue.activeRequestId === blockerId && queue.queuedCount() === 2;
-        releaseQueueBlocker.resolve();
-        await queueBlocker;
-      }
-      await recoveryWork;
-      await terminal.promise;
-      await detachedFinished.promise;
-      const afterCompletion =
-        await this.getSubmissionStatusForTest(submissionId);
-      const settled = this.tasks.peek(submissionId);
-      const completed = settled
-        ? {
-            error_message:
-              settled.error?.message ??
-              (settled.status === "aborted" || settled.status === "skipped"
-                ? (settled.reason ?? null)
-                : null)
-          }
-        : undefined;
-      return {
-        duringHandoff,
-        afterCompletion,
-        requestRebound: row?.request_id !== submissionId,
-        handoffSignals: handoffSignalsAtPause,
-        activeChatTasks: chatTasks[0]?.count ?? 0,
-        activeRecoveryTasks,
-        terminalStatuses,
-        responseCount,
-        error: completed?.error_message ?? null,
-        ...(foreignResult && {
-          foreignTurn: {
-            submissionId,
-            requestId: foreignResult.requestId,
-            status: foreignResult.status,
-            requestIdAfterForeignTurn: row?.request_id ?? null,
-            recoverySettledAfterForeignTurn,
-            successorQueuedBehindBlocker,
-            requestIdAtSuccessorAcceptance,
-            completedRequestId: readSubmissionRequestId(),
-            responseRequestIds,
-            terminalRequestIds
-          }
-        })
-      };
-    } finally {
-      release.resolve();
-      releaseQueueBlocker.resolve();
-      queue.enqueue = enqueue;
-      session.getLatestLeaf = getLatestLeaf;
-      this.beforeStep = beforeStep;
-      Reflect.deleteProperty(recoveryEngine, "updateIncident");
-      this.onSubmissionStatus = onSubmissionStatus;
-      this.onChatResponse = onChatResponse;
-      this.getModel = getModel;
-      this._chatRecoveryRetryDetached = retryDetached;
-      this._chatRecoveryContinueDetached = continueDetached;
-    }
   }
 
   /** A recovered turn's acceptance: after its durable run exists, before it completes. */
@@ -17984,16 +17447,6 @@ export class ThinkRecoveryTestAgent extends Think {
     await (
       this as unknown as { _recoverSubmissionsOnStart(): Promise<void> }
     )._recoverSubmissionsOnStart();
-  }
-
-  async runChatRecoveryContinueForTestWith(
-    data: Record<string, unknown>
-  ): Promise<void> {
-    await (
-      this as unknown as {
-        _chatRecoveryContinue(d: unknown): Promise<void>;
-      }
-    )._chatRecoveryContinue(data);
   }
 
   async runChatRecoveryRetryForTestWith(
@@ -18360,7 +17813,7 @@ export class ThinkWindowedHydrationAgent extends Think {
    * The socket successors' seam: when a test has asked for it, the next
    * reconciliation is handed to the test, which sends `incoming` as a
    * client's chat request; the fixture goes on once the test says the
-   * request ended. Otherwise the class's own reconciliation runs.
+   * request ended. Otherwise Think's own reconciliation runs.
    */
   private _deliverOverSocket: {
     incoming?: UIMessage[];
@@ -18449,6 +17902,37 @@ export class ThinkWindowedHydrationAgent extends Think {
 
   async getFullHistoryIdsForTest(): Promise<string[]> {
     return (await this.session.getHistory()).map((m) => m.id);
+  }
+
+  private _requestSizes: number[] = [];
+
+  /** How many messages each turn's model request held. */
+  async requestSizesForTest(): Promise<number[]> {
+    return this._requestSizes;
+  }
+
+  override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
+    this._requestSizes.push(ctx.messages.length);
+  }
+
+  /** Use `bytes` as the budget from now on (a fresh chat: nothing hydrated). */
+  async setHydrationByteBudgetForTest(bytes: number): Promise<void> {
+    this.hydrationByteBudget = bytes;
+  }
+
+  /** Append `count` ~30 KB messages through the session, with no turn. */
+  async appendThroughSessionForTest(count: number): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const id = `appended-${i}`;
+      ids.push(id);
+      await this.session.appendMessage({
+        id,
+        role: i % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: `appended ${i} ${"y".repeat(30_000)}` }]
+      });
+    }
+    return ids;
   }
 
   /** Seed a linear path of `count` small messages straight into storage. */
@@ -19112,46 +18596,6 @@ export class ThinkMediaEvictionAgent extends Think {
   }
 
   /**
-   * An append that lands while a pass is running. The pass read its
-   * candidates before the append, so it cannot evict what the append aged;
-   * the request must survive the pass and run afterwards. Seeds two aged
-   * media rows, starts a pass, and while it runs appends a third media
-   * message plus the fillers that age it. Returns what the first pass
-   * evicted (the two it saw) and the id the follow-up pass must handle.
-   */
-  async appendDuringPassForTest(): Promise<{
-    firstPassMessages: number;
-    lateId: string;
-  }> {
-    await this.seedMediaHistoryForTest("m");
-    this.mediaEviction = { keepRecentMessages: 2, minPartBytes: 10_000 };
-    const pass = this._evictAgedMediaBestEffort();
-    // Let the pass read its row stats and enter its first eviction write.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await this.appendMessageToHistory({
-      id: "late-media",
-      role: "user",
-      parts: [
-        { type: "text", text: "one more" },
-        {
-          type: "file",
-          mediaType: "image/png",
-          url: `data:image/png;base64,${"C".repeat(BIG_MEDIA_CHARS)}`
-        }
-      ]
-    } as UIMessage);
-    for (let i = 0; i < 4; i++) {
-      await this.appendMessageToHistory({
-        id: `late-${i}`,
-        role: i % 2 === 0 ? "assistant" : "user",
-        parts: [{ type: "text", text: `late ${i}` }]
-      } as UIMessage);
-    }
-    const first = await pass;
-    return { firstPassMessages: first?.messages ?? 0, lateId: "late-media" };
-  }
-
-  /**
    * An aged media row with large text-only rows above it, then four
    * protected fillers. Large rows are read to look for media, so they count
    * toward `maxRowsPerPass`.
@@ -19278,75 +18722,11 @@ export class ThinkMediaEvictionAgent extends Think {
     await this.syncMessagesFromStorage();
   }
 
-  async lateMediaOnHiddenRowForTest(): Promise<number> {
-    for (let i = 0; i < 10; i++) {
-      await this.appendMessageToHistory({
-        id: `c${i}`,
-        role: i % 2 === 0 ? "user" : "assistant",
-        parts: [{ type: "text", text: `message ${i}` }]
-      } as UIMessage);
-    }
-    await this._evictAgedMediaBestEffort();
-    await this.session.addCompaction("summary", "c0", "c3");
-    await this.syncMessagesFromStorage();
-    await this.session.updateMessage({
-      id: "c1",
-      role: "assistant",
-      parts: [
-        {
-          type: "file",
-          mediaType: "image/png",
-          url: `data:image/png;base64,${"A".repeat(BIG_MEDIA_CHARS)}`
-        }
-      ]
-    } as UIMessage);
-    return (await this._evictAgedMediaBestEffort())?.messages ?? 0;
-  }
-
-  /** One bounded Think-owned eviction pass. */
-  /**
-   * Rows of the stored path that two consecutive passes read, after `count`
-   * text messages: the second pass starts from where the first got to.
-   */
-  async evictionPassRowsForTest(count: number): Promise<{
-    first: number;
-    second: number;
-  }> {
-    for (let i = 0; i < count; i++) {
-      await this.appendMessageToHistory({
-        id: `text-${i}`,
-        role: i % 2 === 0 ? "user" : "assistant",
-        parts: [{ type: "text", text: `message ${i}` }]
-      } as UIMessage);
-    }
-    const session = this.session as unknown as {
-      internal_storedPathRows: (
-        options: Record<string, unknown>
-      ) => Promise<unknown[]>;
-    };
-    const rows = session.internal_storedPathRows.bind(session);
-    let read = 0;
-    session.internal_storedPathRows = async (options) => {
-      const page = await rows(options);
-      read += page.length;
-      return page;
-    };
-    try {
-      await this._evictAgedMediaBestEffort();
-      const first = read;
-      read = 0;
-      await this._evictAgedMediaBestEffort();
-      return { first, second: read };
-    } finally {
-      session.internal_storedPathRows = rows;
-    }
-  }
-
   #storedPathRowsRead = 0;
 
   /**
    * Count, from now on, the stored-path rows the media-eviction passes read
-   * (through the session's public row read), on both test configs.
+   * (through the session's public row read).
    */
   async countStoredPathRowsForTest(): Promise<void> {
     const session = this.session as unknown as {
@@ -19377,15 +18757,6 @@ export class ThinkMediaEvictionAgent extends Think {
       } as UIMessage);
     }
     await this.seedMediaHistoryForTest();
-  }
-
-  async runEvictionForTest(): Promise<{
-    messages: number;
-    parts: number;
-    bytes: number;
-    backlogRemains: boolean;
-  } | null> {
-    return this._evictAgedMediaBestEffort();
   }
 
   /**
@@ -19474,6 +18845,24 @@ export class ThinkMediaEvictionAgent extends Think {
     };
   }
 
+  /** Write a text file to the Workspace. */
+  async writeWorkspaceFileForTest(path: string, text: string): Promise<void> {
+    await new WorkspaceFiles(this.workspace).write(path, text);
+  }
+
+  /** A Workspace file as text, or `null` when it does not exist. */
+  async readWorkspaceTextForTest(path: string): Promise<string | null> {
+    return new WorkspaceFiles(this.workspace).readText(path);
+  }
+
+  /** The names of the files in `/workspace/attachments/evicted`. */
+  async listEvictedFilesForTest(): Promise<string[]> {
+    const entries = await new WorkspaceFiles(this.workspace).list(
+      "/workspace/attachments/evicted"
+    );
+    return entries.map((entry) => entry.name);
+  }
+
   /** What the model would see for a message: the reconstructed parts. */
   async getModelVisibleTextForTest(id: string): Promise<string> {
     return JSON.stringify(await this.session.getMessage(id));
@@ -19526,78 +18915,6 @@ export class ThinkMediaEvictionAutoAgent extends ThinkMediaEvictionAgent {
       } as UIMessage);
     }
     return ["media-0", "media-1"];
-  }
-
-  /**
-   * Appends that land while a FRUITLESS pass is running on the windowed
-   * cache. The pass records what it saw when it ends; the appends that
-   * arrived meanwhile must count toward re-arming it, or the request they
-   * left pending is suppressed until as many appends again. The pass is
-   * held open by slowing its row-stats read.
-   */
-  async appendDuringFruitlessPassForTest(): Promise<{
-    ids: string[];
-    runningAtAppend: boolean;
-    firstPassMessages: number;
-  }> {
-    const media = `data:image/png;base64,${"D".repeat(16_000)}`;
-    for (let i = 0; i < 2; i++) {
-      await this.appendMessageToHistory({
-        id: `fpre-${i}`,
-        role: i % 2 === 0 ? "user" : "assistant",
-        parts: [{ type: "text", text: `filler ${i}` }]
-      } as UIMessage);
-    }
-    for (let i = 0; i < 2; i++) {
-      await this.appendMessageToHistory({
-        id: `fmedia-${i}`,
-        role: i % 2 === 0 ? "user" : "assistant",
-        parts: [
-          { type: "text", text: `shot ${i}` },
-          { type: "file", mediaType: "image/png", url: media }
-        ]
-      } as UIMessage);
-    }
-    await this.syncMessagesFromStorage();
-    // The refresh's own pass runs and records nothing aged.
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    // Hold the next pass open AFTER its first stored-path read, so it
-    // finishes fruitless on rows that predate the appends below.
-    const session = this.session as unknown as {
-      internal_storedPathRows: (
-        options: Record<string, unknown>
-      ) => Promise<unknown>;
-    };
-    const rows = session.internal_storedPathRows.bind(session);
-    let held = false;
-    session.internal_storedPathRows = async (options) => {
-      const page = await rows(options);
-      if (!held) {
-        held = true;
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
-      return page;
-    };
-    const internal = this as unknown as {
-      _cfMediaEviction: { running: boolean };
-    };
-    const pass = this._evictAgedMediaBestEffort();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const runningAtAppend = internal._cfMediaEviction.running;
-    for (let i = 0; i < 4; i++) {
-      await this.appendMessageToHistory({
-        id: `fpost-${i}`,
-        role: i % 2 === 0 ? "user" : "assistant",
-        parts: [{ type: "text", text: `later ${i}` }]
-      } as UIMessage);
-    }
-    const result = await pass;
-    return {
-      ids: ["fmedia-0", "fmedia-1"],
-      runningAtAppend,
-      firstPassMessages: result?.messages ?? 0
-    };
   }
 }
 
@@ -19874,13 +19191,10 @@ export class ThinkAdmissionTestAgent extends Think {
   }
 
   /**
-   * Whether nothing is left to run: no turn active and no Tasks run pending
-   * or running (queued requests, recoveries, submissions).
+   * Whether nothing is left to run: no Tasks run pending or running (turns,
+   * queued requests, recoveries, submissions).
    */
   async isIdleForTest(): Promise<boolean> {
-    const queue = (this as unknown as { _turnQueue?: { isActive: boolean } })
-      ._turnQueue;
-    if (queue?.isActive) return false;
     const open = await this.tasks.list({ status: ["pending", "running"] });
     return open.length === 0;
   }
@@ -19921,13 +19235,11 @@ export class ThinkAdmissionTestAgent extends Think {
 
   /** The client requests waiting on the chat lane, in order. */
   /**
-   * Whether this Think keeps a waiting request as an admission record on the
-   * chat lane. The harness-backed Think (`pnpm test:harness`) does not.
+   * Whether Think keeps a waiting request as an admission record on the
+   * chat lane. It does not: a waiting request is a harness operation.
    */
   admissionsRecordedForTest(): boolean {
-    return (
-      (this as unknown as { _turnQueue?: unknown })._turnQueue !== undefined
-    );
+    return false;
   }
 
   getAdmissionsForTest(): Array<{ requestId: string; stopped: boolean }> {
@@ -19977,7 +19289,7 @@ export class ThinkRewriteContextTestAgent extends ThinkToolsTestAgent {
 
   override beforeTurn(ctx: TurnContext): TurnConfig | void {
     if (this._keepHistory) return { messages: ctx.messages };
-    return super.beforeTurn(ctx);
+    return this._beforeTurnNow(ctx);
   }
 
   private _metadataCalls: Array<{ type: string; continuation: boolean }> = [];

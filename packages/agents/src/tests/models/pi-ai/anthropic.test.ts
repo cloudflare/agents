@@ -16,7 +16,7 @@ import {
 } from "./helpers";
 
 const OPUS = anthropicModel("claude-opus-4-8");
-const SONNET = anthropicModel("claude-sonnet-4-5");
+const SONNET = anthropicModel("claude-haiku-4-5");
 
 /**
  * A text reply that names the requested model. pi-ai records a thread only
@@ -60,7 +60,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     expect(Object.keys(call?.headers ?? {})).not.toContain("x-api-key");
     expect(Object.keys(call?.headers ?? {})).not.toContain("authorization");
     // The vendor's own id spelling, untouched.
-    expect(field(call?.query, "model")).toBe("claude-sonnet-4-5");
+    expect(field(call?.query, "model")).toBe("claude-haiku-4-5");
     expect(field(call?.query, "stream")).toBe(true);
     expect(field(call?.query, "max_tokens")).toBe(64);
     expect(JSON.stringify(field(call?.query, "system"))).toContain("be brief");
@@ -208,7 +208,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     expect(message.stopReason).toBe("stop");
     // The model's own identity is kept, so a later turn replaying a thinking
     // block is recognised as the same model.
-    expect(message.model).toBe("claude-sonnet-4-5");
+    expect(message.model).toBe("claude-haiku-4-5");
     expect(message.provider).toBe("anthropic");
     expect(message.api).toBe("anthropic-messages");
     expect(message.usage.input).toBe(14);
@@ -218,7 +218,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
     ).toMatchObject({
       gateway: "default",
       logId: "log-a",
-      model: "claude-sonnet-4-5",
+      model: "claude-haiku-4-5",
       provider: "anthropic",
       traceId: "trace-a"
     });
@@ -260,7 +260,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
 
   it("takes the thinking shape from the model's own compat profile", async () => {
     // opus-4.8 declares `forceAdaptiveThinking`, so pi asks for an effort;
-    // sonnet-4-5 does not, so pi budgets tokens. Neither rule is ours.
+    // haiku-4-5 does not, so pi budgets tokens. Neither rule is ours.
     const binding = fakeBinding(() => sseEventResponse(anthropicTextEvents()));
     const ai = createAI({ binding: asAi(binding) });
     await collectEvents(
@@ -323,7 +323,7 @@ describe("pi-ai: Anthropic Messages over the universal gateway", () => {
               },
               { text: "Hello.", type: "text" }
             ],
-            model: "claude-sonnet-4-5",
+            model: "claude-haiku-4-5",
             provider: "anthropic",
             role: "assistant",
             stopReason: "stop",

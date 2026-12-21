@@ -96,6 +96,25 @@ describe("deliverToSurfaces", () => {
     );
   });
 
+  it.each([
+    // The last answer decides whether the send failed.
+    [["retryable", "cut"], 0],
+    [["retryable", "refused"], 1],
+    [["cut"], 0]
+  ] as const)(
+    "reports a failed send only when the Channel's last answer was one (%j)",
+    async (script, givenUp) => {
+      const stub = fresh();
+      await answer(stub, [...script]);
+      await until(
+        () => stub.openDeliveries(),
+        (n) => n === 0
+      );
+      expect((await stub.getPosts()).map((p) => p.outcome)).toEqual(script);
+      expect(await stub.sendsGivenUp()).toBe(givenUp);
+    }
+  );
+
   it.each(["refused", "uncertain"] as const)(
     "gives up at once, posting nothing more, when the Channel says %s",
     async (outcome) => {
@@ -552,6 +571,97 @@ describe("deliverToSurfaces", () => {
     await stub.wake();
     // The turn ends without another run: what the cut response held is all
     // there is.
+    await stub.emit([
+      { type: "operation", status: { operationId: "e1", status: "unanswered" } }
+    ]);
+    const emails = await until(
+      () => stub.getEmails(),
+      (e) => e.length === 1
+    );
+    expect(emails[0].text).toMatch(/^The answer was interrupted/);
+  });
+
+  async function cutAfterToolCall(stub: Stub, before: SessionEvent[] = []) {
+    await stub.receive(
+      {
+        type: "message",
+        eventId: "e1",
+        message: {
+          id: "e1",
+          role: "user",
+          parts: [{ type: "text", text: "hi" }]
+        }
+      },
+      {
+        route: "default",
+        participant: { id: "alice" },
+        surface: {
+          version: 1,
+          channelKey: "email",
+          address: { from: "agent@example.com", to: "alice@example.com" },
+          label: "Email · alice@example.com"
+        }
+      }
+    );
+    await stub.emit([
+      { type: "run-start", operations: ["e1"] },
+      ...before,
+      chunk({
+        type: "tool-input-available",
+        toolCallId: "t1",
+        toolName: "createReminder",
+        input: {}
+      }),
+      chunk({
+        type: "tool-output-available",
+        toolCallId: "t1",
+        output: { created: true }
+      })
+    ]);
+    await stub.wake();
+  }
+
+  async function continueAndExpectOnlyTheReply(stub: Stub) {
+    // The turn goes on in a later response after the reset.
+    await stub.emit([
+      { type: "run-start", operations: ["e1"] },
+      chunk({ type: "text-start", id: "a" }),
+      chunk({ type: "text-delta", id: "a", delta: "Reminder created" }),
+      chunk({ type: "text-end", id: "a" }),
+      { type: "run-end", operations: ["e1"] }
+    ]);
+    await until(
+      () => stub.getEmails(),
+      (e) => e.length >= 1
+    );
+    await until(
+      () => stub.openDeliveries(),
+      (n) => n === 0
+    );
+    expect(await stub.getEmails()).toEqual([
+      expect.objectContaining({ text: "Reminder created" })
+    ]);
+  }
+
+  it("waits for the run that continues a response cut after a tool call, before any text", async () => {
+    const stub = fresh();
+    await cutAfterToolCall(stub);
+    await continueAndExpectOnlyTheReply(stub);
+  });
+
+  it("waits for the run that continues a response cut after blank text and a tool call", async () => {
+    const stub = fresh();
+    await cutAfterToolCall(stub, [
+      chunk({ type: "text-start", id: "ws" }),
+      chunk({ type: "text-delta", id: "ws", delta: " " }),
+      chunk({ type: "text-end", id: "ws" })
+    ]);
+    await continueAndExpectOnlyTheReply(stub);
+  });
+
+  it("emails a notice for a response cut after a tool call when no run continues it", async () => {
+    const stub = fresh();
+    await cutAfterToolCall(stub);
     await stub.emit([
       { type: "operation", status: { operationId: "e1", status: "unanswered" } }
     ]);

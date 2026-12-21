@@ -104,6 +104,8 @@ export interface ContextSession {
   getHistory(options?: { leafId?: string | null }): Promise<SessionMessage[]>;
   /** The newest message with no answer: where the next message attaches. */
   getLatestLeaf(): Promise<SessionMessage | null>;
+  /** @internal That message's id, when the session can say it unread. */
+  internal_latestLeafId?(): Promise<string | null>;
   /** The session's compactions: which stored message each one ends at. */
   getCompactions(): Promise<{ id: string; toMessageId: string }[]>;
   /** @internal */
@@ -323,7 +325,7 @@ export class Context {
     const at =
       !options.retry &&
       tail?.role === "user" &&
-      (await this.#session.getLatestLeaf())?.id === tail.id
+      (await this.#latestLeafId()) === tail.id
         ? tail
         : undefined;
     // A record the blocks write carries what the earlier turn was sent
@@ -432,8 +434,7 @@ export class Context {
     let target_: Promise<SessionMessage | undefined> | undefined;
     const target = (): Promise<SessionMessage | undefined> =>
       (target_ ??= (async () =>
-        tail?.role === "user" &&
-        (await this.#session.getLatestLeaf())?.id === tail.id
+        tail?.role === "user" && (await this.#latestLeafId()) === tail.id
           ? tail
           : undefined)());
     // A retry is sent as its first attempt was: no refresh, no new change.
@@ -718,6 +719,14 @@ export class Context {
    * included, to the nearest record. So the answer does not depend on how
    * much history the host passes in or on what compaction hides.
    */
+  /** The latest leaf's id: only compared, so read without its content. */
+  async #latestLeafId(): Promise<string | null> {
+    const session = this.#session;
+    return session.internal_latestLeafId
+      ? session.internal_latestLeafId()
+      : ((await session.getLatestLeaf())?.id ?? null);
+  }
+
   async #delivered(history: readonly SessionMessage[]): Promise<Delivered> {
     const none: Delivered = { system: null, values: new Map() };
     const last = history.at(-1);

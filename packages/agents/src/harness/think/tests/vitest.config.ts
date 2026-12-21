@@ -14,6 +14,9 @@ export default defineConfig({
   ],
   test: {
     name: "harness-think",
+    // A test that reaches its end without one assertion fails: it proves
+    // nothing, and reads as coverage.
+    expect: { requireAssertions: true },
     // The eviction tests crash objects with abortAllDurableObjects(), which
     // reaches every object in the runtime, including other files' objects.
     fileParallelism: false,

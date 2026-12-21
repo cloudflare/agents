@@ -25,6 +25,9 @@ export default defineConfig({
     setupFiles: [path.join(testsDir, "setup.ts")],
     testTimeout: 10000,
     retry: 0,
+    // A test that reaches its end without one assertion fails: it proves
+    // nothing, and reads as coverage.
+    expect: { requireAssertions: true },
     // Under the full parallel matrix, tearing down the workers-pool isolates can
     // overrun vitest's 10s default and surface as "Worker exited unexpectedly"
     // (an infra teardown race, not a test failure that `retry` can catch). Give

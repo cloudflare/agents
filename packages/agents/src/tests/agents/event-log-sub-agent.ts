@@ -84,6 +84,45 @@ export class EventLogSubAgent extends Agent {
     return this.feed.followerIds().includes(id);
   }
 
+  /**
+   * Set socket `id`'s state to `next`, wait until the write reached the
+   * root, then hand the facet a relayed frame whose copy of the root's
+   * state is `older` (one the root sent before the write reached it).
+   *
+   * @returns The socket's state afterwards.
+   */
+  async setStateThenRelayOlder(
+    id: string,
+    next: unknown,
+    older: unknown
+  ): Promise<unknown> {
+    // SAFETY: as in `relayOlderRootState`.
+    const agents = (
+      this as unknown as {
+        _dynamicAgents: {
+          connectionWritesSettled(id: string): Promise<void>;
+          createBridgeConnection(meta: {
+            id: string;
+            uri: string | null;
+            tags: string[];
+            state: unknown;
+          }): Connection;
+        };
+      }
+    )._dynamicAgents;
+    const connection = this.getConnection(id);
+    if (!connection) throw new Error(`no connection ${id}`);
+    connection.setState(next);
+    await agents.connectionWritesSettled(id);
+    agents.createBridgeConnection({
+      id,
+      uri: connection.uri,
+      tags: [...connection.tags],
+      state: older
+    });
+    return this.getConnection(id)?.state;
+  }
+
   head(): { epoch: string; seq: number } {
     return this.feed.head;
   }

@@ -363,3 +363,36 @@ describe("failChatStream", () => {
     expect(events).toEqual(["enqueue:text-delta", "enqueue:error", "close"]);
   });
 });
+
+describe("a resumed reply's start names its message", () => {
+  it("gives a start chunk with no message id the frame's: the reply it continues is not shown twice", () => {
+    // A recovered attempt continues a stored reply: its `start` chunk has
+    // no id of its own, and the frame names the message it continues. The
+    // AI SDK starts a new message for a `start` it cannot place.
+    const { controller, enqueued } = createRecorder();
+    const { batch } = createBatch(controller);
+    applyChatResponseFrame(batch, {
+      body: JSON.stringify({ type: "start" }),
+      continuation: true,
+      messageId: "reply-1"
+    });
+    expect(enqueued).toEqual([{ messageId: "reply-1", type: "start" }]);
+  });
+
+  it("leaves a start chunk's own message id, and other chunks, as they are", () => {
+    const { controller, enqueued } = createRecorder();
+    const { batch } = createBatch(controller);
+    applyChatResponseFrame(batch, {
+      body: JSON.stringify({ messageId: "own", type: "start" }),
+      messageId: "reply-1"
+    });
+    applyChatResponseFrame(batch, {
+      body: JSON.stringify({ id: "t1", type: "text-start" }),
+      messageId: "reply-1"
+    });
+    expect(enqueued).toEqual([
+      { messageId: "own", type: "start" },
+      { id: "t1", type: "text-start" }
+    ]);
+  });
+});

@@ -8,19 +8,7 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getAgentByName, getSubAgentByName } from "agents";
 import { ThinkProgrammaticTestAgent } from "./agents/think-session";
-import { Think } from "../think";
 import type { UIMessage } from "ai";
-
-/**
- * Whether this run is the class Think. In this test pool only, a class
- * Think sub-agent replays what a turn streamed to a tab that connects and
- * then sends that tab none of the chunks that follow, only the end. A
- * deployment sends them (verify's probe O8: main and the release), so the
- * case is marked as an expected failure of the pool, not of Think.
- */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
 
 const CHAT_REQUEST = "cf_agent_use_chat_request";
 const CHAT_RESPONSE = "cf_agent_use_chat_response";
@@ -121,10 +109,14 @@ function ask(tab: Tab, requestId: string, text: string): void {
 const ended = (requestId: string) => (frame: Frame) =>
   frame.type === CHAT_RESPONSE && frame.id === requestId && frame.done === true;
 
-/** The text the tab was sent for `requestId`, from its stream frames. */
-function textOf(tab: Tab, requestId: string): string {
+/**
+ * The text the tab was sent for `requestId`, from its stream frames: all of
+ * them, or those after `since`.
+ */
+function textOf(tab: Tab, requestId: string, since?: Frame): string {
   let text = "";
-  for (const frame of tab.frames) {
+  const from = since ? tab.frames.indexOf(since) + 1 : 0;
+  for (const frame of tab.frames.slice(from)) {
     if (frame.type !== CHAT_RESPONSE || frame.id !== requestId) continue;
     if (typeof frame.body !== "string" || frame.body === "") continue;
     const chunk = JSON.parse(frame.body) as { type?: string; delta?: string };
@@ -162,7 +154,7 @@ const places = [
   },
   {
     where: "in a sub-agent",
-    losesLiveChunks: classThink,
+    losesLiveChunks: false,
     async open() {
       const parentRoom = crypto.randomUUID();
       const childRoom = crypto.randomUUID();
@@ -185,10 +177,9 @@ const places = [
 
 describe.each(places)("Think — a tab that reconnects, $where", (place) => {
   const { open } = place;
-  // On the class Think in a sub-agent the pool sometimes loses the live
-  // chunks and sometimes doesn't, so neither `it` nor `it.fails` holds
-  // there; a deployment checks that case (verify's O8). It runs on the
-  // harness-backed Think in both places.
+  // A place that loses the live chunks in this pool is skipped: neither
+  // `it` nor `it.fails` holds there, and a deployment checks that case
+  // (verify's O8). No place loses them today: it runs in both.
   const midTurn = place.losesLiveChunks ? it.skip : it;
   midTurn(
     "is offered the turn that streams under the id its tab sent, replays what it missed and gets the rest",
@@ -208,18 +199,32 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
       const offer = await second.next((frame) => frame.type === RESUMING);
       expect(offer.id).toBe("req-mid");
       second.send({ type: RESUME_ACK, id: "req-mid" });
-      // What streamed before it connected reaches it before the turn goes on.
+      // What streamed before it connected is replayed to it. The frame is
+      // the replay's own: a tab may also have been sent that chunk live,
+      // before its offer, when it connected as the chunk went out.
       await second.next(
         (frame) =>
           frame.type === CHAT_RESPONSE &&
           frame.id === "req-mid" &&
+          frame.replay === true &&
           typeof frame.body === "string" &&
           frame.body.includes("one ")
+      );
+      // The replay is over and the tab is on the live stream again, before
+      // the turn goes on. Let go earlier, the turn can end while the ack is
+      // still on its way: the tab is then sent the stored messages and the
+      // end, which is another path.
+      await second.next(
+        (frame) =>
+          frame.type === CHAT_RESPONSE &&
+          frame.id === "req-mid" &&
+          frame.replayComplete === true
       );
       await agent.releaseChunksForTest();
       const end = await second.next(ended("req-mid"));
       expect(end.error).toBeUndefined();
-      expect(textOf(second, "req-mid")).toBe("one two three");
+      // From its offer on: the replay, then the rest as it streams.
+      expect(textOf(second, "req-mid", offer)).toBe("one two three");
       // No frame names the turn by another id.
       expect(
         second.frames
@@ -227,11 +232,78 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
           .map((frame) => frame.id)
           .filter((id) => id !== "req-mid")
       ).toEqual([]);
+      // The tab is told the end once: none has followed by the time the
+      // agent has ended one more request of the tab's own, named by its id.
+      ask(second, "req-after-mid", "and again");
+      // Its turn ran: an end with an error can be sent without one.
+      expect((await second.next(ended("req-after-mid"))).error).toBeUndefined();
+      expect(second.frames.filter(ended("req-mid"))).toHaveLength(1);
       await first.next(ended("req-mid"));
       await first.close();
       await second.close();
     }
   );
+
+  // The other path of the same handshake: the turn ends between the offer
+  // and the tab's acknowledgement. No replay will come, so the tab is sent
+  // the stored messages, which hold the whole reply, and then the end.
+  it("is sent the stored reply and the end when the turn ends before it takes the offer up", async () => {
+    const { agent, path } = await open();
+    await agent.setDelayedChunkResponse(["one ", "two ", "three"], 0);
+    await agent.holdChunksAfterForTest(1);
+    onTestFinished(() => agent.releaseChunksForTest());
+    const first = await connect(path);
+    ask(first, "req-late", "hello");
+    await vi.waitUntil(() => agent.isChunkStreamHeldForTest(), {
+      timeout: 8000
+    });
+
+    const second = await connect(path);
+    second.send({ type: RESUME_REQUEST });
+    const offer = await second.next((frame) => frame.type === RESUMING);
+    expect(offer.id).toBe("req-late");
+    // Not acknowledged yet: the turn goes on and ends.
+    await agent.releaseChunksForTest();
+    const end = await second.next(ended("req-late"));
+    expect(end.error).toBeUndefined();
+
+    // Between the offer and the end: the list with the reply as stored.
+    const between = second.frames.slice(
+      second.frames.indexOf(offer) + 1,
+      second.frames.indexOf(end)
+    );
+    const lists = between.filter(
+      (frame) => frame.type === "cf_agent_chat_messages"
+    );
+    expect(JSON.stringify(lists.at(-1))).toContain("one two three");
+    // An offered tab is held back from the live stream until it takes the
+    // offer up: none of the reply's chunks reached it after the offer.
+    expect(
+      between.filter(
+        (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-late"
+      )
+    ).toEqual([]);
+    // And its late acknowledgement replays nothing: the request has ended
+    // for this tab. One more request of its own, named by its id, has ended
+    // by the time this is read, so the acknowledgement was handled.
+    const told = second.frames.length;
+    second.send({ type: RESUME_ACK, id: "req-late" });
+    ask(second, "req-after-late", "and again");
+    // Its turn ran: an end with an error can be sent without one.
+    expect((await second.next(ended("req-after-late"))).error).toBeUndefined();
+    expect(
+      second.frames
+        .slice(told)
+        .filter(
+          (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-late"
+        )
+    ).toEqual([]);
+    // So the tab was told the end exactly once.
+    expect(second.frames.filter(ended("req-late"))).toHaveLength(1);
+    await first.next(ended("req-late"));
+    await first.close();
+    await second.close();
+  });
 
   it("is told the end of a request that ended while it was away", async () => {
     const { agent, path } = await open();

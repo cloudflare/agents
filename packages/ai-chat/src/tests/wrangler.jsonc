@@ -17,6 +17,10 @@
         "name": "TestChatAgent"
       },
       {
+        "class_name": "ReadonlyChatRequestAgent",
+        "name": "ReadonlyChatRequestAgent"
+      },
+      {
         "class_name": "CustomSanitizeAgent",
         "name": "CustomSanitizeAgent"
       },
@@ -129,6 +133,14 @@
       {
         "class_name": "StuckAgentToolChild",
         "name": "StuckAgentToolChild"
+      },
+      {
+        "class_name": "ReadonlyTurnAgent",
+        "name": "ReadonlyTurnAgent"
+      },
+      {
+        "class_name": "ToolHistoryAgent",
+        "name": "ToolHistoryAgent"
       }
       // Agent-tool children are addressed as facets of
       // `AIChatAgentToolParent`, so they do not need migration entries.
@@ -137,7 +149,7 @@
   "main": "worker.ts",
   "migrations": [
     {
-      "new_sqlite_classes": ["TestChatAgent"],
+      "new_sqlite_classes": ["TestChatAgent", "ReadonlyChatRequestAgent"],
       "tag": "v1"
     },
     {
@@ -221,6 +233,14 @@
     {
       "new_sqlite_classes": ["ContinueOverrideAgent"],
       "tag": "v19"
+    },
+    {
+      "new_sqlite_classes": ["ReadonlyTurnAgent"],
+      "tag": "v20"
+    },
+    {
+      "new_sqlite_classes": ["ToolHistoryAgent"],
+      "tag": "v21"
     }
   ]
 }

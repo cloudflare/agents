@@ -1,6 +1,6 @@
 {
   "name": "@cloudflare/ai-chat",
-  "version": "0.12.3",
+  "version": "0.13.0",
   "description": "Cloudflare Agents (x) AI SDK Chat",
   "keywords": [
     "cloudflare",
@@ -22,6 +22,7 @@
     "nanoid": "^5.1.16"
   },
   "devDependencies": {
+    "@ai-sdk/react": "^4.0.0",
     "@playwright/test": "^1.61.1",
     "@types/react": "^19.2.17",
     "agents": "workspace:*",
@@ -31,7 +32,7 @@
   },
   "peerDependencies": {
     "@ai-sdk/react": "^3.0.0 || ^4.0.0",
-    "agents": ">=0.35.0 <1.0.0",
+    "agents": ">=0.37.0 <1.0.0",
     "ai": "^6.0.0 || ^7.0.0",
     "react": "^19.0.0"
   },

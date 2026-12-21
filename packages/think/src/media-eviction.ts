@@ -333,13 +333,54 @@ export function extensionFor(mediaType: string | undefined): string {
   return subtype || "bin";
 }
 
-/** Workspace path for the n-th value evicted from a message. */
-function evictedFilePath(
+/** The directory every evicted payload is written to, directly. */
+const EVICTED_DIR = "/workspace/attachments/evicted";
+
+/**
+ * A message ID that is already a safe file name and is used as is, so the
+ * paths of ordinary IDs (AI SDK ids, UUIDs, nanoids) never change. `~` is
+ * not in this set, which keeps these names apart from encoded ones.
+ */
+const PLAIN_FILE_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+
+/**
+ * The message ID as one file name component. A message ID is chosen by
+ * whoever sent the message, so any other ID is spelled `~` and its UTF-8
+ * bytes in unpadded base64url: no `/`, `\`, or `.`, and two IDs never share
+ * a name.
+ */
+function evictedFileStem(messageId: string): string {
+  if (PLAIN_FILE_ID.test(messageId)) return messageId;
+  let binary = "";
+  for (const byte of new TextEncoder().encode(messageId)) {
+    binary += String.fromCharCode(byte);
+  }
+  const encoded = btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return `~${encoded}`;
+}
+
+/**
+ * Workspace path for the n-th value evicted from a message: always a file
+ * directly inside {@link EVICTED_DIR}, whatever the message ID.
+ *
+ * @internal Exported for tests.
+ */
+export function evictedFilePath(
   messageId: string,
   index: number,
   mediaType: string | undefined
 ): string {
-  return `/workspace/attachments/evicted/${messageId}-${index}.${extensionFor(mediaType)}`;
+  const name = `${evictedFileStem(messageId)}-${index}.${extensionFor(mediaType)}`;
+  // Whatever the naming above becomes, the name stays one component.
+  if (!/^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/.test(name)) {
+    throw new Error(
+      `[Think] unsafe evicted file name: ${JSON.stringify(name)}`
+    );
+  }
+  return `${EVICTED_DIR}/${name}`;
 }
 
 /**

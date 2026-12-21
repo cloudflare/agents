@@ -9,6 +9,9 @@
  */
 
 import { hasTable } from "../lifecycle/schema";
+import { removeReleaseTable } from "../release-migration";
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
+import { armFacetWake } from "../lifecycle/facet-wake";
 import type { LifecycleServices } from "../lifecycle/capability";
 import type {
   LifecycleJob,
@@ -450,17 +453,19 @@ export class DeclaredScheduleSet {
   /**
    * Carry Think's former declared-task storage over: keep each task's next
    * occurrence until Think's first `declare()`, delete the old schedule jobs
-   * (the root also holds the ones its facets armed), drop the table.
+   * (the root also holds the ones its facets armed), remove the table.
    */
   async migrateLegacy(): Promise<void> {
     const lifecycle = this.#lifecycle;
     const storage = lifecycle.storage;
     const next: Record<string, number> = Object.create(null);
+    const armed = new Set<string>();
     for (const job of lifecycle.jobs.list()) {
       if (job.fn !== LEGACY_DECLARED_CALLBACK) continue;
       const timing = job.payload as {
         payload?: { taskId?: unknown; scheduledFor?: unknown };
         owner_path?: string | null;
+        owner_path_key?: string | null;
       } | null;
       const taskId = timing?.payload?.taskId;
       const scheduledFor = timing?.payload?.scheduledFor;
@@ -469,13 +474,30 @@ export class DeclaredScheduleSet {
         next[taskId] =
           typeof scheduledFor === "number" ? scheduledFor : job.time;
       }
+      // A job the root held for a sub-agent's task was that sub-agent's
+      // only wake. The sub-agent declares its tasks itself now, when it
+      // starts: so it is woken once, or an idle one would not start, and
+      // its tasks would stop until somebody called it.
+      if (timing?.owner_path && !armed.has(timing.owner_path)) {
+        armed.add(timing.owner_path);
+        await armFacetWake(
+          lifecycle,
+          {
+            key: timing.owner_path_key ?? timing.owner_path,
+            data: timing.owner_path
+          },
+          Date.now()
+        );
+      }
       await lifecycle.jobs.cancel(job.id);
     }
     const hasLegacyTable = hasTable(storage.sql, LEGACY_DECLARED_TABLE);
+    let legacyRows = 0;
     if (hasLegacyTable) {
       const rows = storage.sql
         .exec(`SELECT task_id, next_run_at FROM ${LEGACY_DECLARED_TABLE}`)
         .toArray() as Array<{ task_id: string; next_run_at: number | null }>;
+      legacyRows = rows.length;
       for (const row of rows) {
         if (typeof row.next_run_at === "number") {
           next[row.task_id] = row.next_run_at;
@@ -485,8 +507,11 @@ export class DeclaredScheduleSet {
     if (Object.keys(next).length > 0) {
       await storage.put(LEGACY_NEXT_RUN_KEY, { ...next });
     }
-    if (hasLegacyTable) {
-      storage.sql.exec(`DROP TABLE ${LEGACY_DECLARED_TABLE}`);
+    // Its rows are this version's state now: the table goes (a sub-agent
+    // keeps it, emptied). A sub-agent whose table holds no row writes
+    // nothing: a statement with nothing to move is not issued there.
+    if (hasLegacyTable && (legacyRows > 0 || !storedAsFacet(storage.kv))) {
+      removeReleaseTable(storage, LEGACY_DECLARED_TABLE);
     }
   }
 

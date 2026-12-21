@@ -1,3 +1,5 @@
+import { migrateReleasedChatProgress } from "../../chat/release-progress";
+import { FACET_FLAG_KEY } from "../../dynamic-agents/facet-flag";
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "../../lifecycle";
 import { createChatStreams, type ReplyStreams } from "../../chat";
@@ -509,18 +511,24 @@ export class StreamBenchObject extends DurableObject<Cloudflare.Env> {
    * Seed the host-made progress table an earlier version kept, start the
    * adapter as a root or a facet would, and report the marker and tables.
    */
-  async probeLegacyProgressImport(
-    facet: boolean
-  ): Promise<{ marker: number; tables: string[]; rowsLeft: number }> {
+  async probeLegacyProgressImport(facet: boolean): Promise<{
+    marker: number;
+    tables: string[];
+    rowsLeft: number;
+  }> {
     await this.lifecycle.start();
     const sql = this.ctx.storage.sql;
+    const kv = this.ctx.storage.kv;
     sql.exec(
-      "CREATE TABLE cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID"
+      "CREATE TABLE cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL)"
     );
     sql.exec("INSERT INTO cf_agents_chat_progress VALUES ('chat', 5, 2)");
-    const adapter = this.#facetAdapter(facet);
-    // A second start must not count the moved total again.
-    this.#facetAdapter(facet);
+    // The flag a sub-agent's storage carries.
+    if (facet) kv.put(FACET_FLAG_KEY, true);
+    // The migration's step, and again: a second run must not count the
+    // moved total twice.
+    migrateReleasedChatProgress({ sql, kv });
+    migrateReleasedChatProgress({ sql, kv });
     const tables = sql
       .exec<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cf_agents_chat_progress'"
@@ -531,7 +539,8 @@ export class StreamBenchObject extends DurableObject<Cloudflare.Env> {
       tables.length === 0
         ? 0
         : sql.exec("SELECT 1 FROM cf_agents_chat_progress").toArray().length;
-    return { marker: adapter.progressMarker(), tables, rowsLeft };
+    const marker = this.#facetAdapter(facet).progressMarker();
+    return { marker, tables, rowsLeft };
   }
 
   /** Whether a start with no counting yet made the counters table. */

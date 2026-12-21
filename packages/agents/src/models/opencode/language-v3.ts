@@ -3,6 +3,7 @@ import type {
   LanguageModelV3CallOptions,
   LanguageModelV3Content,
   LanguageModelV3FilePart,
+  LanguageModelV3FinishReason,
   LanguageModelV3Message,
   LanguageModelV3StreamPart,
   LanguageModelV3ToolResultOutput,
@@ -10,6 +11,7 @@ import type {
   LanguageModelV4CallOptions,
   LanguageModelV4Content,
   LanguageModelV4FilePart,
+  LanguageModelV4FinishReason,
   LanguageModelV4Message,
   LanguageModelV4StreamPart,
   LanguageModelV4ToolResultOutput,
@@ -36,6 +38,7 @@ export function asLanguageModelV3(model: LanguageModelV4): LanguageModelV3 {
       const result = await model.doGenerate(callOptions(options));
       return {
         ...result,
+        finishReason: finishReason(result.finishReason),
         warnings: result.warnings.map(warning),
         content: result.content.flatMap((part) => {
           const converted = content(part);
@@ -197,9 +200,38 @@ function streamPart(
       return generatedFile(part);
     case "stream-start":
       return { ...part, warnings: part.warnings.map(warning) };
+    case "finish":
+      return { ...part, finishReason: finishReason(part.finishReason) };
     default:
-      return part;
+      return isPing(part) ? undefined : part;
   }
+}
+
+/**
+ * V4 added the `ping` stream part (a keep-alive with nothing in it); V3
+ * has no such part, and it is dropped.
+ */
+function isPing(part: { type: string }): part is { type: "ping" } {
+  return part.type === "ping";
+}
+
+/** The finish reasons V3 has a word for. */
+const V3_FINISH_REASONS: ReadonlySet<string> = new Set<
+  LanguageModelV3FinishReason["unified"]
+>(["stop", "length", "content-filter", "tool-calls", "error", "other"]);
+
+/**
+ * V4 added the `interrupted` finish reason (the provider's stream ended
+ * without a completion signal); V3 reports it as `other`, with the raw
+ * reason as it was.
+ */
+function finishReason(
+  input: LanguageModelV4FinishReason
+): LanguageModelV3FinishReason {
+  const unified: string = input.unified;
+  return V3_FINISH_REASONS.has(unified)
+    ? (input as LanguageModelV3FinishReason)
+    : { ...input, unified: "other" };
 }
 
 /** V4 added `deprecated` warnings; V3 reports them as `other`. */

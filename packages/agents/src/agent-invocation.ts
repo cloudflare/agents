@@ -35,7 +35,37 @@ export function runInInvocation<T>(
   body: () => T,
   options?: InvocationScopeOptions
 ): T {
-  return agentContext.run(store, () => withInvocationScope(body, options));
+  const waitUntil = options?.waitUntil ?? waitUntilOf(store.agent);
+  return agentContext.run(store, () =>
+    withInvocationScope(
+      body,
+      waitUntil === undefined ? options : { ...options, waitUntil }
+    )
+  );
+}
+
+/**
+ * The agent's `ctx.waitUntil`, read structurally so a non-Agent host (or a
+ * test store) without one simply leaves flushes to the application.
+ */
+function waitUntilOf(
+  agent: unknown
+): ((promise: Promise<void>) => void) | undefined {
+  if (typeof agent !== "object" || agent === null) return undefined;
+  const ctx = (agent as { readonly ctx?: unknown }).ctx;
+  if (typeof ctx !== "object" || ctx === null) return undefined;
+  const waitUntil = (ctx as { readonly waitUntil?: unknown }).waitUntil;
+  if (typeof waitUntil !== "function") return undefined;
+  return (promise) => {
+    try {
+      (waitUntil as (this: unknown, promise: Promise<void>) => void).call(
+        ctx,
+        promise
+      );
+    } catch {
+      // A host that refuses the promise must not fail the invocation.
+    }
+  };
 }
 
 const AsyncFunction: Function = Object.getPrototypeOf(

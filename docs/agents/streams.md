@@ -38,6 +38,22 @@ export class ReportAgent extends Agent<Env> {
 }
 ```
 
+### More than one Streams
+
+Give a second Streams a `name` to keep its streams apart from the first:
+
+```ts
+readonly streams = new Streams();
+readonly audit = new Streams({ name: "audit" });
+readonly lifecycle = Lifecycle.install(this).use(this.streams).use(this.audit);
+```
+
+Each has its own streams, stream ids and tags; `open`, `read`, `status`,
+`list` and `delete` see only their own. A name is a lowercase letter
+followed by up to 31 lowercase letters, digits or hyphens, and two
+instances with the same name in one object throw at install. The unnamed
+Streams keeps the tables it always had. The `name` option is experimental.
+
 ## Producing
 
 ```ts
@@ -187,9 +203,11 @@ pay 42 to write and 3 to cut over.
 
 ## Chat runs on this
 
-`AIChatAgent` and `Think` store their in-flight turn output here:
-`ResumableStream` (from `agents/chat`) is a thin adapter over Streams that
-packs ~10 wire chunks into one stored segment for write economy, and ends
+`AIChatAgent` and `Think` store their in-flight turn output here, through
+an internal adapter over Streams (not exported). It writes a turn's wire
+chunks about 10 at a time, in one row write into the stream's newest block
+while the batch fits there (otherwise into a new block), and each chunk keeps
+its own sequence number. It ends
 every turn with the cutover: the assistant message, the stream's
 settlement and the deletion of its rows commit in one transaction. Nothing
 is swept on an alarm any more. A stream a crash left behind is either
