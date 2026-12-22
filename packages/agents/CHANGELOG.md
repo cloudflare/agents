@@ -2,7 +2,7 @@
 
 ## 0.38.0
 
-This release moves Pi support to Pi 1.11, and aborting a Pi session now hands back the queued messages it withdrew. If you don't use Pi (`PiHarness`, `agents/models/pi-ai` or Pi tracing), you have little to do: the rest is fixes and wider MCP peer ranges. If you do use Pi, read the upgrade notes before you deploy: `abort()` returns something new, some model ids now throw, and you can't always roll back.
+This release moves Pi support to Pi 1.11, and aborting a Pi session now hands back the queued messages it withdrew. If you don't use Pi (`PiHarness`, `agents/models/pi-ai` or Pi tracing), you have little to do: the rest is fixes and wider MCP peer ranges. If you do use Pi, read the upgrade notes before you deploy: `abort()` returns something new, some model ids now throw, and you should fix a bad deploy by rolling forward, not back.
 
 ### Highlights
 
@@ -16,12 +16,12 @@ This release moves Pi support to Pi 1.11, and aborting a Pi session now hands ba
 
 ### Upgrading
 
-If you use Think, upgrade `@cloudflare/think` to 0.26.1 together with `agents`: the error text fix needs both. `@cloudflare/ai-chat` 0.13.0 works with this release. Beyond that, you only need to act if you use Pi.
+If you use Think, upgrade `@cloudflare/think` to 0.26.1 together with `agents`: it requires `agents` 0.38.0, and the error text fix needs both. `@cloudflare/ai-chat` 0.13.0 works with this release. Beyond that, you only need to act if you use Pi.
 
 1. **Install Pi 1.11.** `@earendil-works/pi-durable`, `pi-ai`, `pi-schema` and `chord` must all be at `~1.11.0`. Pi 1.9 and 1.10 are no longer supported. See [Install the Pi packages](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#install-the-pi-packages).
 2. **Update code that reads `abort()`'s result.** With no operation id it now resolves with `{ withdrawn }`, not `true`, so `if ((await session.abort()) === true)` stops matching. `abort(operationId)` still resolves with a boolean.
 3. **Replace model ids that pi-ai dropped.** In `agents/models/pi-ai`, `ai()` now throws a `TypeError` for `anthropic/claude-sonnet-4.5`, `openai/gpt-4.1-nano`, `openai/gpt-5`, `openai/gpt-5-mini`, `openai/gpt-5-nano`, `openai/o3`, `openai/o3-mini` and `openai/o4-mini`, also in a `fallback` list. Choose a listed id, such as `openai/gpt-5.4` or `anthropic/claude-opus-5.5`. The error suggests `getBuiltinModel()`, but pi-ai's vendor registries dropped these too. A dropped id in a class field stops the Durable Object from starting. A stored Pi session set to one ends its next run with `no_model`, so call `session.setModel()` with a listed model. See [Where a model comes from](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#where-a-model-comes-from).
-4. **Check what you can roll back to.** Pi 1.11 stores nothing at a newer version than Pi 1.10, so you can go back to 0.36.1 or 0.37 with Pi 1.10 installed. Those versions also accept Pi 1.9, so check the Pi version in that deploy's lockfile. One exception: a Pi code mode script with a `timeout_ms` that is waiting on a parked call stays blocked. Going back to a deploy with Pi 1.9 installed leaves tool calls that are running, or waiting for a signal or approval, blocked. A blocked call stops its whole session until `session.abort()`, which drops queued messages without returning them. Once a conversation has run on this release, 0.35 can't open it, so if you're upgrading from there, fix a bad deploy by rolling forward. Try the upgrade on a [Worker Preview](https://developers.cloudflare.com/workers/previews/) first.
+4. **Fix forward, don't roll back.** An earlier Pi can't always read what a later Pi stored, so fix a bad deploy by deploying a fix on this release or later. Try the upgrade on a [Worker Preview](https://developers.cloudflare.com/workers/previews/) first.
 
 ### Minor Changes
 

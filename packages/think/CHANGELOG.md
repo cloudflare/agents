@@ -6,7 +6,7 @@ This release fixes what people see when a model call fails or stalls. If you ove
 
 ### Upgrading
 
-1. **Upgrade `agents` to 0.38.0** with Think. The error text fix needs both. Think still accepts `agents` >=0.37.0, so your package manager won't require it.
+1. **Update `agents` to 0.38.0** with Think. Think 0.26.1 requires `agents` >=0.38.0.
 
 ### Patch Changes
 
