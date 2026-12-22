@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # Worker Bundler
 
 Dynamic bundling of Workers and full-stack apps for the Worker Loader binding. Bundles code, collects assets, and returns both — without embedding infrastructure in the isolate or deciding how the output is mounted.

@@ -86,7 +86,7 @@ pnpm test
   sent again on reconnect runs once.
 
 The harness's own tests live with it in `packages/agents`
-(`pnpm run test:harness:pi` there): pi's storage conformance suite on a
+(`pnpm --filter agents run test:harness:pi`): pi's storage conformance suite on a
 real Durable Object, tool turns, follow-ups, abort, sessions, a harness
 without defaults, and a crash mid-tool-call that the wake job's alarm
 recovers.

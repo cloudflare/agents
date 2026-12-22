@@ -1,6 +1,6 @@
 # Examples cleanup TODO
 
-Tracked issues from the examples audit. See `AGENTS.md` in this folder for the conventions each example should follow.
+Tracked issues from the examples audit.
 
 ## Missing README.md
 

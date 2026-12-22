@@ -119,7 +119,7 @@ Pi's extensions can do more: hooks on model requests and tool calls (`hook(ToolT
 
 ### Skills
 
-`skills(sources)` turns `agents/skills` sources (refer to [Agent Skills](../../think/index.md#agent-skills)) into a Pi extension named `agents.skills`. It has two tools, `activate_skill` and `read_skill_resource`, and a `skills` section that lists the skills. Sources can read skills from a Computer Workspace (`workspace()`), an R2 bucket (`r2()`), or code (`manifest()`). Install it in the factory, since it reads the sources:
+`skills(sources)` turns `agents/skills` sources (refer to [Agent Skills](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#agent-skills)) into a Pi extension named `agents.skills`. It has two tools, `activate_skill` and `read_skill_resource`, and a `skills` section that lists the skills. Sources can read skills from a Computer Workspace (`workspace()`), an R2 bucket (`r2()`), or code (`manifest()`). Install it in the factory, since it reads the sources:
 
 ```ts
 import { skills } from "agents/harness/pi";

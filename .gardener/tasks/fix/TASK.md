@@ -17,11 +17,11 @@ tools:
   - provider.api.read
 effects:
   - kind: branch.create
-    branches: ["gardener/**"]
+    branches: ["gardener/issue-*"]
   - kind: commit.create
-    branches: ["gardener/**"]
+    branches: ["gardener/issue-*"]
   - kind: pull_request.open
-    branches: ["gardener/**"]
+    branches: ["gardener/issue-*"]
   - issue.label.remove
   - issue.comment.create
   - task.run: { tasks: [fix-ready, fix-blocked] }
@@ -49,7 +49,7 @@ you found and stop: never ask the author to test, open a pull request or help fu
 
 Never change workflows
 (`.github/workflows/`), and change CI, release configuration or dependencies only when that's what
-the issue is about. Follow the repository's contributor guidance (`AGENTS.md`, `CONTRIBUTING.md`),
+the issue is about. Follow the repository's contributor guidance in the root `AGENTS.md`,
 including adding a changeset when a published package changes.
 
 **Toolchain.** This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a
@@ -111,7 +111,7 @@ the repository root before anything else.
    instead and list what's left. Then it explains the cause (citing
    `path:line`), the change and why it's the best option, the alternatives you considered, and the exact commands you ran with
    whether each passed. It ends by noting that CI on this pull request waits for a maintainer to
-   approve it (**Approve and run** on the Checks tab), and that a maintainer can mention
+   approve it (**Approve workflows to run**), and that a maintainer can mention
    @ask-gardener on the pull request to switch to an alternative or ask for changes.
 6. Comment on the issue: a line saying you've opened the fix, linking the pull request, then a
    bullet each for the cause and the change. To link it, write `{{pr}}` and add the reference
