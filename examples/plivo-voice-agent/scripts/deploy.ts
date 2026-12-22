@@ -13,7 +13,14 @@ import { requirePlivoEnv } from "./env.js";
 async function main(): Promise<void> {
   const env = requirePlivoEnv();
 
-  const output = execSync("cf deploy", { encoding: "utf8" });
+  // cf prints its progress, including the URL, to stderr.
+  let output: string;
+  try {
+    output = execSync("cf deploy 2>&1", { encoding: "utf8" });
+  } catch (err) {
+    process.stdout.write((err as { stdout?: string }).stdout ?? "");
+    throw err;
+  }
   process.stdout.write(output);
 
   const match = output.match(/https:\/\/[^\s]+\.workers\.dev/);
