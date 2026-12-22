@@ -490,7 +490,9 @@ export class PiHarness extends LifecycleCapability {
    * Stop everything running in a session, or with `operationId`, one
    * operation. See `PiSession.abort`.
    */
-  abort(options?: PiSessionOptions): Promise<PiAbortResult>;
+  abort(
+    options?: PiSessionOptions & { readonly operationId?: undefined }
+  ): Promise<PiAbortResult>;
   abort(
     options: PiSessionOptions & { readonly operationId: string }
   ): Promise<boolean>;
