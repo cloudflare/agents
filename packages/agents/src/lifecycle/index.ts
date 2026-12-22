@@ -1,5 +1,9 @@
 /**
  * Durable Object lifecycle composition.
+ *
+ * Keep this surface small: no alternate WebSocket modes, speculative phases or
+ * second Durable Object base class. The substrate is vendored from PartyServer
+ * (ISC); see UPSTREAM.md.
  */
 export {
   LifecycleCapability,

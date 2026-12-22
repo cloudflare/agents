@@ -7,6 +7,9 @@ import {
 
 // Capability test fixtures (harness Durable Objects); see
 // tests/capabilities/AGENTS.md for the capability testing pattern.
+// react-tests/setup.ts also boots this worker under wrangler's unstable_dev,
+// outside the vitest pool, so nothing it imports may import cloudflare:test:
+// a test driver that needs it goes in ./shared/, not ./capabilities/.
 export { CapabilityHarnessObject } from "./capabilities/harness.ts";
 import type { CapabilityHarnessObject } from "./capabilities/harness.ts";
 export {

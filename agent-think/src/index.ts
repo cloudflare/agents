@@ -15,7 +15,9 @@
  *   2. `fetch` — a thin HTTP surface: `/` health text and
  *      `/agents/...` routed to the Think DO so the live thread UI
  *      (and the container `/ws` upgrade) work. No issue ingress over
- *      HTTP; that only comes through `dispatch`.
+ *      HTTP; that only comes through `dispatch`. The deployed workers.dev
+ *      hostname is behind Cloudflare Access: run `cloudflared access login
+ *      <url>` before curling it.
  *
  * The ThinkAgent class and the Workspace loopback proxies are
  * re-exported so the runtime can find them by class name (DO /
@@ -110,6 +112,11 @@ export class AgentThink extends WorkerEntrypoint<AgentThinkEnv> {
    * link to the live thread; the turn runs to completion in the
    * background (Think's durable submission) and reports back on the
    * issue itself.
+   *
+   * This worker does not check who asked. gh-app only dispatches for
+   * comment authors whose association is OWNER, MEMBER or COLLABORATOR,
+   * because a run executes code and opens pull requests; any new caller
+   * must gate the same way.
    */
   async dispatch(input: DispatchInput): Promise<DispatchResult> {
     return runDispatch(this.env, input);
