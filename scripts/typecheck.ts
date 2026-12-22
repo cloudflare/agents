@@ -1,6 +1,8 @@
 import { exec, execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import fg from "fast-glob";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -21,17 +23,27 @@ for await (const file of await fg.glob("**/cloudflare.config.ts", {
   if (filter && !file.includes(filter)) continue;
   cfConfigs.push(file);
 }
-const cf = path.resolve("node_modules/.bin/cf");
+// Run cf's script with Node, not `node_modules/.bin/cf`: on Windows that is a
+// .cmd file, which `execFile` can't launch without a shell.
+const cfPackageJson = createRequire(import.meta.url).resolve("cf/package.json");
+const { bin } = JSON.parse(await readFile(cfPackageJson, "utf8")) as {
+  bin: { cf: string };
+};
+const cfBin = path.resolve(path.dirname(cfPackageJson), bin.cf);
 console.log(`Generating types for ${cfConfigs.length} cf projects...`);
 const typesQueue = [...cfConfigs];
 await Promise.all(
   Array.from({ length: Math.max(os.cpus().length, 2) }, async () => {
     for (let file = typesQueue.shift(); file; file = typesQueue.shift()) {
       try {
-        await execFileAsync(cf, ["workers", "types", "--no-include-runtime"], {
-          cwd: path.dirname(file),
-          env: { ...process.env, CF_SEND_TELEMETRY: "false" }
-        });
+        await execFileAsync(
+          process.execPath,
+          [cfBin, "workers", "types", "--no-include-runtime"],
+          {
+            cwd: path.dirname(file),
+            env: { ...process.env, CF_SEND_TELEMETRY: "false" }
+          }
+        );
       } catch (rawError: unknown) {
         const error = rawError as { stdout?: string; stderr?: string };
         console.error(`  ❌ cf workers types in ${path.dirname(file)}`);
