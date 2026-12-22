@@ -14,7 +14,19 @@ Pi owns everything about a run: the transcript, the inbox of steers and follow-u
 npm install agents @earendil-works/pi-durable @earendil-works/pi-ai @earendil-works/pi-schema @earendil-works/chord
 ```
 
-The four Pi packages are optional peer dependencies of `agents`, at `~1.11.0`: install Pi 1.11, all four at the same version. pi-durable is experimental, and its API can change in minor releases, so `agents` lists each Pi minor it is tested with, at most two at a time. A new Pi minor can also store conversations in formats the previous one cannot read, so moving from it back to an older Pi is unsafe, whether you downgrade Pi itself or roll back `agents`: after a conversation runs on Pi 1.6, rolling your Worker back to Pi 1.5 blocks its tool calls and model requests, as Pi 1.6 stores them in versions Pi 1.5 does not run. Pi 1.8 also migrates the session store when it opens, and an earlier Pi refuses to open a migrated store. Pi 1.9 saves each conversation's live status (the `pi.live` document) at a newer version, which Pi 1.8 refuses to read. Pi 1.10 runs tool calls at a newer version, so a tool call still running when you roll back to Pi 1.9 stays blocked. Roll forward to fix a bad deploy instead. The examples use Workers AI through the `AI` binding. To configure the binding and choose other models, refer to [Models for pi-ai](../models-pi-ai.md).
+The four Pi packages are optional peer dependencies of `agents`, at `~1.11.0`: install Pi 1.11, all four at the same version. pi-durable is experimental, and its API can change in minor releases, so `agents` lists each Pi minor it is tested with, at most two at a time. The examples use Workers AI through the `AI` binding. To configure the binding and choose other models, refer to [Models for pi-ai](../models-pi-ai.md).
+
+A new Pi minor can also store conversations in formats the previous one cannot read, so moving from it back to an older Pi can be unsafe, whether you downgrade Pi itself or roll back `agents`:
+
+- **From Pi 1.11 to 1.10** works, with one exception: a Pi code mode script with a `timeout_ms` that is waiting on a parked tool call stays blocked.
+- **Back to Pi 1.9:** Pi 1.10 runs tool calls at a newer version, so a tool call that is running or parked, such as one waiting for a signal or approval, stays blocked.
+- **Back to Pi 1.8:** Pi 1.9 saves each conversation's live status (the `pi.live` document) at a newer version, which Pi 1.8 refuses to read, so the conversation cannot be opened, even an idle one.
+- **Back to Pi 1.7 or earlier:** Pi 1.8 migrates the session store when it opens, and an earlier Pi refuses to open a migrated store.
+- **Back to Pi 1.5:** after a conversation runs on Pi 1.6, rolling your Worker back to Pi 1.5 blocks its tool calls and model requests, as Pi 1.6 stores them in versions Pi 1.5 does not run.
+
+On Pi 1.10 and 1.9, a blocked call stops its whole session: new messages queue and get no answer until you call `session.abort()`. That also withdraws the queued messages, and on those versions it does not return them.
+
+Where going back is unsafe, roll forward to fix a bad deploy instead.
 
 ## Create the harness
 
