@@ -1,5 +1,31 @@
 # @cloudflare/agents
 
+## 0.38.0
+
+### Minor Changes
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move to [Pi 1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0): the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.11.0` (Pi 1.9 and 1.10 are no longer supported), and the `agents` CLI bundles `@earendil-works/pi-tui` 1.11.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Breaking: `PiSession.abort()` and `PiHarness.abort()` without an operation id resolve with `{ withdrawn }`, the queued inputs the abort withdrew, instead of `true`. See [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - In Pi's code mode, `web_fetch`, `web_search`, `activate_skill` and `read_skill_resource` name what each nested call acted on (`{ url, finalUrl? }`, `{ query }`, `{ name }`, `{ name?, path }`). See [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Gemini models whose ids name no version, such as `gemini-helium`, get Google's placeholder thought signature on tool calls another model made, read from pi-ai's catalog flags. See [Models from pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+### Patch Changes
+
+- [#4092](https://github.com/cloudflare/agents/pull/4092) [`810e04a`](https://github.com/cloudflare/agents/commit/810e04ab5377b4ae30e773ebdb654d7fc5dac389) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix JS/TS and Python skill scripts that throw an empty error message being reported as successful; a Python exception with no message is now reported by its type name.
+
+- [#4107](https://github.com/cloudflare/agents/pull/4107) [`2f409de`](https://github.com/cloudflare/agents/commit/2f409ded6f707868d339d217feb4706b4a185ec3) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix tool calls that reported progress and were then interrupted (in chat hosts and the Think harness) or failed keeping the stale `output` and `preliminary` fields on their `output-error` part, which made the AI SDK reject the whole message.
+
+- [#4100](https://github.com/cloudflare/agents/pull/4100) [`2a010c5`](https://github.com/cloudflare/agents/commit/2a010c58429d643b770a2047f0589aa8c32fe276) Thanks [@github-actions](https://github.com/apps/github-actions)! - Widen the `@modelcontextprotocol/client` and `@modelcontextprotocol/server` peer dependencies to `^2.4.0` so `agents` installs next to newer 2.x releases.
+
+- [#4104](https://github.com/cloudflare/agents/pull/4104) [`add0fdd`](https://github.com/cloudflare/agents/commit/add0fdde1ba1fd051522ac32c144ff0a2e5854ba) Thanks [@github-actions](https://github.com/apps/github-actions)! - `scheduleEvery(NaN)` now fails with the same `intervalSeconds must be a positive number` error as other invalid intervals, instead of the job queue's `Invalid job time: NaN`.
+
+- [#4119](https://github.com/cloudflare/agents/pull/4119) [`6fb5c9d`](https://github.com/cloudflare/agents/commit/6fb5c9d8d7d381bc67fb9c046aa86a390d294127) Thanks [@github-actions](https://github.com/apps/github-actions)! - Stop `truncateResult` (browser tools) and `truncateProviderToolPayloads` from splitting UTF-16 surrogate pairs, which left truncated strings ending on a lone high surrogate.
+
+- [#4112](https://github.com/cloudflare/agents/pull/4112) [`ee24ee6`](https://github.com/cloudflare/agents/commit/ee24ee6a2aac8d80145f761bd87fa6e6f760fcf6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: a model call that fails for good, overflows its context past recovery, or whose retry `onChatRecovery` declines, now tells the tab, live and on a later resume, what `onChatError` returned, instead of the provider's own error text.
+
 ## 0.37.1
 
 ### Patch Changes
