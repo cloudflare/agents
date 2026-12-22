@@ -42,7 +42,9 @@ ends spans.
 
 Enable agent tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
 If you previously added an `agents` block under `observability` in Wrangler,
-remove that block. Keep the OTLP binding and your Workers trace settings.
+remove that block. `cloudflare.config.ts` doesn't support that block yet, so a
+`cf` project has none to remove. Keep the OTLP binding and your Workers trace
+settings.
 For the full span and attribute reference, refer to
 [AI SDK tracing](./observability.md#ai-sdk-tracing).
 
