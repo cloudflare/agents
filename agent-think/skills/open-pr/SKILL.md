@@ -115,8 +115,10 @@ pnpm run check > /temp/check.log 2>&1; echo "check exit $?"; tail -40 /temp/chec
 pnpm --filter <package> test > /temp/test.log 2>&1; echo "test exit $?"; tail -40 /temp/test.log
 ```
 
-`build` and `check` must both exit 0 before you open the PR; if either fails,
-fix it, or say in the PR body which check failed and why.
+`build` and `check` must both exit 0 before you open the PR. If either fails
+because of your change, fix it; do not open the PR until it passes. Only a
+failure that your change does not touch (it fails the same way on the default
+branch) may stay: then say in the PR body which check failed and why.
 
 (`/temp` is outside the `/workspace` mount and is not synchronized.)
 
