@@ -5,8 +5,7 @@ import {
   routeSubAgentRequest
 } from "../index.ts";
 
-// Capability test fixtures (harness Durable Objects); see
-// tests/capabilities/AGENTS.md for the capability testing pattern.
+// Capability test fixtures (harness Durable Objects).
 // react-tests/setup.ts also boots this worker under wrangler's unstable_dev,
 // outside the vitest pool, so nothing it imports may import cloudflare:test:
 // a test driver that needs it goes in ./shared/, not ./capabilities/.
