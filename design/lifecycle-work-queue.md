@@ -29,11 +29,17 @@ CREATE TABLE IF NOT EXISTS cf_agents_jobs (
   singleflight INTEGER NOT NULL DEFAULT 0,
   hung_timeout_seconds INTEGER,       -- single-flight hang cutoff (default 30)
   exclusive INTEGER NOT NULL DEFAULT 0,
+  recovery_loop INTEGER NOT NULL DEFAULT 0,
   running INTEGER NOT NULL DEFAULT 0,
   execution_started_at INTEGER,       -- epoch milliseconds
-  created_at INTEGER NOT NULL DEFAULT (unixepoch())
-)
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  held_since INTEGER
+) WITHOUT ROWID
 ```
+
+A table created before attempts were counted gets `attempts` and `held_since`
+added on start.
 
 `cf_agents_schedules` is migrated into this table by Scheduler on startup
 (rows become jobs with `capability = 'scheduler'`, `fn` = the callback name;
@@ -265,9 +271,12 @@ schedule is one job whose `fn` is the callback name and whose payload carries
 the timing vocabulary (`{ payload, type, cron?, intervalSeconds?,
 delayInSeconds?, owner_path?, owner_path_key? }`); interval schedules are
 single-flight jobs. `onJob` emits `schedule:execute` / `schedule:retry`,
-dispatches the callback through the host invocation boundary (or routes to
-the owning facet, which applies its own local retry budget), and returns the
-recurrence outcome. `onJobError` emits `schedule:error`, runs the `onError`
+dispatches the callback through the host invocation boundary, and returns the
+recurrence outcome. A sub-agent's schedules live in the sub-agent's own
+Scheduler and queue; `owner_path` / `owner_path_key` survive only for a
+temporary hand-over, in which a schedule a root held for a sub-agent before this
+release is handed to the sub-agent's Scheduler when it comes due and the root
+drops its copy (to be removed in the next minor). `onJobError` emits `schedule:error`, runs the `onError`
 observer, and advances recurring schedules. An idempotent push that
 deduplicates still calls `jobs.rearm()` so a lost alarm recovers.
 
@@ -284,16 +293,16 @@ drops them on start (#2299):
 - `cf:keep-alive` — gone. Keep-alive is the `KeepAlive` capability
   (`lifecycle/keep-alive.ts`): one `keep-alive:heartbeat` job held while holds
   are open, re-timed every `keepAliveIntervalMs`, cancelled at zero holds. A
-  routed Lifecycle takes its hold on the root's KeepAlive through
-  `routes.toRoot`.
-- `cf:housekeeping` — no longer pushed. Fiber recovery moved to the
-  `Fibers` capability's own `fibers:recover` job ([fibers.md](./fibers.md));
-  nothing replaces the old job.
+  sub-agent the heartbeat is a job in the sub-agent's own queue, which its root
+  wakes like any other.
+- `cf:housekeeping` — no longer pushed. Fibers are Task runs, so their
+  recovery is the run's next attempt ([fibers.md](./fibers.md)); nothing
+  replaces the old job.
 - `cf:destroy` — moved to the internal `DeferredDestroy` capability
   (`lifecycle/deferred-destroy.ts`) as `deferred-destroy:wake`: exclusive,
   re-armed from the durable `cf_agents_destroy_pending` marker on every start
   (markers written by earlier releases included), so a keepAlive-holding
   agent cannot delay its own condemnation. The marker stays authoritative:
   Agent's alarm preamble reads it before Lifecycle startup.
-- `think:workflow-notifications` — gone; Think's notifications are Outbox
-  deliveries.
+- `think:workflow-notifications` — gone; Think's notifications are delivery
+  runs ([deliveries.md](./deliveries.md)).

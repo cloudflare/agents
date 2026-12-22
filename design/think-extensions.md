@@ -2,7 +2,7 @@
 
 # ThinkHarness extensions
 
-Internal. Nothing here is exported from a package entry point, and no user docs page describes it. Code: `packages/agents/src/harness/think/extensions/`.
+Public and `@experimental`: `agents/harness/think/extensions` exports `codemode`, `CodemodeSandbox`, `sandboxExecutor` and `CodemodeOptions`, and [the ThinkHarness docs](../docs/agents/harnesses/think.md) document `codemode()`. The rest of what is described here is internal. Code: `packages/agents/src/harness/think/extensions/`.
 
 ## How it works
 
@@ -55,9 +55,9 @@ A handler that throws ends the dispatch with its error, which keeps each ThinkHa
 
 ## Extensions Think loads from source
 
-`Think`'s released extensions (a manifest plus source that evaluates to `{ tools, hooks }`, run in a dynamic Worker through `extensionLoader`) are handles of the same core. Each loaded Worker is a `ReleasedWorkerHandle` (`packages/think/src/extensions/manager.ts`): its tools are fixed at load, offered as `<extension>_<tool>` and described as `[<extension>] <description>`, and run over the Worker's `execute` RPC. The public `ExtensionManager` keeps its methods. `getTools()` is the core's `toolsOf` over the loaded handles' entries, so there is one way to turn entries into tools.
+`Think`'s released extensions (a manifest plus source that evaluates to `{ tools, hooks }`, run in a dynamic Worker through `extensionLoader`) are handles of the same core. Each loaded Worker is wrapped as a handle (`releasedHandle` in `packages/think/src/extensions/manager.ts`): its tools are fixed at load, offered as `<extension>_<tool>` and described as `[<extension>] <description>`, and run over the Worker's `execute` RPC. The public `ExtensionManager` keeps its methods. `getTools()` is the core's `toolsOf` over the loaded handles' entries, so there is one way to turn entries into tools.
 
-Their hooks are the released ones, a second hook map on the same manager until `Think` runs on ThinkHarness:
+Their hooks are the released ones, a separate set of rules on the same manager (`releasedHookRules`):
 
 | Hook                                                         | Sent                  | How they combine                                                                                                                                                                      |
 | ------------------------------------------------------------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -70,9 +70,9 @@ A manifest's `network` hosts are enforced by `HostBridgeLoopback`, the binding t
 
 A context block's `type` in the manifest is ignored with a warning, once per manager. An extension writes its blocks with `host.setContext()`, which its `context.write` permission governs.
 
-## The harness-backed Think shell
+## How Think hosts them
 
-The shell (`think/src/harness/think.ts`) takes Think's extension members as Think does: `extensionLoader`, `getExtensions()` and `extensionManager`. At start, with a loader, it creates the same released `ExtensionManager`, loads `getExtensions()` and restores what was loaded at run time (its `ext:<name>` rows, as on Think). It also registers each extension's context blocks. The manager's tools join ThinkHarness as one shipped extension, `sandboxed`, after the subclass's own tools. Its released hooks run from the shell's hook options: `beforeTurn` after the subclass's, then the three observers and `onChunk`. `_cfHostBridge` serves `HostBridgeLoopback` over the same host API as Think.
+`Think` runs on ThinkHarness and holds `extensionLoader`, `getExtensions()` and `extensionManager`. At start, with a loader, it creates the released `ExtensionManager`, loads `getExtensions()` and restores what was loaded at run time (its `ext:<name>` rows). It also registers each extension's context blocks. The manager's tools join ThinkHarness as one shipped extension, `sandboxed`, after the subclass's own tools. Its released hooks run from Think's hook options: `beforeTurn` after the subclass's, then the three observers and `onChunk`. `_cfHostBridge` serves `HostBridgeLoopback` over the host API. The separate harness-backed shell file this was first built in is gone.
 
 ## Telling the model when the tools change
 
@@ -86,7 +86,7 @@ Before a model call whose prefix differs from the session's previous call, which
 - `system`: the system prompt sent differs from the previous turn's, compared by a hash on the same record as the tools (a refresh, or a `beforeTurn` prompt that changed);
 - `messages`: history was compacted, or a message was edited or deleted around the harness.
 
-The harness-backed Think forwards it as the `chat:prefix:changed` observability event, on the `chat` channel. It is not named `think:`, because that prefix has no channel of its own. The `Think` class emits it from E4, when its turn runs on ThinkHarness. `tools` and `system` need a context in the session (as the notice does), and compare with what the branch being answered was sent, so a regeneration compares with its own branch. `messages` names the operation without checking which branch it touched. A changed block isn't a cause: it goes after the new message, so the prefix holds. The rewrites are kept in memory per session until that session's next call (at most three each), so a rewrite made before an eviction goes unreported. No row and no hashing of the transcript.
+The harness-backed Think forwards it as the `chat:prefix:changed` observability event, on the `chat` channel. It is not named `think:`, because that prefix has no channel of its own. `Think` runs on ThinkHarness and emits it that way. `tools` and `system` need a context in the session (as the notice does), and compare with what the branch being answered was sent, so a regeneration compares with its own branch. `messages` names the operation without checking which branch it touched. A changed block isn't a cause: it goes after the new message, so the prefix holds. The rewrites are kept in memory per session until that session's next call (at most three each), so a rewrite made before an eviction goes unreported. No row and no hashing of the transcript.
 
 ## A tool that calls other tools
 

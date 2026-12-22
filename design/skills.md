@@ -133,13 +133,15 @@ is a hash of the prompt text, so hosts refresh the system prompt exactly when
 the catalog the model sees changes.
 
 Framework adapters wrap a catalog, so every framework shows the model the same
-tools and text:
+text, and the same tools apart from script running:
 
 - `createSkillTools(catalog, { scriptRunner })` from
   `agents/skills/tools/ai-sdk`: AI SDK `activate_skill`,
   `read_skill_resource`, and `run_skill_script`. Used by Think.
-- `skills(sources)` in `agents/harness/pi`: the same tools as a pi-durable
-  extension.
+- `skills(sources)` in `agents/harness/pi`: `activate_skill` and
+  `read_skill_resource` as a pi-durable extension. It has no `run_skill_script`:
+  only the AI SDK adapter does, when it is passed a script runner (Think passes
+  one).
 
 ## Think
 

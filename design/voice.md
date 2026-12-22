@@ -43,7 +43,7 @@ SFU integration is documented as an advanced option in `docs/agents/voice.md`.
 
 ### `withVoice(Agent)` — full conversational voice agent
 
-Full pipeline: continuous STT, LLM (`onTurn`), sentence chunking, streaming TTS, interruption handling, conversation persistence (SQLite), and pipeline metrics. Requires `transcriber` and `tts` providers. Supports hibernation via `_unsafe_setConnectionFlag`/`_unsafe_getConnectionFlag`. Recommended transcriber: `WorkersAIFluxSTT` (Flux has built-in conversational turn detection).
+Full pipeline: continuous STT, LLM (`onTurn`), sentence chunking, streaming TTS, interruption handling, conversation persistence (SQLite), and pipeline metrics. Requires `transcriber` and `tts` providers. Call state is kept in memory, and `keepAlive` is held for the length of a call so the Durable Object isn't evicted. Recommended transcriber: `WorkersAIFluxSTT` (Flux has built-in conversational turn detection).
 
 ### `withVoiceInput(Agent)` — STT-only voice input
 
@@ -100,15 +100,15 @@ Simple responses return a string (one TTS call). Streaming responses return AI S
 
 ### Audio buffer limits
 
-Buffer capped at 30 seconds (960KB at 16kHz mono 16-bit). Oldest chunks dropped. VAD pushback capped to `vadPushbackSeconds` — only the tail is pushed back, not the full concatenated audio.
+Buffer capped at 30 seconds (960KB at 16kHz mono 16-bit). Oldest chunks dropped.
 
 ### `AudioConnectionManager`
 
-Shared state manager for both mixins. Owns the `Map`/`Set` instances for audio buffers, streaming STT sessions, VAD retry timers, EOT flags, and pipeline `AbortController`s. Key invariants:
+Shared state manager for both mixins. Owns the `Map`/`Set` instances for audio buffers, transcriber sessions, and the active pipeline per connection. Key invariants:
 
 - `initConnection()` is idempotent — duplicate `start_call` does not wipe buffered audio.
 - `clearAudioBuffer()` only operates on existing connections — calling it before `start_call` does not create a phantom entry.
-- `cleanup()` aborts everything: pipeline, STT session, VAD retry, EOT flag, audio buffer.
+- `cleanup()` aborts the pipeline, deletes the audio buffer and closes the transcriber session.
 - `isInCall()` checks buffer map membership. This is the authoritative in-call signal.
 
 ### Transport abstraction
@@ -156,23 +156,13 @@ When set, VoiceClient delegates capture to it instead of the built-in AudioWorkl
 
 The server declares format at call start via `audio_config`. The client can hint via `preferred_format` in `start_call` — currently advisory only.
 
-## Hibernation (withVoice only)
+## Eviction and reconnect
 
-`withVoice` supports hibernation. `withVoiceInput` does not — if the DO hibernates mid-call, all in-memory state is lost and the client must re-send `start_call`.
-
-### How withVoice hibernation works
-
-The DO hibernates between calls freely. WebSocket connections survive (platform-managed), SQLite data (`cf_voice_messages`) survives, and connection attachments survive.
-
-During active calls, audio frames arrive frequently enough to keep the DO alive. There is no keepalive timer — the audio stream itself prevents hibernation.
-
-### State persistence
-
-Call state is persisted via `_unsafe_setConnectionFlag(connection, "_cf_voiceInCall", true)`. On wake, if `onMessage` receives data for a connection with `_cf_voiceInCall` set but no in-memory buffer, `#restoreCallState()` re-initializes the audio buffer. Audio buffered before eviction is lost — the next `end_of_speech` transcribes only post-wake audio. This is graceful degradation, not failure.
+Neither mixin restores a call after the Durable Object is evicted. Both hold `keepAlive` during a call, so an active call isn't evicted for being idle, and call state is in memory. What survives eviction is `withVoice`'s transcript in `cf_voice_messages`. Between calls the Durable Object hibernates freely. `withVoice` once restored a call from a connection flag; that was replaced by keeping the object alive.
 
 ### Client reconnect recovery
 
-If the WebSocket drops (network change, tab sleep, etc.), PartySocket reconnects with a **new** connection. The old connection's `onClose` cleans up server-side state.
+If the WebSocket drops (network change, tab sleep, eviction, etc.), PartySocket reconnects with a **new** connection. The old connection's `onClose` cleans up server-side state.
 
 `VoiceClient` tracks `#inCall`. On `transport.onopen`, if `#inCall` is true, it re-sends `start_call`. The mic is still running, so audio resumes immediately:
 
@@ -187,14 +177,12 @@ Conversation history is preserved in SQLite across reconnects.
 
 ### What survives what
 
-| Data                  | Hibernation wake | Client reconnect |
-| --------------------- | ---------------- | ---------------- |
-| WebSocket connection  | same conn        | new conn         |
-| Audio buffer          | re-created empty | fresh start      |
-| Active pipeline       | lost             | fresh start      |
-| STT session           | lost             | fresh start      |
-| Conversation history  | SQLite           | SQLite           |
-| Connection attachment | preserved        | new conn         |
+| Data                 | Eviction | Client reconnect |
+| -------------------- | -------- | ---------------- |
+| Audio buffer         | lost     | fresh start      |
+| Active pipeline      | lost     | fresh start      |
+| Transcriber session  | lost     | fresh start      |
+| Conversation history | SQLite   | SQLite           |
 
 ## Telephony (Twilio adapter)
 
@@ -255,14 +243,12 @@ Defined in `types.ts`:
 
 | Interface              | Methods                                                        |
 | ---------------------- | -------------------------------------------------------------- |
-| `STTProvider`          | `transcribe(audio, signal?): Promise<string>`                  |
+| `Transcriber`          | `createSession(options?): TranscriberSession`                  |
+| `TranscriberSession`   | `feed(chunk)`, `close()`, optional `waitUntilReady()`          |
 | `TTSProvider`          | `synthesize(text, signal?): Promise<ArrayBuffer \| null>`      |
 | `StreamingTTSProvider` | `synthesizeStream(text, signal?): AsyncGenerator<ArrayBuffer>` |
-| `VADProvider`          | `checkEndOfTurn(audio): Promise<{ isComplete, probability }>`  |
-| `StreamingSTTProvider` | `createSession(options?): StreamingSTTSession`                 |
-| `StreamingSTTSession`  | `feed(chunk)`, `finish(): Promise<string>`, `abort()`          |
 
-`AbortSignal` on STT/TTS allows cancelling in-flight calls on interrupt. All built-in and external providers pass it through.
+A transcriber session reports through callbacks such as `onInterim` and `onUtterance`. `AbortSignal` on TTS allows cancelling in-flight calls on interrupt. All built-in and external providers pass it through.
 
 ### Built-in providers (Workers AI)
 
@@ -314,17 +300,17 @@ Session is created at `start_call` and lives for the entire call. All audio is f
 
 `TranscriberSession` may implement `waitUntilReady()`. `withVoice()` waits for that optional readiness signal before sending `listening` or running `onCallStart()`, and reports a visible startup error if readiness rejects. This sequencing is currently implemented by `WorkersAIFluxSTT`; `withVoiceInput()` and Nova 3 readiness are intentionally left for a follow-up.
 
-### Interaction with VAD
+### Turn detection
 
-VAD still runs on end-of-speech. If VAD rejects, the session stays alive. The VAD retry timer ensures eventual processing.
+There is no VAD step or retry timer on the server: the transcriber's model detects the end of a turn and fires `onUtterance`.
 
 ### Interaction with hooks
 
 `afterTranscribe` runs on the transcript before the pipeline processes it.
 
-### Provider-driven EOT
+### Provider-driven end of turn
 
-When the streaming STT provider fires `onEndOfTurn`, the pipeline bypasses client-side silence detection entirely. The session is removed, the audio buffer cleared, and `#runPipeline` (withVoice) or `#emitTranscript` (withVoiceInput) is called immediately. A guard (`#eotTriggered`) prevents double-processing if the client's `end_of_speech` arrives after the provider already triggered EOT.
+When the transcriber session fires `onUtterance`, the pipeline does not wait for client-side silence detection: `#runPipeline` (withVoice) or `#emitTranscript` (withVoiceInput) handles the utterance.
 
 ## Wire protocol
 
@@ -353,18 +339,22 @@ Mismatch logs a warning. Future: server may reject incompatible clients.
 
 ### Server → Client (`VoiceServerMessage`)
 
-| Message              | Fields                                           | Purpose                                             |
-| -------------------- | ------------------------------------------------ | --------------------------------------------------- |
-| `welcome`            | `protocol_version`                               | Server announces protocol version                   |
-| `audio_config`       | `format`, `sampleRate?`                          | Declares audio format for this call                 |
-| `status`             | `status`                                         | Pipeline state: idle, listening, thinking, speaking |
-| `transcript`         | `role`, `text`                                   | Complete transcript entry                           |
-| `transcript_start`   | `role`                                           | Streaming transcript begins                         |
-| `transcript_delta`   | `text`                                           | Streaming transcript chunk                          |
-| `transcript_end`     | `text`                                           | Streaming transcript complete                       |
-| `transcript_interim` | `text`                                           | Interim transcript from streaming STT               |
-| `metrics`            | `llm_ms`, `tts_ms`, `first_audio_ms`, `total_ms` | Pipeline timing (withVoice only)                    |
-| `error`              | `message`                                        | Error description                                   |
+| Message              | Fields                                            | Purpose                                             |
+| -------------------- | ------------------------------------------------- | --------------------------------------------------- |
+| `welcome`            | `protocol_version`                                | Server announces protocol version                   |
+| `audio_config`       | `format`, `sampleRate?`                           | Declares audio format for this call                 |
+| `status`             | `status`                                          | Pipeline state: idle, listening, thinking, speaking |
+| `transcript`         | `role`, `text`                                    | Complete transcript entry                           |
+| `transcript_start`   | `role`                                            | Streaming transcript begins                         |
+| `transcript_delta`   | `text`                                            | Streaming transcript chunk                          |
+| `transcript_end`     | `text`                                            | Streaming transcript complete                       |
+| `transcript_interim` | `text`                                            | Interim transcript from streaming STT               |
+| `metrics`            | `llm_ms`, `tts_ms`, `first_audio_ms`, `total_ms`  | Pipeline timing (withVoice only)                    |
+| `error`              | `message`, `code?`, `stage?`, `retryable?`        | Error description                                   |
+| `diagnostic`         | diagnostic event                                  | Diagnostic event for the client                     |
+| `playback_interrupt` | —                                                 | Stop playing the current reply                      |
+| `turn_metrics`       | turn metrics                                      | Detailed metrics of one turn                        |
+| `completion_outcome` | `code`, `stage`, `finishReason?`, `partialOutput` | A non-ordinary LLM completion                       |
 
 Binary frames flow in both directions. Client sends 16kHz 16-bit mono PCM. Server sends audio in the format declared by `audio_config` (default: MP3).
 
@@ -397,7 +387,7 @@ Both include tuning knobs (`silenceThreshold`, `silenceDurationMs`, `interruptTh
 
 ## Tradeoffs
 
-- **No hibernation for withVoiceInput** — simpler implementation, but mid-call hibernation loses state. Acceptable for voice input UIs where calls are short.
+- **No call restore after eviction** — simpler implementation, but an eviction mid-call loses the call's state. The client starts a fresh call when it reconnects.
 - **No multi-participant** — WebSocket-only means no SFU-grade multi-party. Fine for 1:1 voice agents.
 - **TCP head-of-line blocking** — WebSocket over TCP, not WebRTC. On degraded networks, audio may stall. SFU option exists for critical use cases.
 - **MIN_SENTENCE_LENGTH = 10** — balances avoiding false splits on abbreviations ("Dr.", "U.S.") against latency for short responses ("Sure!"). May need tuning.

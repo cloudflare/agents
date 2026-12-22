@@ -122,14 +122,9 @@ The tail loopback receives `TraceItem` events and delivers them to the parent vi
 
 ## Relevance to the Agents SDK
 
-### Current state: ToolBridge / RpcTarget
+### Current state: agent tools
 
-In the assistant example, the parent passes an `RpcTarget` (ToolBridge) to the sub-agent on each `chatWithBridge()` call. This works but has limitations:
-
-- The bridge is per-call — it must be passed as an argument every time
-- `AbortSignal` cannot be passed alongside it (DataCloneError)
-- If the parent hibernates while the sub-agent is mid-call, the RpcTarget reference dies
-- The sub-agent cannot initiate calls back to the parent unprompted
+Parents run chat sub-agents as agent tools (`runAgentTool` / `agentTool`, see [agent-tools.md](./agent-tools.md)), which carry the child's chunks over Durable Object RPC and re-attach after a parent restart. An earlier example instead passed an `RpcTarget` to the sub-agent on every call. That shows the platform limits a persistent binding would avoid: an `AbortSignal` cannot cross RPC (DataCloneError), and an `RpcTarget` reference dies with its isolate.
 
 ### Future direction: loopback bindings for sub-agents
 

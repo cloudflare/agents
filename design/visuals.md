@@ -8,7 +8,7 @@ The playground (and eventually all examples) uses [Kumo](https://kumo-ui.com/), 
 
 ### Setup
 
-- **Package**: `@cloudflare/kumo` (installed at monorepo root as a devDependency)
+- **Package**: `@cloudflare/kumo` (each example declares it in its own `package.json`)
 - **Icons**: `@phosphor-icons/react` v2 (Kumo's peer icon library, also at root). Always use the `*Icon` suffixed exports (e.g. `TrashIcon`, `ShieldIcon`) — the bare names (`Trash`, `Shield`) are deprecated.
 - **Tailwind v4**: Requires `@tailwindcss/vite` in `vite.config.ts` (alongside `@vitejs/plugin-react` and `@cloudflare/vite-plugin`). Kumo ships its own Tailwind plugin; imported in `styles.css`:
   ```css
@@ -25,7 +25,7 @@ Kumo uses a `data-mode` attribute on `<html>` (not Tailwind's `dark:` class vari
 
 ### Color themes
 
-All examples use Kumo's default theme — no custom theme overrides. Kumo supports theming via a `data-theme` attribute on a parent element if needed in the future, but current examples omit it.
+Examples mostly use Kumo's default theme. Kumo supports theming via a `data-theme` attribute on a parent element; `examples/webmcp` and `examples/webmcp-react` set it on `<html>`, and most others omit it.
 
 ### Standard UI patterns
 
@@ -65,33 +65,30 @@ This handles the optionality gap (falls back to `<a>` when `to` is absent) and n
 
 ## Kumo components we use
 
-| Kumo component          | Replaces                                                                                              |
-| ----------------------- | ----------------------------------------------------------------------------------------------------- |
-| `Button`                | All buttons (primary, secondary, destructive, ghost actions)                                          |
-| `Input`                 | Text inputs; uses built-in `label` prop for Field wrapper                                             |
-| `InputArea`             | Textareas                                                                                             |
-| `Surface`               | Card/panel containers                                                                                 |
-| `Text`                  | Headings and body text (note: does **not** accept `className` — wrap in a `<div>` for margin/spacing) |
-| `Badge`                 | Status indicators and tags                                                                            |
-| `Banner`                | Alert/warning banners                                                                                 |
-| `CodeBlock`             | Static code examples and dynamic JSON display                                                         |
-| `Tabs`                  | Tab switchers (e.g. inbox/outbox)                                                                     |
-| `Switch`                | Boolean toggles (with built-in label)                                                                 |
-| `Checkbox`              | Multi-select checkboxes                                                                               |
-| `Table`                 | Data tables                                                                                           |
-| `Empty`                 | Empty-state placeholders                                                                              |
-| `Loader`                | Loading spinners                                                                                      |
-| `LinkProvider` / `Link` | Router-aware links                                                                                    |
+| Kumo component               | Replaces                                                                                              |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `Button`                     | All buttons (primary, secondary, destructive, ghost actions)                                          |
+| `Input`                      | Text inputs; uses built-in `label` prop for Field wrapper                                             |
+| `InputArea`                  | Textareas                                                                                             |
+| `Surface`                    | Card/panel containers                                                                                 |
+| `Text`                       | Headings and body text (note: does **not** accept `className` — wrap in a `<div>` for margin/spacing) |
+| `Badge`                      | Status indicators and tags                                                                            |
+| `Banner`                     | Alert/warning banners                                                                                 |
+| `CodeBlock`                  | Static code examples and dynamic JSON display                                                         |
+| `Tabs`                       | Tab switchers (e.g. inbox/outbox)                                                                     |
+| `Switch`                     | Boolean toggles (with built-in label)                                                                 |
+| `Checkbox`                   | Multi-select checkboxes                                                                               |
+| `Table`                      | Data tables                                                                                           |
+| `Empty`                      | Empty-state placeholders                                                                              |
+| `Loader`                     | Loading spinners                                                                                      |
+| `Radio.Group` / `Radio.Item` | Routing strategy selector (RoutingDemo)                                                               |
+| `LinkProvider` / `Link`      | Router-aware links                                                                                    |
 
 ## What we do custom (and why)
 
 ### Sidebar category toggle
 
 The sidebar nav uses a raw `<button>` to expand/collapse category sections. Kumo's `Collapsible` only accepts `label: string`, but our categories include icons alongside the text label.
-
-### Routing strategy selector (RoutingDemo)
-
-A custom radio-like selection UI with both a title and a description per option. Kumo's `Radio.Item` only supports `label: string` — no room for the per-option description we need.
 
 ### Interactive list items
 
@@ -103,7 +100,7 @@ The workflow step-count slider uses a native `<input type="range">`. Kumo doesn'
 
 ### Log panel
 
-The event log (`LogPanel`) uses custom CSS utility classes (`.log-entry`, `.log-entry-in`, `.log-entry-out`, `.log-entry-error`) defined in `styles.css`. These are the only custom CSS classes in the codebase. They exist because log entries are a dense, domain-specific pattern with no Kumo equivalent.
+The event log (`LogPanel`) uses custom CSS utility classes (`.log-entry`, `.log-entry-in`, `.log-entry-out`, `.log-entry-error`) defined in `styles.css`. The playground's `styles.css` also defines others, such as the `.sd-theme` classes. The log classes exist because log entries are a dense, domain-specific pattern with no Kumo equivalent.
 
 ### Semantic color token gaps
 

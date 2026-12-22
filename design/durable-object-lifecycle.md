@@ -3,8 +3,9 @@
 # Durable Object lifecycle
 
 `Lifecycle` composes runtime behavior into a Cloudflare Durable Object. It owns
-runtime handlers, ordered capability phases, host-hook context, identity, and
-hibernating WebSocket connections. A host continues to extend Cloudflare's
+runtime handlers, ordered capability phases, host-hook context and identity. It
+defines the connection types; the WebSockets capability (`src/websockets/`)
+holds the connections. A host continues to extend Cloudflare's
 `DurableObject`; it does not become the `Agent` class exported from `agents`.
 
 `agents/lifecycle` exports `LifecycleObject`, an interface for a
@@ -24,8 +25,7 @@ Lifecycle runs startup in this order:
 
 For an HTTP request, capability `onRequest` hooks run in registration order. The
 first `Response` wins; otherwise the host's `onRequest` handles the request. For
-an alarm, capability `onAlarm` hooks run in registration order before the
-host's `onAlarm`.
+an alarm, Lifecycle runs its due jobs, then the host's `onAlarm`.
 
 Failures stop the phase and propagate. Failed startup remains retryable.
 
@@ -88,52 +88,46 @@ a plain internal module: functions or a small class that takes what it needs.
 A harness is a capability too, as the unit a host installs
 ([rfc-capability-instances.md](./rfc-capability-instances.md)).
 
-A capability has one id, and `Lifecycle.use()` refuses a second capability
-with the same id, so an object has one `Streams`, one `Tasks` and one
-`Sessions` today. [rfc-capability-instances.md](./rfc-capability-instances.md)
-is accepted and changes that; this section will describe it once it is built.
+A capability has one id, and `Lifecycle.use()` refuses a second unnamed
+capability with the same id. A named instance, such as `new Streams({ name })`,
+is a second one with its own tables (suffix `__n_<name>`) and KV keys
+([rfc-capability-instances.md](./rfc-capability-instances.md)).
 
 ## Alarm ownership and scheduling
 
-Lifecycle owns the one physical Durable Object alarm. A capability can return
-its next requested epoch time from `getNextAlarm()` and request recalculation
-through `this.lifecycle.alarms.rearm()`. Lifecycle serializes
-recalculation, chooses the earliest contribution, runs every capability's
-`onAlarm()` followed by the host's `onAlarm()`, then recalculates once more.
+Lifecycle owns the one physical Durable Object alarm. Capabilities don't
+contribute wake times: they push jobs into Lifecycle's job queue
+(`cf_agents_jobs`, `services.jobs`), and the alarm runs the due jobs, then the
+host's `onAlarm()`. [lifecycle-work-queue.md](./lifecycle-work-queue.md)
+describes the queue.
 
-Capabilities own their durable work. Scheduler stores named callback rows in
-its table; the Tasks capability stores replayable runs and step journals in
-its own tables and contributes its earliest run deadline the same way
-([rfc-fibers.md](./rfc-fibers.md)); an MCP capability can store reconnect
-state in its own table. They coordinate only through Lifecycle's alarm
-contract and do not depend on Scheduler.
+Capabilities own their durable work. Scheduler stores schedules as jobs; the
+Tasks capability stores replayable runs and step journals in its own tables and
+keeps one job per run for its deadline ([rfc-fibers.md](./rfc-fibers.md)); an
+MCP capability can store reconnect state in its own table. They coordinate only
+through the job queue and do not depend on Scheduler.
 
-A host can also implement `getNextAlarm()` for work not yet extracted into a
-capability. Exclusive contributions replace ordinary wake-time candidates,
-which supports teardown without teaching other capabilities about destroy
-semantics; they do not alter alarm hook order. Agent currently uses the host
-contribution for deferred destruction, keep-alive, fiber recovery, and facet-run
-checks. These can move into separate capabilities without changing Scheduler or
-alarm selection.
+Keep-alive and deferred destruction are Lifecycle modules over jobs. They
+replaced an earlier pull-based contract, in which a capability returned its next
+time from `getNextAlarm()` and ran from an `onAlarm()` hook.
 
 `Scheduler` is a plain Lifecycle primitive. Its `onStart` hook owns schedule
-schema migration, `onAlarm` owns due-row processing, and `getNextAlarm`
-contributes its earliest runnable row or hung-interval recheck. Agent constructs
-the same Scheduler exposed at `Agent.this.scheduler`; existing Agent scheduling
-methods remain compatibility delegators.
+schema migration; it then pushes each schedule as a job and runs it from
+`onJob`. Agent constructs the same Scheduler exposed at `Agent.this.scheduler`;
+existing Agent scheduling methods remain compatibility delegators.
 
-Capabilities extending `LifecycleCapability` receive storage, readiness,
-startup state, alarm coordination, a host invocation boundary, events, and
-generic capability routing. Scheduled callbacks are registered on the
-Scheduler itself, so the typed scheduling surface and the runtime dispatch
-target are the same object by construction. That service surface is the whole
-contract: Scheduler consumes only standard services plus its own callbacks and
-policy options, and a future capability composes the same way with no host
-adapter. Lifecycle routes an
-envelope to the matching capability ID at the destination. Agent supplies an
-internal facet transport through one generic RPC aperture, so Scheduler routes
-owner-scoped CRUD and callbacks without facet-specific methods or an Agent
-adapter. Existing facet rows stay in the root Scheduler table.
+Capabilities extending `LifecycleCapability` receive these services: `name`,
+`storage`, `sockets`, `ready`, `status`, `jobs`, `runInHostContext`, `events`,
+`routes` and `schema`. Scheduled callbacks are registered on the Scheduler
+itself, so the typed scheduling surface and the runtime dispatch target are the
+same object by construction. That service surface is the whole contract:
+Scheduler consumes only standard services plus its own callbacks and policy
+options, and a future capability composes the same way with no host adapter.
+Lifecycle routes an envelope to the matching capability ID at the destination.
+Agent supplies an internal facet transport through one generic RPC aperture, so
+Scheduler routes owner-scoped CRUD without facet-specific methods or an Agent
+adapter. A sub-agent keeps its schedules in its own Scheduler; a root only hands
+over rows it held for a facet before this release (temporary).
 
 Host adaptation happens only at a composition root, through three internal
 apertures: the capability event sink, the routed-capability transport, and the
@@ -150,8 +144,8 @@ the existing diagnostics channels. Agent adapts the terminal sink to its
 existing observability implementation. The bus is not durable; a capability
 that requires guaranteed delivery owns an outbox.
 
-Alarm contribution, capability hooks, and capability-event delivery run outside
-ambient host context.
+Capability hooks and capability-event delivery run outside ambient host
+context.
 Registered scheduled callbacks are user code, so Scheduler runs them through
 the host invocation boundary in Lifecycle Object or Agent context as
 appropriate.
@@ -175,7 +169,7 @@ their pool-only drivers in `tests/shared/`, so every capability follows the same
    makes real objects cheap, so there is no fake-services seam to keep in
    sync with Lifecycle semantics.
 3. **Lifecycle integration** proves cross-capability behavior: alarm
-   arbitration across contributors, phase order, context boundaries, and
+   arbitration across capabilities' jobs, phase order, context boundaries, and
    eviction recovery — the per-functionality files in `tests/lifecycle/`.
 4. **Host surface** tests exercise the capability through the complete
    `Agent` class and its public API — `tests/schedule.test.ts`, the MCP
@@ -203,7 +197,7 @@ both values are already explicit.
 Capability hooks deliberately run outside the host context. Capabilities use
 their own `this`, phase arguments, and explicit dependencies. Lifecycle exits
 any inherited current-Agent context before invoking capability startup,
-request, or alarm hooks, so behavior does not depend on the entrypoint that
+request, or job hooks, so behavior does not depend on the entrypoint that
 triggered the phase.
 
 User callbacks are the exception: when a capability runs one through
@@ -225,8 +219,9 @@ handler.
 That wrapper also starts the Lifecycle. When an `async` method defined below
 `Agent` (a user subclass method, or Think's and AIChatAgent's public API) is
 entered from outside this Agent's context on an unstarted instance, it awaits
-`lifecycle.start()` before running. Framework `_cf_*` RPCs and Think's `_host*`
-bridge methods call `__unsafe_ensureInitialized()` themselves. These still run
+`lifecycle.start()` before running. Framework `_cf_*` RPCs, Think's one bridge
+method `_cfHostBridge` among them, call `__unsafe_ensureInitialized()`
+themselves. These still run
 without startup unless they call `await this.lifecycle.start()`:
 
 - synchronous methods, which are never deferred so they keep their return type;
@@ -241,13 +236,16 @@ consolidating tracing in Lifecycle is separate work.
 
 ## WebSockets
 
-Lifecycle WebSockets always use Cloudflare's Hibernation API. It accepts sockets
-with `DurableObjectState.acceptWebSocket`, stores connection metadata in
-attachments, and reconstructs `Connection` objects after hibernation.
+The WebSockets capability owns connections. It has two wires, and both reach the
+same handlers and `getConnections()`:
 
-There is no in-memory WebSocket mode.
+- The default `cf-websocket` wire uses Cloudflare's Hibernation API. It accepts
+  sockets with `DurableObjectState.acceptWebSocket`, stores connection metadata
+  in attachments, and reconstructs `Connection` objects after hibernation.
+- The `capnweb` wire (`?__agents_transport=capnweb`) does not hibernate, and
+  keeps the object pinned while connected.
 
-What the platform does to these sockets, measured on deployed Workers (22 Nov 2026):
+What the platform does to hibernating sockets, measured on deployed Workers (22 Nov 2026):
 
 - A code deploy keeps them connected, and the new version serves them with the attachments the old one wrote. `ctx.abort()`, a crash or the memory-limit breaker closes all of them (the client sees 1006).
 - Idle sockets are not closed for idleness (30 minutes measured).

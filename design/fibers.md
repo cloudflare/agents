@@ -19,7 +19,7 @@ A fiber is a closure that runs once, checkpoints with `stash()`, and hands an in
 
 ### Recovery rules (from the Fibers capability, kept)
 
-- **Commit before the hook.** The attempt is counted in the checkpoint (`crashes`) and committed with `storage.sync()` before the hook runs. A hook that ends the isolate before its first I/O would otherwise roll the count back, and every start would run it again (RUNTIME-FACTS).
+- **Commit before the hook.** The attempt is counted in the checkpoint (`crashes`) and committed with `storage.sync()` before the hook runs. A hook that ends the isolate before its first I/O would otherwise roll the count back, and every start would run it again.
 - **Crash budget.** The count is taken back when the hook returns or throws. A plain fiber whose hook never returned three times ends `aborted` without the hook (`fiber:recovery:skipped`, `recovery_crashed`). A managed fiber's recovery runs at most once; after one crash it is parked `interrupted`. Only a chat host's legacy turn fibers (`${CHAT_FIBER_NAME}:<id>`) are exempt: their engine keeps its own budget.
 - **A throwing hook.** A plain fiber is retried after `keepAliveIntervalMs * 2^n` (capped at 5 min) through a durable sleep of its own run, until it is older than `fiberRecoveryMaxAgeMs` (`max_age_exceeded`). Each fiber backs off on its own. A managed fiber ends `error`.
 - **Recovery results.** A managed fiber's hook may return a `FiberRecoveryResult`: `completed` (snapshot and metadata applied), `error`, `aborted`, or `interrupted`. Nothing returned leaves it `interrupted`: the run is parked (`TaskSettlement.park`) until `resolveFiber()` settles it once from outside (`tasks.settle(runId, outcome, { checkpoint })`), the shape approvals use too.
@@ -50,11 +50,11 @@ Memory: one `local` per fiber started in this isolate, dropped when its attempt 
 
 ### Facets
 
-A fiber in a facet is a Task run in the facet's storage; its wake reaches the root as every facet job does. A root from a release before this kept `cf_agents_facet_runs`; startup moves each facet in it onto the facet wake (Lifecycle's `armFacetWake`), due now, and drops the table. The facet's own start carries its rows forward, and a facet empties its old tables instead of dropping them: a facet's drop reset its tree on a deployment (RUNTIME-FACTS).
+A fiber in a facet is a Task run in the facet's storage; its wake reaches the root as every facet job does. A root from a release before this kept `cf_agents_facet_runs`; startup moves each facet in it onto the facet wake (Lifecycle's `armFacetWake`), due now, and empties the table. The facet's own start carries its rows forward. Root and facet both empty the old tables and never drop them (a later release will drop them): a facet's drop reset its tree on a deployment, and no way of dropping them at a start has measured clean.
 
 ### Rows from older releases
 
-`importLegacyFibers` runs at startup, once (it finds the old tables in one schema read; the root drops them, a facet empties them):
+`importLegacyFibers` runs at startup, once (it finds the old tables in one schema read; root and facet empty them and leave them for a later release to drop):
 
 - a `cf_agents_runs` row with no `completed_at` becomes an interrupted `__cf_fiber` run (`snapshot` → checkpoint, `recovery_crashes` → `crashes`); its next attempt is its recovery. One with `completed_at` settled and is dropped (#2305).
 - a `cf_agents_fibers` row becomes a `__cf_managed_fiber` run with its id, key, metadata, status, error and timestamps. `pending`/`running` ones come back interrupted (their run row, if any, merged into them); `interrupted` ones stay parked without running the hook again.
