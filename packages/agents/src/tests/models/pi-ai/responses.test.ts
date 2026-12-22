@@ -15,7 +15,7 @@ import {
   userContext
 } from "./helpers";
 
-const MODEL = openaiModel("gpt-5-mini");
+const MODEL = openaiModel("gpt-6-astra");
 
 describe("pi-ai: OpenAI Responses over the universal gateway", () => {
   it("sends a Responses body to the openai provider", async () => {
@@ -36,7 +36,7 @@ describe("pi-ai: OpenAI Responses over the universal gateway", () => {
     expect(call?.provider).toBe("openai");
     expect(call?.endpoint).toBe("v1/responses");
     expect(Object.keys(call?.headers ?? {})).not.toContain("authorization");
-    expect(field(call?.query, "model")).toBe("gpt-5-mini");
+    expect(field(call?.query, "model")).toBe("gpt-6-astra");
     expect(field(call?.query, "stream")).toBe(true);
     expect(field(call?.query, "store")).toBe(false);
     expect(field(call?.query, "max_output_tokens")).toBe(16);
@@ -74,7 +74,7 @@ describe("pi-ai: OpenAI Responses over the universal gateway", () => {
     });
     expect(message.stopReason).toBe("stop");
     expect(message.usage.output).toBe(5);
-    expect(message.model).toBe("gpt-5-mini");
+    expect(message.model).toBe("gpt-6-astra");
     expect(message.provider).toBe("openai");
     expect(
       message.diagnostics?.find((d) => d.type === "cloudflare")?.details
@@ -132,7 +132,7 @@ describe("pi-ai: OpenAI Responses over the universal gateway", () => {
               },
               { text: "Hello.", type: "text" }
             ],
-            model: "gpt-5-mini",
+            model: "gpt-6-astra",
             provider: "openai",
             role: "assistant",
             stopReason: "stop",
@@ -246,7 +246,7 @@ describe("pi-ai: the reasoning level is the model's to decide", () => {
       sseResponse(gatewayPadded(responsesTextStream()))
     );
     const ai = createAI({ binding: asAi(binding) });
-    // pi-ai's registry gives `gpt-5.4` `xhigh` and `gpt-5-mini` `minimal`, so
+    // pi-ai's registry gives `gpt-5.4` `xhigh` and `gpt-6-astra` `max`, so
     // each survives on its own model — because the registry says so, not
     // because of any effort table of ours.
     await collectEvents(
@@ -255,12 +255,12 @@ describe("pi-ai: the reasoning level is the model's to decide", () => {
       })
     );
     await collectEvents(
-      ai.streamSimple(ai("openai/gpt-5-mini"), userContext("hi"), {
-        reasoning: "minimal"
+      ai.streamSimple(ai("openai/gpt-6-astra"), userContext("hi"), {
+        reasoning: "max"
       })
     );
     expect(field(binding.calls[0]?.input, "reasoning.effort")).toBe("xhigh");
-    expect(field(binding.calls[1]?.input, "reasoning.effort")).toBe("minimal");
+    expect(field(binding.calls[1]?.input, "reasoning.effort")).toBe("max");
   });
 
   it("forwards an explicitly named level unchanged", async () => {
@@ -304,7 +304,7 @@ describe("pi-ai: the reasoning level is the model's to decide", () => {
     );
     const ai = createAI({ binding: asAi(binding) });
     await collectEvents(ai.stream(ai(MODEL), userContext("hi")));
-    // `gpt-5-mini` declares `thinkingLevelMap: { off: null }`, i.e. it cannot
+    // `gpt-6-astra` declares `thinkingLevelMap: { off: null }`, i.e. it cannot
     // be asked for no reasoning at all.
     const query = binding.native[0]?.query;
     expect(field(query, "reasoning")).toBeUndefined();
