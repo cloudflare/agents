@@ -1,3 +1,7 @@
+// The end-to-end suite for this module (src/browser-tests/, `pnpm run
+// test:browser`) needs Chromium and a real `wrangler dev`, so it is not in the
+// package's default `test` target and pull-request CI does not run it; the
+// nightly workflow does. Run it when you change this module.
 export {
   CdpConnection,
   CdpSession,
