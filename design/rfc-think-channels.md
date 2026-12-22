@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 Status: v1 shipped; five tracked follow-ups remain (DeliveryKind on `post()`,
 sub-agent channels, attachment ordering, voice transport, and recovery
 convergence).
@@ -592,14 +594,14 @@ Still open:
 The authoritative list of work that falls out of Channels v1. Items are seams or
 deferrals, not regressions. Status: `[ ]` not started, `[x]` done.
 
-| #   | Item                                                                                                                               | Status | Home                                                                                   |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- |
-| 2   | Out-of-turn messenger notices via `chat.thread(id)` (works for all adapters; no per-adapter `fetchThread` needed)                  | `[x]`  | this doc (below) + `messengers/chat-sdk.ts`                                            |
-| 3   | `DeliveryKind` on the delivery wire (`post()` contract)                                                                            | `[ ]`  | this doc (below)                                                                       |
-| 4   | Sub-agent channels (inherit vs own registry; notice routing to originating channel)                                                | `[ ]`  | this doc (below)                                                                       |
-| 5   | Attachment delivery ordering (trailing-message model)                                                                              | `[ ]`  | this doc (below)                                                                       |
-| 6   | Voice transport spike (now unblocked by the `kind:"voice"` seam)                                                                   | `[ ]`  | [rfc-think-voice.md](./rfc-think-voice.md)                                             |
-| —   | **Turns recovery-engine convergence** (the headline next effort)                                                                   | `[ ]`  | [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md)                   |
+| #   | Item                                                                                                              | Status | Home                                                                 |
+| --- | ----------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------- |
+| 2   | Out-of-turn messenger notices via `chat.thread(id)` (works for all adapters; no per-adapter `fetchThread` needed) | `[x]`  | this doc (below) + `messengers/chat-sdk.ts`                          |
+| 3   | `DeliveryKind` on the delivery wire (`post()` contract)                                                           | `[ ]`  | this doc (below)                                                     |
+| 4   | Sub-agent channels (inherit vs own registry; notice routing to originating channel)                               | `[ ]`  | this doc (below)                                                     |
+| 5   | Attachment delivery ordering (trailing-message model)                                                             | `[ ]`  | this doc (below)                                                     |
+| 6   | Voice transport spike (now unblocked by the `kind:"voice"` seam)                                                  | `[ ]`  | [rfc-think-voice.md](./rfc-think-voice.md)                           |
+| —   | **Turns recovery-engine convergence** (the headline next effort)                                                  | `[ ]`  | [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md) |
 
 ### Channel follow-ups (detail)
 

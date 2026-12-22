@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # Platform limits
 
 `packages/agents/src/internal/platform-limits.ts` holds the SQLite row budget and the budgets derived from it. Streams, event logs, chat chunk storage, held-message pieces, Sessions chunks and attachments, and the chat and harness stream segments take their row ceiling from it. Tasks sets its run-row caps (inline input 500,000 units, framework metadata 1.9 MB) together, because one run row holds several of them. The harness store splits at its own 256 K units. The module is internal. It is not exported to apps and has no docs page.

@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # The chat turn core
 
 How `AIChatAgent` (`packages/ai-chat`) and `Think` (`packages/think`) run a chat turn on one shared core in `packages/agents/src/chat`. This is the record of what the core owns today, every place the two classes differed and what was chosen, what still differs, and what is known to be wrong.

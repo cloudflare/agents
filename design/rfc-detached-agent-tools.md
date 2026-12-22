@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # RFC: Detached ("background") agent-tool runs with a durable completion hook
 
 > Since the agent-runs work (R1, R2), a detached run is a `__cf_agent_tool_detached` Task run: its checks replace the reconcile backbone and the claim/lease ledger described below. See `agent-tools.md`. The delivery guarantees here still hold.
