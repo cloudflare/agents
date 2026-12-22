@@ -98,6 +98,23 @@ describe("ToolDispatcher", () => {
 });
 
 describe("DynamicWorkerExecutor", () => {
+  it("should return error and logs when the thrown value cannot be stringified", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const bodies = [
+      "throw Object.create(null)",
+      'throw { toString() { throw new Error("no string"); } }',
+      'const e = new Error("m"); Object.defineProperty(e, "message", { get() { throw new Error("no message"); } }); throw e'
+    ];
+    for (const body of bodies) {
+      const result = await executor.execute(
+        `async () => { console.log("seen"); ${body}; }`,
+        [codemodeProvider({})]
+      );
+      expect(result.error).toBe("Unserializable error thrown");
+      expect(result.logs).toEqual(["seen"]);
+    }
+  });
+
   it("should report an error thrown with an empty message", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
     const failed = await executor.execute(
