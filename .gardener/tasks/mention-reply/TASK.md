@@ -85,8 +85,8 @@ Your reply:
 
 1. Read the root `AGENTS.md` and follow its conventions.
 2. Read the relevant files, then edit them in the checkout using `repository.exec`.
-3. A change to the source of a published package under `packages/` needs a changeset that
-   names the package; `check` in step 4 fails without one. When users will notice the
+3. A change to the source of a published package (in `packages/` or `voice-providers/`)
+   needs a changeset that names the package; `check` in step 4 fails without one. When users will notice the
    change, add
    `.changeset/<short-name>.md` in the same commit:
 
