@@ -8,7 +8,7 @@
   "scripts": {
     "clean": "rm -rf dist .cloudflare .wrangler node_modules/.vite node_modules/.vite-temp",
     "deploy": "cf deploy",
-    "start": "vite dev",
+    "start": "cf dev",
     "types": "cf workers types --no-include-runtime"
   },
   "type": "module",

@@ -5,7 +5,7 @@
   "scripts": {
     "deploy": "cf deploy",
     "dev:wrangler": "cf dev",
-    "start": "vite",
+    "start": "cf dev",
     "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {

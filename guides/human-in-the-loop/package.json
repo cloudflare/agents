@@ -15,7 +15,7 @@
   },
   "scripts": {
     "deploy": "cf deploy",
-    "start": "vite dev",
+    "start": "cf dev",
     "types": "cf workers types --no-include-runtime"
   },
   "type": "module",

@@ -31,7 +31,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "vite dev",
+    "start": "cf dev",
     "build": "vite build",
     "deploy": "cf deploy",
     "types": "cf workers types --no-include-runtime",

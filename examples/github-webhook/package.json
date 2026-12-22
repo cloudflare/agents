@@ -5,8 +5,8 @@
   "version": "0.0.0",
   "description": "A real-time GitHub repository activity monitor built with Cloudflare Agents",
   "scripts": {
-    "start": "vite dev",
-    "deploy": "pnpm run build && cf deploy",
+    "start": "cf dev",
+    "deploy": "cf deploy",
     "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {

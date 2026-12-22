@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "vite dev",
+    "start": "cf dev",
     "deploy": "cf deploy",
     "types": "cf workers types --no-include-runtime"
   },

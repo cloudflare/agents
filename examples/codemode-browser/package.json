@@ -5,7 +5,7 @@
   "keywords": [],
   "private": true,
   "scripts": {
-    "start": "vite dev",
+    "start": "cf dev",
     "types": "cf workers types --no-include-runtime",
     "deploy": "cf deploy"
   },

@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "clean": "rm -rf .cloudflare .wrangler node_modules/.vite",
-    "start": "vite dev",
+    "start": "cf dev",
     "types": "cf workers types --no-include-runtime"
   },
   "devDependencies": {

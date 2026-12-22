@@ -6,7 +6,7 @@
   "version": "0.0.0",
   "scripts": {
     "build:kernel": "RUSTC=\"$(rustup which --toolchain 1.95.0 rustc)\" rustup run 1.95.0 cargo build --manifest-path wasm-kernel/Cargo.toml --target wasm32-unknown-unknown --release",
-    "start": "pnpm run build:kernel && vite dev",
+    "start": "pnpm run build:kernel && cf dev",
     "deploy": "pnpm run build:kernel && cf deploy",
     "typecheck": "tsc --noEmit",
     "types": "cf workers types --no-include-runtime",

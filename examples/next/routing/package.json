@@ -5,7 +5,7 @@
   "type": "module",
   "version": "0.0.0",
   "scripts": {
-    "start": "vite dev",
+    "start": "cf dev",
     "deploy": "cf deploy",
     "typecheck": "tsc --noEmit",
     "types": "cf workers types --no-include-runtime",

@@ -6,7 +6,7 @@
   "type": "module",
   "version": "0.0.0",
   "scripts": {
-    "start": "vite dev",
+    "start": "cf dev",
     "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
