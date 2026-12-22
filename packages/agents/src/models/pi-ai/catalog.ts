@@ -25,7 +25,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { CLOUDFLARE_AI_GATEWAY_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-ai-gateway.models";
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models";
 import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
-import type { WorkersAIModelId } from "../core/catalog";
+import { isCatalogModelId, type WorkersAIModelId } from "../core/catalog";
 import type { ModelOptions } from "../core/settings";
 
 /**
@@ -150,11 +150,18 @@ export function wireModelId(model: Model<Api>): string {
   return registryEntryFor(model)?.id ?? model.id;
 }
 
-/** The `<slug>/<id>` specifier a model was resolved from, for diagnostics. */
+/**
+ * The `<slug>/<id>` specifier a model was resolved from. Only a specifier gives
+ * this provider's model a `<slug>/<id>` id, so a model that lost its tags is
+ * recognized by its own fields, not by the installed catalog: a model saved
+ * under an id a later pi-ai dropped still runs under that catalog id.
+ */
 export function specifierOf(model: Model<Api>): string | undefined {
   const tagged = (model as TaggedModel)[MODEL_ROUTING]?.specifier;
   if (tagged !== undefined) return tagged;
-  return registryEntryFor(model) === undefined ? undefined : model.id;
+  return model.provider === CLOUDFLARE_PROVIDER_ID && isCatalogModelId(model.id)
+    ? model.id
+    : undefined;
 }
 
 /**

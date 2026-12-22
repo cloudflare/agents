@@ -349,6 +349,23 @@ describe("pi-ai: a model that lost its symbol tags", () => {
     );
     expect(binding.calls[0]?.model).toBe("anthropic/claude-opus-4.8");
   });
+
+  it("runs a saved model whose catalog entry pi-ai dropped under its catalog id", async () => {
+    // A model saved by an older pi-ai whose catalog listed the id: the same
+    // plain fields as a listed entry, under an id the installed catalog lacks.
+    const binding = fakeBinding(() => sseResponse(responsesTextStream()));
+    const ai = createAI({ binding: asAi(binding) });
+    const saved: Model<Api> = {
+      ...rehydrate(ai("openai/gpt-5.4-mini")),
+      id: "openai/gpt-5-unlisted",
+      name: "GPT-5 Unlisted"
+    };
+    await collectEvents(ai.stream(saved, userContext("hi")));
+    expect(binding.native).toHaveLength(0);
+    expect(binding.calls).toHaveLength(1);
+    expect(binding.calls[0]?.model).toBe("openai/gpt-5-unlisted");
+    expect(binding.calls[0]?.options.openaiEndpoint).toBe("/v1/responses");
+  });
 });
 
 describe("pi-ai: string legs and Workers AI knobs on vendor models", () => {
