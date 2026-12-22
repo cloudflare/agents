@@ -589,8 +589,8 @@ function App() {
                     address as the routed mailbox.
                   </p>
                   <p>
-                    Optional: add <code>EMAIL_SECRET</code> with `wrangler
-                    secret put EMAIL_SECRET` if you want `replyToEmail()` to
+                    Optional: add <code>EMAIL_SECRET</code> with `cf workers
+                    secrets update EMAIL_SECRET` if you want `replyToEmail()` to
                     sign follow-up replies.
                   </p>
                   <p>
