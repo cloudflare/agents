@@ -9,7 +9,7 @@
 import type { Check, Context, Violation } from "../types.ts";
 
 const RELEASE =
-  /^\s*(?:"([^"]+)"|'([^']+)'|([^\s"':]+))\s*:\s*(patch|minor|major)\s*$/;
+  /^\s*(?:"([^"]+)"|'([^']+)'|([^\s"':]+))\s*:\s+(patch|minor|major)\s*$/;
 
 function workspacePackages(ctx: Context): Set<string> {
   const names = new Set<string>();
@@ -45,6 +45,7 @@ function run(ctx: Context): Violation[] {
       continue;
     }
     let releases = 0;
+    const named = new Set<string>();
     for (let index = 1; index < close; index++) {
       if (lines[index].trim() === "") continue;
       const match = RELEASE.exec(lines[index]);
@@ -63,7 +64,15 @@ function run(ctx: Context): Violation[] {
           key: "front-matter",
           message: `${name} is not a package in this workspace: name a package by its package.json name.`
         });
+      } else if (named.has(name)) {
+        violations.push({
+          file,
+          line: index + 1,
+          key: "front-matter",
+          message: `${name} is named twice: give each package one line, with the largest bump it needs.`
+        });
       } else {
+        named.add(name);
         releases++;
       }
     }
@@ -99,7 +108,10 @@ export default {
       ".changeset/unknown-package.md":
         '---\n"not-a-package": patch\n---\n\nFix it.\n',
       ".changeset/bad-bump.md": '---\n"agents": huge\n---\n\nFix it.\n',
-      ".changeset/no-front-matter.md": "Fix it.\n"
+      ".changeset/no-front-matter.md": "Fix it.\n",
+      ".changeset/no-space.md": "---\nagents:patch\n---\n\nFix it.\n",
+      ".changeset/twice.md":
+        '---\n"agents": patch\n"agents": minor\n---\n\nFix it.\n'
     },
     good: {
       "packages/agents/package.json": packageJson,
