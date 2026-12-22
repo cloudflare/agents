@@ -10,7 +10,7 @@ If you already collect traces, see [Migrate to OTLP tracing](./migration-to-otlp
 
 Enable agent tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
 
-Merge these settings into `cloudflare.config.ts`. Keep your existing bindings and any other observability settings.
+Merge these settings into your Worker configuration in `cloudflare.config.ts`. Keep your existing bindings and any other observability settings.
 
 ```ts
 import { bindings, defineConfig } from "cf/config";

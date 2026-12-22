@@ -275,7 +275,7 @@ no-op when the runtime has no native tracing capability.
 
 ## AI SDK tracing
 
-For `cloudflare.config.ts` settings, integration examples, and dashboard verification, see [Trace your first agent turn](./getting-started-with-tracing.md).
+For the `cloudflare.config.ts` settings, integration examples, and dashboard verification, see [Trace your first agent turn](./getting-started-with-tracing.md).
 
 `agents/observability/ai` records GenAI spans for the Vercel AI SDK and sends
 them through the `otlp` binding. It projects the current
