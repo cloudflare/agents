@@ -52,8 +52,9 @@ export default defineConfig({
       AI_GATEWAY_URL: bindings.text(
         "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>"
       ),
-      // An AI Gateway token, set with `cf workers secrets update`
-      // (or in .dev.vars). With Unified Billing it is the only credential.
+      // An AI Gateway token. Set it in .env (see .env.example); the README
+      // covers the first deploy. With Unified Billing it is the only
+      // credential.
       AI_GATEWAY_TOKEN: bindings.secret(),
       ClaudeCodeAgent: bindings.durableObject({
         worker,
