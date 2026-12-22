@@ -169,6 +169,10 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Migration to AI SDK v5](./migration-to-ai-sdk-v5.md)
 - [Migration to AI SDK v6](./migration-to-ai-sdk-v6.md)
 - [Migration to OTLP tracing](./migration-to-otlp-tracing.md)
+  - [Think](./migration-to-otlp-tracing-think.md)
+  - [AIChatAgent](./migration-to-otlp-tracing-ai-chat.md)
+  - [AI SDK v6 and v7](./migration-to-otlp-tracing-ai-sdk.md)
+  - [PiHarness and pi-durable content defaults](./migration-to-otlp-tracing-pi.md)
 
 ## Reference
 
