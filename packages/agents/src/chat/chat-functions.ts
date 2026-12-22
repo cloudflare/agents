@@ -9,7 +9,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import type { UIMessage } from "ai";
 import type { TaskJson } from "../tasks/types";
 import {
@@ -1795,7 +1795,7 @@ export async function replayTurn(
           })) {
             for (const item of batch) {
               // As the live frame was: its seq, and a continuation's flag
-              // and message (#1733, D70); a continuation's start names no
+              // and message (#1733); a continuation's start names no
               // message (#1229).
               const chunk =
                 extended && (item.chunk as { type?: unknown }).type === "start"

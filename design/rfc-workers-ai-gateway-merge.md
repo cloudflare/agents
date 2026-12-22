@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # RFC: Merge `ai-gateway-provider` into `workers-ai-provider`
 
 Status: accepted — implemented in [cloudflare/ai#573](https://github.com/cloudflare/ai/pull/573) (single `createWorkersAI` entry; run + gateway transports; resume; client/server fallback; BYOK; metadata; full provider registry; live e2e). Remaining open questions are follow-ups, not blockers.

@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # Durable Object lifecycle
 
 `Lifecycle` composes runtime behavior into a Cloudflare Durable Object. It owns
@@ -158,7 +160,7 @@ appropriate.
 
 Capabilities are testable at every layer without module mocks or fake
 services. Harness Durable Objects live one-per-capability in `tests/capabilities/`, with
-their pool-only drivers in `tests/shared/` (see `tests/capabilities/AGENTS.md`), so every capability follows the same pattern:
+their pool-only drivers in `tests/shared/`, so every capability follows the same pattern:
 
 1. **Pure domain logic** (timing parsers, selection rules) lives in
    dependency-free modules and is unit tested directly, e.g.

@@ -35,7 +35,7 @@ import type {
 } from "../tasks/types";
 import { withFiberStash } from "../fiber-stash";
 import type { StreamWriter } from "../streams/types";
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import type { ClientToolSchema } from "./client-tools";
 import type {
   ChatRecoveryConfig,
@@ -4192,7 +4192,7 @@ export function chatTurnDefinition(
               const seq = seqs ? seqs[at] : record(out);
               seen.push(out);
               checkAnswered();
-              // A continuation's chunks name the message they go into (D70).
+              // A continuation's chunks name the message they go into.
               send({
                 body: JSON.stringify(forTabs(out)),
                 done: false,

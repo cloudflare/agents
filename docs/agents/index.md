@@ -152,6 +152,7 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Securing MCP Servers](./securing-mcp-servers.md) - OAuth and authentication for MCP
 - [Connecting to MCP Servers](./mcp-client.md) - `MCPClientManager` on a Durable Object, or `addMcpServer()` on an Agent
 - [MCP Transports](./mcp-transports.md) - Streamable HTTP on the server, and the transports an Agent can connect with
+- [WebMCP (Experimental)](./webmcp.md) - Expose an `McpAgent`'s tools to the browser's `navigator.modelContext` with `agents/experimental/webmcp`
 
 ## Operations
 
@@ -169,6 +170,10 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Migration to AI SDK v5](./migration-to-ai-sdk-v5.md)
 - [Migration to AI SDK v6](./migration-to-ai-sdk-v6.md)
 - [Migration to OTLP tracing](./migration-to-otlp-tracing.md)
+  - [Think](./migration-to-otlp-tracing-think.md)
+  - [AIChatAgent](./migration-to-otlp-tracing-ai-chat.md)
+  - [AI SDK v6 and v7](./migration-to-otlp-tracing-ai-sdk.md)
+  - [PiHarness and pi-durable content defaults](./migration-to-otlp-tracing-pi.md)
 
 ## Reference
 

@@ -1,3 +1,6 @@
+// agents/chat is published, but it is support for @cloudflare/ai-chat and
+// @cloudflare/think first. Document those packages, not this entry, unless a
+// primitive is meant to be shared.
 export {
   applyChunkToParts,
   isReplayChunk,
