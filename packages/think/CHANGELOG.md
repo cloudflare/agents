@@ -1,5 +1,19 @@
 # @cloudflare/think
 
+## 0.26.1
+
+This release fixes what people see when a model call fails or stalls. If you override `onChatError` to hide provider errors, connected tabs now get your text when a call fails for good. A messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, after a stalled call is retried. See [`onChatError`](https://github.com/cloudflare/agents/blob/main/docs/think/lifecycle-hooks.md#onchaterror).
+
+### Upgrading
+
+1. **Update `agents` to 0.38.0** with Think. Think 0.26.1 requires `agents` >=0.38.0.
+
+### Patch Changes
+
+- [#4124](https://github.com/cloudflare/agents/pull/4124) [`7c0f324`](https://github.com/cloudflare/agents/commit/7c0f324fb9272edd27db9bc357094f6846e7c8ea) Thanks [@github-actions](https://github.com/apps/github-actions)! - A Think messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, when a stalled model call is retried: the channel hears of the reply the turn stores.
+
+- [#4112](https://github.com/cloudflare/agents/pull/4112) [`ee24ee6`](https://github.com/cloudflare/agents/commit/ee24ee6a2aac8d80145f761bd87fa6e6f760fcf6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: a model call that fails for good, overflows its context past recovery, or whose retry `onChatRecovery` declines, now tells the tab, live and on a later resume, what `onChatError` returned, instead of the provider's own error text.
+
 ## 0.26.0
 
 This release adds a `tracing` property that sends each turn's `invoke_agent`, `chat` and `execute_tool` spans through the `otlp` binding, recording content by default, and removes Think's own startup, submission and turn-grouping spans.

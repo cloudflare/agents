@@ -1,5 +1,52 @@
 # @cloudflare/agents
 
+## 0.38.0
+
+This release moves Pi support to Pi 1.11, and aborting a Pi session now hands back the queued messages it withdrew. If you don't use Pi (`PiHarness`, `agents/models/pi-ai` or Pi tracing), you have little to do: the rest is fixes and wider MCP peer ranges. If you do use Pi, read the upgrade notes before you deploy: `abort()` returns something new, some model ids now throw, and you should fix a bad deploy by rolling forward, not back.
+
+### Highlights
+
+- **Abort returns what it withdrew:** `session.abort()` and `harness.abort({ session })` resolve with `{ withdrawn }`, the queued inputs the abort removed, so you can put them back in the sender's message box or submit them again. See [Work with sessions](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#work-with-sessions).
+- **Code mode calls say what they acted on:** in Pi's code mode, each `web_fetch`, `web_search`, `activate_skill` and `read_skill_resource` call that a script makes now has a `subject`, such as the URL fetched, in the `codemode` result's `details.calls`. A UI can show it for each call. See [web fetch in Pi's code mode](https://github.com/cloudflare/agents/blob/main/docs/agents/fetch-the-web.md#in-pis-code-mode) and [web search in Pi's code mode](https://github.com/cloudflare/agents/blob/main/docs/agents/search-the-web.md#in-pis-code-mode).
+- **Pi 1.11:** a code mode script that is only waiting on parked calls, such as one that needs approval, now stops its VM and resumes later. Claude Opus 5.6 and Sonnet 5.6 work as pi-ai model objects, for example `ai(getBuiltinModel("anthropic", "claude-opus-5-6"))`, in direct pi-ai calls but not yet in a Pi session on `createAI`'s provider. See the [Pi 1.11.0 release](https://github.com/earendil-works/pi/releases/tag/v1.11.0).
+- **Gemini ids without a version:** a turn can continue on a model such as `gemini-helium` after another model's tool calls, as it already did for numbered Gemini 3 ids. See [How a request travels](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#how-a-request-travels).
+- **Your error text reaches the user:** with `@cloudflare/think` 0.26.1, when a model call fails for good, connected tabs show what `onChatError` returned instead of the provider's own error. See [`onChatError`](https://github.com/cloudflare/agents/blob/main/docs/think/lifecycle-hooks.md#onchaterror).
+- **Chat and skill fixes:** a tool call that reported progress and was then interrupted or failed no longer makes the AI SDK reject the whole message. A skill script that throws an error with an empty message is now reported as failed, and truncation no longer splits emoji.
+- **MCP installs:** the `@modelcontextprotocol/client` and `@modelcontextprotocol/server` peers are now `^2.4.0`, so npm no longer fails next to newer 2.x releases.
+
+### Upgrading
+
+If you use Think, upgrade `@cloudflare/think` to 0.26.1 together with `agents`: it requires `agents` 0.38.0, and the error text fix needs both. `@cloudflare/ai-chat` 0.13.0 works with this release. Beyond that, you only need to act if you use Pi.
+
+1. **Install Pi 1.11.** `@earendil-works/pi-durable`, `pi-ai`, `pi-schema` and `chord` must all be at `~1.11.0`. Pi 1.9 and 1.10 are no longer supported. See [Install the Pi packages](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#install-the-pi-packages).
+2. **Update code that reads `abort()`'s result.** With no operation id it now resolves with `{ withdrawn }`, not `true`, so `if ((await session.abort()) === true)` stops matching. `abort(operationId)` still resolves with a boolean.
+3. **Replace model ids that pi-ai dropped.** In `agents/models/pi-ai`, `ai()` now throws a `TypeError` for `anthropic/claude-sonnet-4.5`, `openai/gpt-4.1-nano`, `openai/gpt-5`, `openai/gpt-5-mini`, `openai/gpt-5-nano`, `openai/o3`, `openai/o3-mini` and `openai/o4-mini`, also in a `fallback` list. Choose a listed id, such as `openai/gpt-5.4` or `anthropic/claude-opus-5.5`. The error suggests `getBuiltinModel()`, but pi-ai's vendor registries dropped these too. A dropped id in a class field stops the Durable Object from starting. A stored Pi session set to one ends its next run with `no_model`, so call `session.setModel()` with a listed model. See [Where a model comes from](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#where-a-model-comes-from).
+4. **Fix forward, don't roll back.** An earlier Pi can't always read what a later Pi stored, so fix a bad deploy by deploying a fix on this release or later. Try the upgrade on a [Worker Preview](https://developers.cloudflare.com/workers/previews/) first.
+
+### Minor Changes
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move to [Pi 1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0): the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.11.0` (Pi 1.9 and 1.10 are no longer supported), and the `agents` CLI bundles `@earendil-works/pi-tui` 1.11.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Breaking: `PiSession.abort()` and `PiHarness.abort()` without an operation id resolve with `{ withdrawn }`, the queued inputs the abort withdrew, instead of `true`. See [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - In Pi's code mode, `web_fetch`, `web_search`, `activate_skill` and `read_skill_resource` name what each nested call acted on (`{ url, finalUrl? }`, `{ query }`, `{ name }`, `{ name?, path }`). See [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Gemini models whose ids name no version, such as `gemini-helium`, get Google's placeholder thought signature on tool calls another model made, read from pi-ai's catalog flags. See [Models from pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+### Patch Changes
+
+- [#4092](https://github.com/cloudflare/agents/pull/4092) [`810e04a`](https://github.com/cloudflare/agents/commit/810e04ab5377b4ae30e773ebdb654d7fc5dac389) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix JS/TS and Python skill scripts that throw an empty error message being reported as successful; a Python exception with no message is now reported by its type name.
+
+- [#4107](https://github.com/cloudflare/agents/pull/4107) [`2f409de`](https://github.com/cloudflare/agents/commit/2f409ded6f707868d339d217feb4706b4a185ec3) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix tool calls that reported progress and were then interrupted (in chat hosts and the Think harness) or failed keeping the stale `output` and `preliminary` fields on their `output-error` part, which made the AI SDK reject the whole message.
+
+- [#4100](https://github.com/cloudflare/agents/pull/4100) [`2a010c5`](https://github.com/cloudflare/agents/commit/2a010c58429d643b770a2047f0589aa8c32fe276) Thanks [@github-actions](https://github.com/apps/github-actions)! - Widen the `@modelcontextprotocol/client` and `@modelcontextprotocol/server` peer dependencies to `^2.4.0` so `agents` installs next to newer 2.x releases.
+
+- [#4104](https://github.com/cloudflare/agents/pull/4104) [`add0fdd`](https://github.com/cloudflare/agents/commit/add0fdde1ba1fd051522ac32c144ff0a2e5854ba) Thanks [@github-actions](https://github.com/apps/github-actions)! - `scheduleEvery(NaN)` now fails with the same `intervalSeconds must be a positive number` error as other invalid intervals, instead of the job queue's `Invalid job time: NaN`.
+
+- [#4119](https://github.com/cloudflare/agents/pull/4119) [`6fb5c9d`](https://github.com/cloudflare/agents/commit/6fb5c9d8d7d381bc67fb9c046aa86a390d294127) Thanks [@github-actions](https://github.com/apps/github-actions)! - Stop `truncateResult` (browser tools) and `truncateProviderToolPayloads` from splitting UTF-16 surrogate pairs, which left truncated strings ending on a lone high surrogate.
+
+- [#4112](https://github.com/cloudflare/agents/pull/4112) [`ee24ee6`](https://github.com/cloudflare/agents/commit/ee24ee6a2aac8d80145f761bd87fa6e6f760fcf6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: a model call that fails for good, overflows its context past recovery, or whose retry `onChatRecovery` declines, now tells the tab, live and on a later resume, what `onChatError` returned, instead of the provider's own error text.
+
 ## 0.37.1
 
 ### Patch Changes
