@@ -874,10 +874,9 @@ Suggested implementation order:
 
 ## The decision
 
-_Pending review._ Proposed direction: ship `action()` + `getActions()` with
-authorization hooks defaulting to full-grant, a `cf_think_action_ledger` for
+Shipped: `action()` + `getActions()` with authorization hooks defaulting to
+full-grant, a `cf_think_action_ledger` (since replaced by Task runs) for
 replay-safe settled server actions reconciled with submission/event keys, a
 stable approval descriptor over the two existing approval paths, standard
 guardrails, and `ctx.attachReply()` recording for the Channels/Voice RFCs to
-consume. All additive; sequence the ledger/recovery reconciliation after the
-chat-recovery foundation lands.
+consume. All additive.

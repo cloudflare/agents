@@ -1,6 +1,6 @@
 > **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
 
-Status: proposed
+Status: accepted, and built as described: Codex takes an AI SDK `LanguageModelV4`, and Pi takes pi-ai models.
 
 # Keep model providers native to each harness
 
@@ -522,7 +522,7 @@ common provider injection API.
 
 ## Decision
 
-Proposed for v1:
+Accepted for v1:
 
 - `CodexHarness` accepts AI SDK `LanguageModelV4`.
 - `PiHarness` accepts pi-ai `Models` and providers.

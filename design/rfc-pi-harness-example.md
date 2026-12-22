@@ -1,6 +1,6 @@
 > **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
 
-Status: proposed
+Status: implemented. `PiHarness` has since moved from the example into the package as `agents/harness/pi`.
 
 # pi-durable as a Lifecycle capability
 
@@ -38,8 +38,8 @@ readonly lifecycle = Lifecycle.install(this)
   .use(this.harness);
 ```
 
-`PiHarness` and the session store are example-local code.
-Nothing in this RFC adds an export to the `agents` package.
+`PiHarness` and the session store began as example-local code. They now ship
+from the package as `agents/harness/pi`.
 
 Responsibilities are split by authority:
 
@@ -78,7 +78,7 @@ over Tasks, the driver, and the state machine, and records everything that was h
 - The build pins pi `main` (2bbfcca4) as vendored archives. The npm 0.99.1
   release predates pi-durable's inbox, events, and subagents.
 
-## Before this becomes a package export
+## Listed as needed before a package export
 
 - A pi release with pi-durable Packages 17–19, so no archives are vendored.
 - Upstream asks: scheduler-owned sleeps with a next-wake time on
@@ -98,8 +98,9 @@ over Tasks, the driver, and the state machine, and records everything that was h
 - Drive pi from `agents/state-machine` (#2338). Rejected: pi-durable's
   scheduler leaves nothing to drive in passes, and child machines overlap
   with pi's own task ownership.
-- Ship `agents/harness` now. Rejected until the items above land.
+- Ship `agents/harness` now. Rejected at first, until the items above land.
 
 ## The decision
 
-Pending experience from the example.
+`PiHarness` and its session store now ship from the package as
+`agents/harness/pi`.

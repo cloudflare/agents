@@ -2,7 +2,7 @@
 
 # RFC: more than one instance of a capability in a Durable Object
 
-Status: accepted (24 Nov 2026). Not implemented yet.
+Status: accepted (24 Nov 2026) and implemented. Tasks, Streams and Sessions take named instances.
 
 Related:
 
