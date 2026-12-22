@@ -38,11 +38,11 @@ npm start
 Before you send real email, review `cloudflare.config.ts`:
 
 1. Update `EMAIL_FROM` (a `bindings.text()` value) to your verified sender address
-2. Optional: add an `EMAIL_SECRET` secret if you want signed reply routing (for a deployed Worker, see [Deploying for real email](#deploying-for-real-email))
+2. Set `EMAIL_SECRET` in `.env` if you want signed reply routing. It is optional in local development, but the first deploy needs it (see [Deploying for real email](#deploying-for-real-email))
 
 The `send_email` binding is configured with `remote: true`, so `npm start` can call the real Email Service API from local development.
 
-If `EMAIL_SECRET` is missing, the example still runs. Inbound mail uses address-based routing only, and auto-replies are sent unsigned.
+If `EMAIL_SECRET` is missing in local development, the example still runs. Inbound mail uses address-based routing only, and auto-replies are sent unsigned.
 
 ### Common Errors
 
@@ -116,9 +116,15 @@ That request creates a mock `ForwardableEmailMessage` and runs it through the sa
 
 1. Onboard your domain in Cloudflare Email Service for both sending and routing
 2. Verify the sender address used by `EMAIL_FROM`
-3. Deploy this Worker with `npm run deploy`
+3. Set `EMAIL_SECRET` in `.env` to a long random value, not the example one, and deploy this Worker. The first deploy of a new Worker is refused unless it supplies the secret, so pass the file:
+
+```bash
+npx cf deploy --secrets-file .env
+```
+
 4. Add an Email Service routing rule that sends `EMAIL_FROM` to this Worker
-5. Optional, for signed reply routing: now that the Worker exists, set the secret:
+
+Later deploys only need `npm run deploy`. To change the secret afterwards:
 
 ```bash
 npx cf workers secrets update EMAIL_SECRET --worker agents-email-agent

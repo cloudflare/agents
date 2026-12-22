@@ -40,8 +40,8 @@ Keep the browser tab open for the duration of the call; closing it closes the li
 
 ## Deploy
 
-The first deploy of a new Worker is refused unless it supplies the secrets, so
-pass your `.env` file, which stores both values:
+The first deploy of a new Worker is refused unless it supplies both
+secrets, so pass your `.env` file:
 
 ```bash
 cd examples/telnyx-voice-agent
