@@ -99,11 +99,17 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  CounterAgent: bindings.durableObject({ worker, exportName: "CounterAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      CounterAgent: bindings.durableObject({
+        worker,
+        exportName: "CounterAgent"
+      })
+    }
+  }
+});
 ```
 
 ## Features

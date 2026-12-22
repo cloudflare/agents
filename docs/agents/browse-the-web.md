@@ -33,10 +33,15 @@ const worker = defineWorker({
   compatibilityFlags: ["nodejs_compat"]
 });
 
-const env = {
-  BROWSER: bindings.browser(),
-  LOADER: bindings.workerLoader()
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      BROWSER: bindings.browser(),
+      LOADER: bindings.workerLoader()
+    }
+  }
+});
 ```
 
 Install `agents` and `@cloudflare/codemode`, plus the package for your harness: the pi packages for [pi-durable](./harnesses/pi.md), `@tanstack/ai` for TanStack AI, or `ai` for the AI SDK.

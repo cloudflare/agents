@@ -107,12 +107,15 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  AI: bindings.ai(),
-  ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" })
+    }
+  }
+});
 ```
 
 `storage: "sqlite"` is required — `AIChatAgent` uses SQLite for message persistence and stream chunk buffering.

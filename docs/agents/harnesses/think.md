@@ -202,13 +202,18 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  LOADER: bindings.workerLoader(),
-  CODEMODE_SANDBOX: bindings.durableObject({
-    worker,
-    exportName: "CodemodeSandbox"
-  })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      LOADER: bindings.workerLoader(),
+      CODEMODE_SANDBOX: bindings.durableObject({
+        worker,
+        exportName: "CodemodeSandbox"
+      })
+    }
+  }
+});
 ```
 
 Any `Executor` from `@cloudflare/codemode` works too, for example a `DynamicWorkerExecutor` that runs scripts from the agent's own isolate. `codemode()`, `CodemodeSandbox` and `sandboxExecutor` are experimental.

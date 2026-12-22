@@ -25,11 +25,16 @@ DNS changes usually complete within 5-15 minutes for domains using Cloudflare DN
 Add the email binding to your `cloudflare.config.ts`:
 
 ```typescript
-const env = {
-  EMAIL: bindings.sendEmail({
-    dev: { remote: true } // For local development
-  })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      EMAIL: bindings.sendEmail({
+        dev: { remote: true } // For local development
+      })
+    }
+  }
+});
 ```
 
 The `dev: { remote: true }` option lets you call the real Email Service API during local development with `cf dev`.
@@ -84,9 +89,14 @@ export default {
 Add a `bindings.sendEmail()` binding in `cloudflare.config.ts`:
 
 ```typescript
-const env = {
-  EMAIL: bindings.sendEmail({ dev: { remote: true } })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      EMAIL: bindings.sendEmail({ dev: { remote: true } })
+    }
+  }
+});
 ```
 
 ### Using sendEmail()

@@ -58,7 +58,12 @@ design: a model this package cannot name exactly is yours to construct.
 
 ```typescript
 // cloudflare.config.ts
-const env = { AI: bindings.ai() };
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { AI: bindings.ai() }
+  }
+});
 ```
 
 ```sh

@@ -581,11 +581,16 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  Counter: bindings.durableObject({ worker, exportName: "Counter" }),
-  ChatRoom: bindings.durableObject({ worker, exportName: "ChatRoom" }),
-  UserProfile: bindings.durableObject({ worker, exportName: "UserProfile" })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      Counter: bindings.durableObject({ worker, exportName: "Counter" }),
+      ChatRoom: bindings.durableObject({ worker, exportName: "ChatRoom" }),
+      UserProfile: bindings.durableObject({ worker, exportName: "UserProfile" })
+    }
+  }
+});
 ```
 
 Each agent is accessed via its own path:

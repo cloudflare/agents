@@ -178,16 +178,19 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  MY_AGENT: bindings.durableObject({ worker, exportName: "MyAgent" }),
-  PROCESSING_WORKFLOW: bindings.workflow({
-    name: "processing-workflow",
-    worker,
-    exportName: "ProcessingWorkflow"
-  })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      MY_AGENT: bindings.durableObject({ worker, exportName: "MyAgent" }),
+      PROCESSING_WORKFLOW: bindings.workflow({
+        name: "processing-workflow",
+        worker,
+        exportName: "ProcessingWorkflow"
+      })
+    }
+  }
+});
 ```
 
 ## API Reference

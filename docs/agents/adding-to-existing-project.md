@@ -78,15 +78,16 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  // Your existing bindings stay here
-
-  // Add this binding
-  Counter: bindings.durableObject({ worker, exportName: "Counter" })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      // Your existing bindings stay here
+
+      // Add this binding
+      Counter: bindings.durableObject({ worker, exportName: "Counter" })
+    }
+  }
 });
 ```
 
@@ -96,7 +97,7 @@ export default defineConfig({
 - `exportName` must match your exported class name exactly
 - `storage: "sqlite"` enables SQLite storage for state persistence
 - The `nodejs_compat` flag is required for the agents package
-- Bind to `worker` (the `defineWorker()` value), not the Worker's name, and keep `env` outside `defineConfig()`, so that `env.Counter` is typed. Refer to [Configuration](./configuration.md)
+- Bind to `worker` (the `defineWorker()` value), not the Worker's name, so that `env.Counter` is typed. Refer to [Configuration](./configuration.md)
 
 ---
 
@@ -228,9 +229,14 @@ export default {
 Make sure your `cloudflare.config.ts` has the assets binding:
 
 ```typescript
-const env = {
-  ASSETS: bindings.assets()
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      ASSETS: bindings.assets()
+    }
+  }
+});
 ```
 
 ---
@@ -320,11 +326,16 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  Counter: bindings.durableObject({ worker, exportName: "Counter" }),
-  Chat: bindings.durableObject({ worker, exportName: "Chat" }),
-  Scheduler: bindings.durableObject({ worker, exportName: "Scheduler" })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      Counter: bindings.durableObject({ worker, exportName: "Counter" }),
+      Chat: bindings.durableObject({ worker, exportName: "Chat" }),
+      Scheduler: bindings.durableObject({ worker, exportName: "Scheduler" })
+    }
+  }
+});
 ```
 
 Export all agents from your entry point:

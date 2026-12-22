@@ -57,12 +57,17 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  MessengerAgent: bindings.durableObject({
-    worker,
-    exportName: "MessengerAgent"
-  })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      MessengerAgent: bindings.durableObject({
+        worker,
+        exportName: "MessengerAgent"
+      })
+    }
+  }
+});
 ```
 
 Export `ChatSdkStateAgent` from your Worker entry point so sub-agent routing can resolve it. When `createChatSdkState()` is called inside an Agent lifecycle method, it uses the current Agent as the parent and creates state shards with `this.subAgent()`.

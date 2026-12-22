@@ -148,11 +148,14 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  Counter: bindings.durableObject({ worker, exportName: "Counter" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      Counter: bindings.durableObject({ worker, exportName: "Counter" })
+    }
+  }
+});
 ```
 
 ---

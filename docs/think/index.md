@@ -199,12 +199,15 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  AI: bindings.ai(),
-  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 ## Think vs AIChatAgent
@@ -578,7 +581,12 @@ binding:
 
 ```typescript
 // cloudflare.config.ts
-const env = { LOADER: bindings.workerLoader() };
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { LOADER: bindings.workerLoader() }
+  }
+});
 ```
 
 ```typescript

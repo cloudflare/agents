@@ -112,9 +112,14 @@ const worker = defineWorker({
   compatibilityFlags: ["nodejs_compat"]
 });
 
-const env = {
-  LOADER: bindings.workerLoader()
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      LOADER: bindings.workerLoader()
+    }
+  }
+});
 ```
 
 ### Vite configuration

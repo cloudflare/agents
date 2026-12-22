@@ -113,10 +113,15 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  AI: bindings.ai(),
-  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 ## How It Works

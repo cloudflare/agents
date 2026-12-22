@@ -62,7 +62,12 @@ async () => {
 `cloudflare.config.ts` needs a Worker Loader binding for the executor:
 
 ```ts
-const env = { LOADER: bindings.workerLoader() };
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { LOADER: bindings.workerLoader() }
+  }
+});
 ```
 
 ## Related

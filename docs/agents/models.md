@@ -76,7 +76,12 @@ export default {
 Your `cloudflare.config.ts` needs the binding:
 
 ```typescript
-const env = { AI: bindings.ai() };
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { AI: bindings.ai() }
+  }
+});
 ```
 
 Streaming, tools, and structured output are ordinary AI SDK calls, on every

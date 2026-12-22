@@ -320,14 +320,20 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  VAPID_PUBLIC_KEY: bindings.secret(),
-  VAPID_PRIVATE_KEY: bindings.secret(),
-  VAPID_SUBJECT: bindings.secret(),
-  ReminderAgent: bindings.durableObject({ worker, exportName: "ReminderAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      VAPID_PUBLIC_KEY: bindings.secret(),
+      VAPID_PRIVATE_KEY: bindings.secret(),
+      VAPID_SUBJECT: bindings.secret(),
+      ReminderAgent: bindings.durableObject({
+        worker,
+        exportName: "ReminderAgent"
+      })
+    }
+  }
+});
 ```
 
 The `nodejs_compat` compatibility flag is required for the `web-push` library.

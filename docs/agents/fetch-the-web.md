@@ -11,11 +11,16 @@ The host decides which URLs can be fetched, how much is read, and how long a fet
 You need an `AI` binding in `cloudflare.config.ts`. The tool fetches pages with the Worker's own `fetch` and uses `env.AI.toMarkdown()` from [Workers AI Markdown Conversion](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/) to turn HTML and documents into Markdown. There is no API token to set up.
 
 ```typescript
-const env = {
-  // No local implementation: under `cf dev` or `vite dev`, conversions
-  // run against the account you are logged in to.
-  AI: bindings.ai({ dev: { remote: true } })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      // No local implementation: under `cf dev` or `vite dev`, conversions
+      // run against the account you are logged in to.
+      AI: bindings.ai({ dev: { remote: true } })
+    }
+  }
+});
 ```
 
 Pages that are already Markdown, JSON, or plain text never reach the binding. The tool asks for `text/markdown` first, so sites with [Markdown for Agents](https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/) enabled answer in Markdown and skip conversion.

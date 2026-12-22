@@ -53,15 +53,18 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  AI: bindings.ai(),
-  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
-Build `env` outside `defineConfig` and pass the `worker` value, not its name, to `bindings.durableObject()`: that keeps `env.MyAgent` typed. The [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md) guide in `agents` explains both rules.
+Pass the `worker` value, not its name, to `bindings.durableObject()`: that keeps `env.MyAgent` typed. The [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md) guide in `agents` explains why.
 
 Create `vite.config.ts`:
 

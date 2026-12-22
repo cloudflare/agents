@@ -25,27 +25,25 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  // Durable Object bindings for agents
-  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" }),
-  ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" }),
-
-  // Static assets binding (optional)
-  ASSETS: bindings.assets(),
-
-  // AI binding (optional, for Workers AI)
-  AI: bindings.ai()
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      // Durable Object bindings for agents
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" }),
+      ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" }),
+
+      // Static assets binding (optional)
+      ASSETS: bindings.assets(),
+
+      // AI binding (optional, for Workers AI)
+      AI: bindings.ai()
+    }
+  }
 });
 ```
 
-Two things in this shape matter for types:
-
-- The bindings to your own agents pass `worker` (the value from `defineWorker()`), not the Worker's name. With a name, `env.MyAgent` is an untyped `DurableObjectNamespace`, and calls such as `getAgentByName(env.MyAgent, name)` do not typecheck.
-- `env` is built outside `defineConfig()`. Written inline, each `exportName` widens to the union of all exports.
+The bindings to your own agents pass `worker` (the value from `defineWorker()`), not the Worker's name, so that they are typed. With a name, `env.MyAgent` is an untyped `DurableObjectNamespace`, and calls such as `getAgentByName(env.MyAgent, name)` do not typecheck.
 
 ### Key Fields
 
@@ -64,10 +62,15 @@ This enables Node.js compatibility mode, which agents depend on for crypto, stre
 Each agent class needs a binding in `env`:
 
 ```typescript
-const env = {
-  // Property name on `env` (env.Counter): exported class name (must match exactly)
-  Counter: bindings.durableObject({ worker, exportName: "Counter" })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      // Property name on `env` (env.Counter): exported class name (must match exactly)
+      Counter: bindings.durableObject({ worker, exportName: "Counter" })
+    }
+  }
+});
 ```
 
 | Field        | Description                                                      |
@@ -79,9 +82,14 @@ const env = {
 **When the binding name and class name differ:**
 
 ```typescript
-const env = {
-  COUNTER_DO: bindings.durableObject({ worker, exportName: "CounterAgent" }) // env.COUNTER_DO, export class CounterAgent
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      COUNTER_DO: bindings.durableObject({ worker, exportName: "CounterAgent" }) // env.COUNTER_DO, export class CounterAgent
+    }
+  }
+});
 ```
 
 This is useful when you want environment variable-style naming (`COUNTER_DO`) but more descriptive class names (`CounterAgent`).
@@ -115,9 +123,14 @@ const worker = defineWorker({
   }
 });
 
-const env = {
-  ASSETS: bindings.assets() // Optional: binding for programmatic access
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      ASSETS: bindings.assets() // Optional: binding for programmatic access
+    }
+  }
+});
 ```
 
 The folder of static files is a build setting, not part of `cloudflare.config.ts`. With the Cloudflare Vite plugin, the client build is the assets directory. With Wrangler's bundler, set `assetsDirectory` in `wrangler.config.ts`.
@@ -144,11 +157,16 @@ export default {
 For Workers AI integration:
 
 ```typescript
-const env = {
-  AI: bindings.ai({
-    dev: { remote: true } // Mandatory: use remote inference (for local dev)
-  })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai({
+        dev: { remote: true } // Mandatory: use remote inference (for local dev)
+      })
+    }
+  }
+});
 ```
 
 Access in your agent:
@@ -361,9 +379,14 @@ class MyAgent extends Agent<Env> {
 Declare each secret in `cloudflare.config.ts`, so that it is typed and a deploy without it fails:
 
 ```typescript
-const env = {
-  OPENAI_API_KEY: bindings.secret()
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      OPENAI_API_KEY: bindings.secret()
+    }
+  }
+});
 ```
 
 A new Worker does not exist yet to set a secret on, so its first deploy has to supply the values from a file (`.env` or JSON):
@@ -395,11 +418,16 @@ In CI, pipe the value in: `echo "$OPENAI_API_KEY" | npx cf workers secrets updat
 For non-sensitive configuration, use `bindings.text()` in `cloudflare.config.ts`:
 
 ```typescript
-const env = {
-  API_BASE_URL: bindings.text("https://api.example.com"),
-  MAX_RETRIES: bindings.text("3"),
-  DEBUG_MODE: bindings.text("false")
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      API_BASE_URL: bindings.text("https://api.example.com"),
+      MAX_RETRIES: bindings.text("3"),
+      DEBUG_MODE: bindings.text("false")
+    }
+  }
+});
 ```
 
 Text values are strings. Parse numbers/booleans in code, or use `bindings.json()` for structured values:
@@ -636,12 +664,15 @@ export default defineConfig(({ mode }) => {
     }
   });
 
-  const env = {
-    MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" }),
-    ENVIRONMENT: bindings.text(isStaging ? "staging" : "production")
+  return {
+    worker: {
+      ...worker,
+      env: {
+        MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" }),
+        ENVIRONMENT: bindings.text(isStaging ? "staging" : "production")
+      }
+    }
   };
-
-  return { worker: { ...worker, env } };
 });
 ```
 
@@ -670,12 +701,17 @@ Each mode above deploys a Worker with its own name, and its bindings point at th
 To bind a namespace that another Worker defines, name that Worker:
 
 ```typescript
-const env = {
-  MyAgent: bindings.durableObject({
-    worker: "my-agent-staging", // Different namespace
-    exportName: "MyAgent"
-  })
-};
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      MyAgent: bindings.durableObject({
+        worker: "my-agent-staging", // Different namespace
+        exportName: "MyAgent"
+      })
+    }
+  }
+});
 ```
 
 ## Migrations
@@ -765,4 +801,4 @@ cat .env
 
 ### `env.MyAgent` is not typed
 
-If `getAgentByName(env.MyAgent, name)` fails to typecheck, the binding names its Worker with a string. Bind to the `defineWorker()` value instead, and build `env` outside `defineConfig()`, as in the [complete example](#cloudflareconfigts).
+If `getAgentByName(env.MyAgent, name)` fails to typecheck, the binding names its Worker with a string. Bind to the `defineWorker()` value instead, as in the [complete example](#cloudflareconfigts).
