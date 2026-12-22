@@ -65,10 +65,10 @@ const PROVIDER_SDKS = new Set([
 
 /** API hosts of model providers. */
 const PROVIDER_HOSTS =
-  /\b(api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|api\.mistral\.ai|api\.groq\.com|openrouter\.ai\/api|api\.x\.ai|api\.together\.xyz|api\.fireworks\.ai|api\.cohere\.(?:ai|com)|api\.deepseek\.com|api\.perplexity\.ai)\b/;
+  /\b(api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|api\.mistral\.ai|api\.groq\.com|openrouter\.ai\/api|api\.x\.ai|api\.together\.xyz|api\.fireworks\.ai|api\.cohere\.(?:ai|com)|api\.deepseek\.com|api\.perplexity\.ai)\b/g;
 /** AI Gateway's route to a provider other than Workers AI: `gateway.ai.cloudflare.com/v1/<account>/<gateway>/<provider>`. */
 const GATEWAY_PROVIDER_ROUTE =
-  /gateway\.ai\.cloudflare\.com\/v1\/[^/\s"'`]+\/[^/\s"'`]+\/(openai|anthropic|google-ai-studio|google-vertex-ai|mistral|groq|grok|openrouter|perplexity-ai|cohere|deepseek|cerebras|azure-openai|aws-bedrock)\b/;
+  /gateway\.ai\.cloudflare\.com\/v1\/[^/\s"'`]+\/[^/\s"'`]+\/(openai|anthropic|google-ai-studio|google-vertex-ai|mistral|groq|grok|openrouter|perplexity-ai|cohere|deepseek|cerebras|azure-openai|aws-bedrock)\b/g;
 
 /** Icon packages other than Kumo's, @phosphor-icons/react. */
 const OTHER_ICON_PACKAGES = new Set([
@@ -116,8 +116,12 @@ function checkApp(ctx: Context, app: ExampleApp): Violation[] {
         message: `Do not import ${module}: call models through Workers AI (the AI binding, with workers-ai-provider for the AI SDK), not a third-party model API.`
       });
     }
-    const host = PROVIDER_HOSTS.exec(text);
-    if (host) {
+    // Every provider a file names, once each: an exempt or baselined first
+    // match must not hide a different one after it.
+    const hosts = new Set<string>();
+    for (const host of text.matchAll(PROVIDER_HOSTS)) {
+      if (hosts.has(host[1])) continue;
+      hosts.add(host[1]);
       violations.push({
         file: source,
         line: lineOf(text, host[0]),
@@ -125,8 +129,10 @@ function checkApp(ctx: Context, app: ExampleApp): Violation[] {
         message: `${host[1]} is a third-party model API: call models through Workers AI (the AI binding, with workers-ai-provider for the AI SDK) instead.`
       });
     }
-    const route = GATEWAY_PROVIDER_ROUTE.exec(text);
-    if (route) {
+    const routes = new Set<string>();
+    for (const route of text.matchAll(GATEWAY_PROVIDER_ROUTE)) {
+      if (routes.has(route[1])) continue;
+      routes.add(route[1]);
       violations.push({
         file: source,
         line: lineOf(text, route[0]),
@@ -209,7 +215,13 @@ export default {
       }),
       "guides/e/package.json": "{}",
       "guides/e/src/server.tsx":
-        'import { createOpenAI } from "@ai-sdk/openai";\nexport {};'
+        'import { createOpenAI } from "@ai-sdk/openai";\nexport {};',
+      // An exempt host first must not hide another provider after it.
+      "examples/sandbox-coding-agent/package.json": JSON.stringify({
+        dependencies: { agents: "*" }
+      }),
+      "examples/sandbox-coding-agent/src/server.ts":
+        'const claude = "https://api.anthropic.com/v1";\nconst gpt = await fetch("https://api.openai.com/v1/chat/completions");\nexport { claude, gpt };'
     },
     good: {
       ...reactFullStack({
