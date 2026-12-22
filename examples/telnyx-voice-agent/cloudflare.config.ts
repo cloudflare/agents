@@ -19,22 +19,21 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  // Set in .env for local development (see .env.example).
-  TELNYX_API_KEY: bindings.secret(),
-  MyVoiceAgent: bindings.durableObject({
-    worker,
-    exportName: "MyVoiceAgent"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      // Set in .env for local development (see .env.example).
+      TELNYX_API_KEY: bindings.secret(),
+      MyVoiceAgent: bindings.durableObject({
+        worker,
+        exportName: "MyVoiceAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

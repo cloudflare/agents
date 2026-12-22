@@ -461,7 +461,7 @@ describe("GenAI spans from a pi harness", () => {
     expect(one(spans, "execute_tool broken").status.message).toBeUndefined();
   });
 
-  it("records no content unless asked, and each rung on its own", async () => {
+  it("records content by default and supports per-category overrides", async () => {
     const responses = () => [
       fauxAssistantMessage(fauxToolCall("broken", { query: "q" }), {
         stopReason: "toolUse"
@@ -470,8 +470,6 @@ describe("GenAI spans from a pi harness", () => {
     ];
     const run = async (content: PiTracingContent) => {
       const a = await agent({
-        // The harness asks for all content; this is the default.
-        content: undefined,
         ...content,
         responses: responses()
       });
@@ -485,50 +483,79 @@ describe("GenAI spans from a pi harness", () => {
         tools: definitions.includes("description"),
         toolNames: definitions.includes('"broken"'),
         toolCalls: tool.attributes["gen_ai.tool.call.arguments"] !== undefined,
-        errors: tool.status.message !== undefined
+        errors: tool.status.message !== undefined,
+        errorInHistory: JSON.stringify(spans).includes("failed on q")
       };
     };
-    expect(await run({})).toEqual({
+    expect(await run({ content: false })).toEqual({
       messages: false,
       tools: false,
       // Tool names are recorded whatever the ladder says.
       toolNames: true,
       toolCalls: false,
-      errors: false
+      errors: false,
+      errorInHistory: false
     });
-    expect(await run({ messages: true })).toMatchObject({
+    expect(await run({ content: false, messages: true })).toMatchObject({
       messages: true,
       tools: false
     });
-    expect(await run({ tools: true })).toMatchObject({
+    expect(await run({ content: false, tools: true })).toMatchObject({
       messages: false,
       tools: true
     });
-    expect(await run({ toolCalls: true })).toMatchObject({
+    expect(await run({ content: false, toolCalls: true })).toMatchObject({
       toolCalls: true,
       errors: false
     });
-    expect(await run({ errors: true })).toMatchObject({
+    expect(await run({ content: false, errors: true })).toMatchObject({
       toolCalls: false,
       errors: true
     });
-    // `content` turns every rung on, and a rung set on its own overrides it.
-    expect(await run({ content: true })).toEqual({
+    expect(await run({})).toEqual({
       messages: true,
       tools: true,
       toolNames: true,
       toolCalls: true,
-      errors: true
+      errors: true,
+      errorInHistory: true
     });
-    expect(await run({ content: true, errors: false })).toMatchObject({
+    expect(await run({ errors: false })).toMatchObject({
       messages: true,
       toolCalls: true,
+      errorInHistory: false,
       errors: false
     });
     expect(await run({ content: () => true, messages: false })).toMatchObject({
       messages: false,
       tools: true
     });
+  });
+
+  it("keeps opted-out tool payloads and errors out of recorded history", async () => {
+    const a = await agent({
+      toolCalls: false,
+      errors: false,
+      responses: [
+        fauxAssistantMessage(
+          fauxToolCall("lookup", { query: "private argument" }),
+          { stopReason: "toolUse" }
+        ),
+        fauxAssistantMessage(
+          fauxToolCall("broken", { query: "private failure" }),
+          { stopReason: "toolUse" }
+        ),
+        fauxAssistantMessage(fauxText("Done."))
+      ]
+    });
+    await a.ask("Run both tools.");
+    const spans = await a.spans();
+    expect(JSON.stringify(spans)).not.toContain("private");
+    const history = String(
+      byName(spans, "chat faux-1").at(-1)?.attributes["gen_ai.input.messages"]
+    );
+    expect(history).toContain("Run both tools.");
+    expect(history).toContain("tool_call_response");
   });
 
   it("records system instructions as the ladder allows", async () => {

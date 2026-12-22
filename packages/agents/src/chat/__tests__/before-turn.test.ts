@@ -576,3 +576,28 @@ describe("transcriptEndsInAnswer", () => {
     );
   });
 });
+
+describe("interruptedToolPartAsError with preliminary output", () => {
+  it("drops stale output and preliminary, keeping the call's data", () => {
+    const part = {
+      type: "tool-demo",
+      toolCallId: "t1",
+      state: "output-available",
+      input: { a: 1 },
+      output: { percent: 50 },
+      preliminary: true,
+      callProviderMetadata: { x: { y: 1 } }
+    } as unknown as Part;
+    const failed = interruptedToolPartAsError(part) as Record<string, unknown>;
+    expect(failed).toEqual({
+      type: "tool-demo",
+      toolCallId: "t1",
+      state: "output-error",
+      input: { a: 1 },
+      callProviderMetadata: { x: { y: 1 } },
+      errorText: INTERRUPTED_TOOL_ERROR_TEXT.interrupted
+    });
+    expect("output" in failed).toBe(false);
+    expect("preliminary" in failed).toBe(false);
+  });
+});

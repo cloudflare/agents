@@ -39,30 +39,29 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  BrowserAgent: bindings.durableObject({
-    worker,
-    exportName: "BrowserAgent"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  }),
-  // Live View URLs and internal hostnames come from the real Browser Run
-  // service, so the browser binding runs remotely even in `vite dev`.
-  BROWSER: bindings.browser({
-    dev: {
-      remote: true
-    }
-  }),
-  // The browser tool runs the model's CDP code in a Dynamic Worker.
-  LOADER: bindings.workerLoader()
-};
-
 export default defineConfig({
   containers: [browserAgentContainer],
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      BrowserAgent: bindings.durableObject({
+        worker,
+        exportName: "BrowserAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      }),
+      // Live View URLs and internal hostnames come from the real Browser Run
+      // service, so the browser binding runs remotely even in `vite dev`.
+      BROWSER: bindings.browser({
+        dev: {
+          remote: true
+        }
+      }),
+      // The browser tool runs the model's CDP code in a Dynamic Worker.
+      LOADER: bindings.workerLoader()
+    }
+  }
 });

@@ -20,6 +20,10 @@ export default defineConfig({
         worker: "ai-chat-tests",
         exportName: "TestChatAgent"
       }),
+      ReadonlyChatRequestAgent: bindings.durableObject({
+        worker: "ai-chat-tests",
+        exportName: "ReadonlyChatRequestAgent"
+      }),
       CustomSanitizeAgent: bindings.durableObject({
         worker: "ai-chat-tests",
         exportName: "CustomSanitizeAgent"
@@ -133,6 +137,14 @@ export default defineConfig({
       StuckAgentToolChild: bindings.durableObject({
         worker: "ai-chat-tests",
         exportName: "StuckAgentToolChild"
+      }),
+      ReadonlyTurnAgent: bindings.durableObject({
+        worker: "ai-chat-tests",
+        exportName: "ReadonlyTurnAgent"
+      }),
+      ToolHistoryAgent: bindings.durableObject({
+        worker: "ai-chat-tests",
+        exportName: "ToolHistoryAgent"
       })
     },
     exports: {
@@ -220,6 +232,15 @@ export default defineConfig({
         storage: "sqlite"
       }),
       ContinueOverrideAgent: exports.durableObject({
+        storage: "sqlite"
+      }),
+      ReadonlyChatRequestAgent: exports.durableObject({
+        storage: "sqlite"
+      }),
+      ReadonlyTurnAgent: exports.durableObject({
+        storage: "sqlite"
+      }),
+      ToolHistoryAgent: exports.durableObject({
         storage: "sqlite"
       })
     }

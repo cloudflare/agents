@@ -9,9 +9,19 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { __DO_NOT_USE_WILL_BREAK__agentContext as agentContext } from "../internal_context";
+import {
+  __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
+  type AgentContextStore
+} from "../internal_context";
+import {
+  getConnectionFlag,
+  isConnectionReadonly,
+  registerInternalConnectionKeys,
+  setConnectionFlag
+} from "../websockets/connection-flags";
 import { readUIMessageStream } from "ai";
 import { deltaJoiner } from "./joined-deltas";
+import { toolPartAsError } from "./tool-state";
 import type { UIMessage, UIMessageChunk } from "ai";
 import type { Session } from "../sessions/handle";
 import type { Sessions } from "../sessions/sessions";
@@ -64,6 +74,7 @@ import { sendIfOpen } from "./connection";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 import { responseSource } from "./reply-source";
 import { ROW_VALUE_BYTES, utf8Length } from "../internal/platform-limits";
+import { onlyServerToolCalls } from "./tab-tool-calls";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
   storableRequestContext
@@ -249,6 +260,17 @@ export interface ChatHooks {
     error: unknown,
     inBand: boolean
   ): "terminal" | "transient" | "overflow";
+  /**
+   * What the tabs are told of a model call that failed for good, in place
+   * of the error's own message: the app's say over the text a client
+   * sees, live and replayed. Default: the error's message. `error` is the
+   * failure's text when an earlier attempt failed (a retry the recovery
+   * declined). The turn's result keeps the error's own message.
+   */
+  errorText?(
+    error: unknown,
+    context: { readonly requestId: string; readonly inBand: boolean }
+  ): string;
   /** Make room, and say whether to call the model again. */
   onContextOverflow?(call: ChatModelCall): Promise<boolean>;
   /** Rewrite a chunk before it is stored and sent. */
@@ -890,11 +912,12 @@ function hasOpenToolCall(message: UIMessage): boolean {
 }
 
 /**
- * @internal `store` (an agent context) with its connection read live: the
- * one among `connections()` that has its id, while there is one: work that outlives the tab that
- * asked for it (a turn, an app's reply) is given no current connection once
- * the tab has gone, not a closed socket. A store with no connection is
- * returned as it is.
+ * @internal `store` (an agent context) with its connection read live: that
+ * same socket, while it is among `connections()` (never another socket that
+ * has its id: `_pk` is client-supplied, so two sockets can share one): work
+ * that outlives the tab that asked for it (a turn, an app's reply) is given
+ * no current connection once the tab has gone, not a closed socket. A store
+ * with no connection is returned as it is.
  */
 export function whileConnected<
   Store extends { readonly connection?: { readonly id: string } | undefined }
@@ -907,14 +930,109 @@ export function whileConnected<
   return {
     ...store,
     get connection() {
-      // The tab's connection as it is now: one that came back under the
-      // same id has another socket, and the one that asked has closed.
       for (const connection of connections() ?? []) {
-        if (connection.id === asker.id) return connection as typeof asker;
+        if (connection === asker) return asker;
       }
       return undefined;
     }
   };
+}
+
+/**
+ * @internal What a chat run's metadata keeps (as `chat`) of the connection
+ * whose request, or tool answer, started it: its id, a key no other socket
+ * has, and whether it was readonly.
+ */
+export type ChatOrigin = {
+  readonly origin: string;
+  readonly originSocket?: string;
+  readonly originReadonly?: true;
+};
+
+/**
+ * A socket's key for `originSocket`. It is made by the server and kept in
+ * the socket's attachment, so it is the same after the object hibernates
+ * and a new socket under the same id has none.
+ */
+const CF_CHAT_SOCKET_KEY = "_cf_chat_socket";
+registerInternalConnectionKeys(CF_CHAT_SOCKET_KEY);
+
+function socketKeyOf(connection: Connection): string | undefined {
+  const key = getConnectionFlag(connection, CF_CHAT_SOCKET_KEY);
+  return typeof key === "string" ? key : undefined;
+}
+
+/** @internal The `chat` metadata of a run that `connection` starts. */
+export function chatOriginOf(connection: Connection): ChatOrigin {
+  let key = socketKeyOf(connection);
+  if (key === undefined) {
+    key = crypto.randomUUID();
+    setConnectionFlag(connection, CF_CHAT_SOCKET_KEY, key);
+  }
+  return {
+    origin: connection.id,
+    originSocket: key,
+    ...(isConnectionReadonly(connection) && { originReadonly: true })
+  };
+}
+
+/** @internal A run's `chat` metadata, when a connection started it. */
+export function chatOriginIn(
+  metadata: Readonly<Record<string, unknown>> | undefined
+): ChatOrigin | undefined {
+  const chat = metadata?.chat as Partial<ChatOrigin> | undefined;
+  return typeof chat?.origin === "string" ? (chat as ChatOrigin) : undefined;
+}
+
+/**
+ * @internal Whether a run's message `id` came from a readonly connection:
+ * the run's input lists those ids (`addOnly`: its own, or carried from a
+ * waiting turn it replaced), each stored only under an id the chat does not
+ * hold when the turn starts. A readonly run recorded before the list
+ * existed: all of its messages.
+ */
+export function isAddOnly(
+  input: unknown,
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  id: string
+): boolean {
+  const addOnly = (input as { readonly addOnly?: unknown } | null | undefined)
+    ?.addOnly;
+  return Array.isArray(addOnly)
+    ? addOnly.includes(id)
+    : chatOriginIn(metadata)?.originReadonly === true;
+}
+
+/**
+ * @internal The agent context for work a run does for the connection that
+ * started it: that socket while it is open, never another that has its id,
+ * and still readonly for `setState()` once it has gone when it was. None
+ * when no connection started the run, or it has gone and was writable.
+ */
+export function originContext(
+  agent: unknown,
+  origin: ChatOrigin | undefined,
+  connections: () => Iterable<Connection>
+): AgentContextStore | undefined {
+  if (origin?.originSocket === undefined) return undefined;
+  let socket: Connection | undefined;
+  for (const connection of connections()) {
+    if (socketKeyOf(connection) === origin.originSocket) {
+      socket = connection;
+    }
+  }
+  const readonlyCaller = origin.originReadonly === true;
+  if (socket === undefined && !readonlyCaller) return undefined;
+  return whileConnected(
+    {
+      agent,
+      connection: socket,
+      request: undefined,
+      email: undefined,
+      readonlyCaller
+    },
+    connections
+  );
 }
 
 const requestContexts = new WeakMap<
@@ -1145,6 +1263,11 @@ const CONTEXT_CHECKPOINT = "chat:context";
 
 /** The run's checkpoint key holding the id of the reply it stored. */
 const REPLY_CHECKPOINT = "chat:reply";
+/**
+ * The run's checkpoint key: whether the chat held its question's id when
+ * the turn started, the question being a readonly connection's.
+ */
+const QUESTION_HELD_CHECKPOINT = "chat:question-held";
 /** The run's checkpoint key for the id its reply takes when it brings none. */
 const REPLY_ID_CHECKPOINT = "chat:reply-id";
 
@@ -1331,6 +1454,14 @@ export interface ChatTurnInput {
    */
   readonly questionEdited?: boolean;
   readonly replyId?: string;
+  /**
+   * @internal The ids of `messages` a readonly connection brought (its own,
+   * or carried from a waiting turn this one replaced): the turn stores each
+   * only under an id the chat does not hold then, and rewrites no stored
+   * message from it. Kept beside the messages it names, so it is no larger
+   * than they are.
+   */
+  readonly addOnly?: readonly string[];
   /** A host turn that stores its tools and body as the request context. */
   readonly storeContext?: true;
 }
@@ -1506,7 +1637,7 @@ function isCutOffTool(part: UIMessage["parts"][number]): boolean {
  * Settle each tool part the interruption cut off: through the host's hook,
  * or reported to the model as interrupted.
  */
-function repairCutOffTools(
+export function repairCutOffTools(
   message: UIMessage,
   hooks: ChatHooks | undefined,
   clientTools: readonly ClientToolSchema[]
@@ -1541,11 +1672,10 @@ function repairCutOffTools(
       if (own === null) return [];
       return (
         own ??
-        ({
-          ...toolPart,
-          state: "output-error",
-          errorText: "The tool call was interrupted before it finished."
-        } as InterruptedToolPart)
+        toolPartAsError(
+          toolPart,
+          "The tool call was interrupted before it finished."
+        )
       );
     })
   };
@@ -2193,6 +2323,24 @@ export function chatTurnDefinition(
         };
       }
     }
+    // A readonly connection's question under an id the chat held when the
+    // turn started (the reply that was streaming, say) is not stored: the
+    // turn answers at the end of the chat, after the questions carried
+    // with it. Decided once: a later attempt finds the question stored.
+    if (
+      run.questionId !== undefined &&
+      (run.messages ?? []).some((m) => m.id === run.questionId) &&
+      isAddOnly(run, metadata, run.questionId)
+    ) {
+      const held =
+        step.checkpoint.get<boolean>(QUESTION_HELD_CHECKPOINT) ??
+        (await session.getMessage(run.questionId)) !== null;
+      step.checkpoint.set(QUESTION_HELD_CHECKPOINT, held);
+      if (held) {
+        const { questionId: _held, ...unanchored } = run;
+        run = unanchored;
+      }
+    }
     const storeContext = async () => {
       if (stoppedEarly || step.checkpoint.get(CONTEXT_CHECKPOINT) !== undefined)
         return;
@@ -2334,6 +2482,16 @@ export function chatTurnDefinition(
     // the mark it left: the attempt trusts them again at its end only when
     // nothing else touched the chat since (see `heldTrustIn`).
     let heldAtStart: { trusted: boolean; epoch: number } | undefined;
+    /** What the tabs are told of a failed model call: the host's say. */
+    const failureText = (error: unknown, inBand: boolean): string => {
+      const own = error instanceof Error ? error.message : String(error);
+      try {
+        return host.hooks?.errorText?.(error, { requestId, inBand }) ?? own;
+      } catch (hookError) {
+        console.error("[chat] errorText hook threw", hookError);
+        return own;
+      }
+    };
     const report = async (
       result: ChatTurnResult,
       /** The model's own error chunk ended it: sent as an error frame. */
@@ -2348,7 +2506,12 @@ export function chatTurnDefinition(
        * clear that reaches a streaming reply ends its request `aborted`
        * for the tabs, as a stop does and as releases said.
        */
-      frameOutcome: ChatTurnResult["status"] = result.status
+      frameOutcome: ChatTurnResult["status"] = result.status,
+      /**
+       * The error text the tabs are told, when not the result's: a model
+       * failure's, as the host words it (`failureText`).
+       */
+      shown: string | undefined = result.error
     ) => {
       host.hooks?.callEnded?.({
         requestId,
@@ -2489,9 +2652,9 @@ export function chatTurnDefinition(
           client && host.options?.transcriptToOrigin !== true
         );
       }
-      if (inBand && result.error !== undefined) {
+      if (inBand && shown !== undefined) {
         send({
-          body: result.error,
+          body: shown,
           done: false,
           error: true,
           ...(continuation && { continuation: true })
@@ -2502,7 +2665,7 @@ export function chatTurnDefinition(
       } else if (result.status !== "completed" && result.status !== "skipped") {
         // One error frame per failed reply: the model's own error was it.
         send({
-          body: inBand ? "" : (result.error ?? ""),
+          body: inBand ? "" : (shown ?? ""),
           done: true,
           error: result.status === "error" && !inBand,
           outcome: result.status,
@@ -2520,12 +2683,12 @@ export function chatTurnDefinition(
       }
       // A tab away when the model's own error ended it learns that error:
       // the end is kept with it (the live end frame does not repeat it).
-      if (inBand && result.error !== undefined) {
+      if (inBand && shown !== undefined) {
         recordRecentChatTerminal(deps.kv, {
           id: requestId,
           done: true,
           error: true,
-          body: result.error,
+          body: shown,
           outcome: result.status,
           ...(continuation && { continuation: true }),
           ...(messageIds && { messageIds })
@@ -2750,14 +2913,32 @@ export function chatTurnDefinition(
     // A reply a tab sent back is a snapshot from before it finished: the
     // stored one stands.
     const incoming = async () => {
-      for (const message of run.messages ?? []) {
+      const sent = run.messages ?? [];
+      // A tab's messages answer the server's tool calls; they do not make
+      // them (`onlyServerToolCalls`).
+      const messages = client
+        ? onlyServerToolCalls(
+            sent,
+            sent.some((message) => message.role === "assistant")
+              ? ((heldTrustIn(deps.streams).trusted
+                  ? deps.heldMessages?.()
+                  : undefined) ??
+                  (await deps.transcript?.(false)) ??
+                  [])
+              : []
+          )
+        : sent;
+      for (const message of messages) {
         // A stopped client request still stores its question (the tab sent
         // it); a stopped server turn stores nothing.
         if (stopped && (message.role !== "user" || run.trigger === "server")) {
           continue;
         }
+        // A message a readonly connection brought is stored only under an
+        // id the chat does not hold, whatever was stored after it arrived.
         if (
-          message.role === "assistant" &&
+          (message.role === "assistant" ||
+            isAddOnly(run, metadata, message.id)) &&
           (await session.getMessage(message.id)) !== null
         ) {
           continue;
@@ -3253,18 +3434,27 @@ export function chatTurnDefinition(
               error: failed.text
             });
           }
-          return report({
-            requestId,
-            status: "error",
-            // The failure the app chose not to recover from, when there
-            // was one.
-            error:
-              failed?.text ??
-              host.options?.notContinuedMessage ??
-              "The turn was interrupted and not continued.",
-            gaveUp: true,
-            ...kept
-          });
+          return report(
+            {
+              requestId,
+              status: "error",
+              // The failure the app chose not to recover from, when there
+              // was one.
+              error:
+                failed?.text ??
+                host.options?.notContinuedMessage ??
+                "The turn was interrupted and not continued.",
+              gaveUp: true,
+              ...kept
+            },
+            false,
+            false,
+            undefined,
+            // The tabs are told that failure as the host words it.
+            failed?.text !== undefined
+              ? failureText(failed.text, false)
+              : undefined
+          );
         }
         // The budget is spent: the app is told why, and the client gets the
         // message the app chose for it.
@@ -3659,7 +3849,9 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
+        // The result keeps the failure's own message; the tabs are told it
+        // as the host words it, once the reply it continues is settled.
+        const own = error instanceof Error ? error.message : String(error);
         // The reply this continues (a tool answer's): a call it approved
         // has no result and may have run before the app's reply threw. It
         // is stored as interrupted, so the next turn does not tell the
@@ -3690,8 +3882,15 @@ export function chatTurnDefinition(
           (earlier && earlier.state !== "completed"
             ? await deps.streams.open(streamId, { tag: requestId })
             : undefined);
+        const text = failureText(error, false);
         open?.error(text);
-        return report({ requestId, status: "error", error: text });
+        return report(
+          { requestId, status: "error", error: own },
+          false,
+          false,
+          undefined,
+          text
+        );
       }
       if (!source) {
         writer?.close({ discard: true });
@@ -4013,7 +4212,8 @@ export function chatTurnDefinition(
       // (no provider takes a reply that ends that way), nothing stored when
       // it then holds nothing.
       const keepSoFar = async (
-        failed?: string
+        /** The failure's text, as the tabs are told it, asked for last. */
+        failed?: () => string
       ): Promise<string | undefined> => {
         // From the reply as it was before this stream: the reader has
         // already put what this stream sent into `continuing`.
@@ -4079,7 +4279,7 @@ export function chatTurnDefinition(
         );
         // A failure with nothing to keep leaves its stream errored.
         if (!keep && failed !== undefined) {
-          out.error(failed);
+          out.error(failed());
           return undefined;
         }
         return storeReply(out, keep);
@@ -4162,27 +4362,35 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
+        const own = error instanceof Error ? error.message : String(error);
+        const inBand = error instanceof InBandStreamError;
         // A reply that failed as it streamed says so, as it always has.
-        if (seen.length > 0 || error instanceof InBandStreamError) {
+        if (seen.length > 0 || inBand) {
           publish("chat:request:failed", {
             requestId,
             stage: "stream",
             messagesPersisted: true,
-            error: text
+            error: own
           });
         }
+        // What the tabs are told, as the host words it: asked for once
+        // what the reply streamed is stored, so the host's hook finds it.
+        let text: string | undefined;
+        const shown = () => (text ??= failureText(error, inBand));
         // A failed reply keeps what it streamed too, and the tabs see it
         // stored before the error frame.
-        const kept = await keepSoFar(text);
+        const kept = await keepSoFar(shown);
         return report(
           {
             requestId,
             status: "error",
-            error: text,
+            error: own,
             ...(kept && { messageId: kept })
           },
-          error instanceof InBandStreamError
+          inBand,
+          false,
+          undefined,
+          shown()
         );
       }
     }

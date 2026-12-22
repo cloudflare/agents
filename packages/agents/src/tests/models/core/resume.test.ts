@@ -41,6 +41,19 @@ function bodyOf(text: string): ReadableStream<Uint8Array> {
   });
 }
 
+/** Each chunk the stream passes on, as text, until it ends. */
+async function readChunks(
+  stream: ReadableStream<Uint8Array>
+): Promise<string[]> {
+  const chunks: string[] = [];
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return chunks;
+    chunks.push(decoder.decode(value));
+  }
+}
+
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
   let text = "";
   const reader = stream.getReader();
@@ -92,6 +105,93 @@ describe("resumableBody", () => {
 
     expect(await readAll(stream)).toBe(EVENTS.join(""));
     expect(froms).toEqual([1, 2]);
+  });
+
+  // AI Gateway splits a run's events at these, and `from` counts what it
+  // split. `\r\n\r\n` is Gemini's, and counts once, not also as its `\n\r\n`.
+  it.each(["\r\n\r\n", "\r\n\n", "\n\r\n", "\n\n", "\r\r"])(
+    "passes each event on as it completes, and resumes after it, with %j between events",
+    async (separator) => {
+      const events = ["one", "two", "three", "four"].map(
+        (word) => `data: ${word}${separator}`
+      );
+      const froms: number[] = [];
+      const stream = resumableBody({
+        initial: droppingBody([
+          events[0] ?? "",
+          events[1] ?? "",
+          (events[2] ?? "").slice(0, 7)
+        ]),
+        model: "google/gemini-4-neon",
+        async resume(from) {
+          froms.push(from);
+          return new Response(bodyOf(events.slice(from).join("")));
+        },
+        url: "test"
+      });
+
+      expect(await readChunks(stream)).toEqual([
+        events[0],
+        events[1],
+        events.slice(2).join("")
+      ]);
+      expect(froms).toEqual([2]);
+    }
+  );
+
+  it("holds back a separator split across two reads until it is whole", async () => {
+    const froms: number[] = [];
+    const events = [
+      "data: one\r\n\r\n",
+      "data: two\r\n\r\n",
+      "data: x\r\n\r\n"
+    ];
+    const stream = resumableBody({
+      initial: droppingBody([
+        "data: one\r\n\r",
+        "\ndata: two\r\n",
+        "\r\ndata: x"
+      ]),
+      model: "m",
+      async resume(from) {
+        froms.push(from);
+        return new Response(bodyOf(events.slice(from).join("")));
+      },
+      url: "test"
+    });
+
+    expect(await readChunks(stream)).toEqual(events);
+    expect(froms).toEqual([2]);
+  });
+
+  it("counts events with mixed separators, and a lone line break inside one", async () => {
+    const froms: number[] = [];
+    const events = [
+      "event: a\r\ndata: 1\r\n\r\n",
+      "data: 2\n\n",
+      "data: 3\r\r",
+      "event: b\ndata: 4\n\r\n",
+      "data: 5\r\n\n",
+      "event: c\r\ndata: 6\r\n\r\n"
+    ];
+    const stream = resumableBody({
+      // Five whole events in one read, then the start of the sixth.
+      initial: droppingBody([
+        events.slice(0, 5).join("") + "event: c\r\ndata: 6\r\n"
+      ]),
+      model: "m",
+      async resume(from) {
+        froms.push(from);
+        return new Response(bodyOf(events.slice(from).join("")));
+      },
+      url: "test"
+    });
+
+    expect(await readChunks(stream)).toEqual([
+      events.slice(0, 5).join(""),
+      events[5]
+    ]);
+    expect(froms).toEqual([5]);
   });
 
   it("errors with CloudflareAIError once the gateway no longer holds the run", async () => {

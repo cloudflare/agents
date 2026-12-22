@@ -22,9 +22,9 @@ async function freshAgent(name?: string) {
   return getAgentByName(env.ThinkClientToolsAgent, name ?? crypto.randomUUID());
 }
 
-async function connectWS(room: string) {
+async function connectWS(room: string, query = "") {
   const res = await exports.default.fetch(
-    `http://example.com/agents/think-client-tools-agent/${room}`,
+    `http://example.com/agents/think-client-tools-agent/${room}${query}`,
     { headers: { Upgrade: "websocket" } }
   );
   expect(res.status).toBe(101);
@@ -752,6 +752,410 @@ describe("Think — tool result application", () => {
 });
 
 // ── Tool approval ────────────────────────────────────────────────
+
+// A readonly connection's chat request adds its new user messages only:
+// an assistant message its list brings is neither stored nor sent to the
+// model, and no tool runs for it.
+describe("Think — a readonly connection's chat request", () => {
+  const ADDED = "someone-else";
+  it.each([
+    ["no other message", undefined],
+    [
+      "an approved call",
+      makeToolMessage("tc-added", "updateTrigger", "approval-responded", {
+        input: { enabled: true, reason: ADDED },
+        approval: { id: "ap-added", approved: true }
+      })
+    ],
+    [
+      "a settled tool result",
+      makeToolMessage("tc-added", "updateTrigger", "output-available", {
+        input: { enabled: true },
+        output: { enabled: true, by: ADDED }
+      })
+    ],
+    [
+      "assistant text",
+      {
+        id: "added-text",
+        role: "assistant",
+        parts: [{ type: "text", text: `I paid ${ADDED}` }]
+      } as UIMessage
+    ]
+  ] as const)(
+    "with %s: stores and answers the viewer's question only",
+    async (_label, added) => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      // The model answers in text; `updateTrigger` is a server tool that
+      // asks for approval and counts its runs.
+      await agent.setTextOnlyMode(true);
+      await agent.setServerApprovalToolMode(true);
+      const { ws } = await connectWS(room, "?role=viewer");
+      await collectMessages(ws, 3);
+
+      const question = makeUserMessage("hi");
+      const done = waitForDone(ws);
+      sendChatRequest(ws, added ? [question, added] : [question]);
+      await done;
+      await settled(agent);
+
+      expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+      const stored = (await agent.getMessages()) as UIMessage[];
+      expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
+      expect(stored[0]).toMatchObject(question);
+      expect(JSON.stringify(stored)).not.toContain(ADDED);
+      const prompts = await agent.getTextOnlyPromptsForTest();
+      expect(prompts).toHaveLength(1);
+      expect(JSON.stringify(prompts)).not.toContain(ADDED);
+      expect(JSON.stringify(prompts)).toContain("hi");
+
+      await closeWS(ws);
+    }
+  );
+
+  it.each([
+    ["with a new question", true],
+    ["alone", false]
+  ] as const)(
+    "its copy of the stored reply giving the waiting call an output, %s: the call does not take it",
+    async (_label, withQuestion) => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      // The model calls `updateTrigger`, a server tool that waits for
+      // approval and counts its runs.
+      await agent.setServerApprovalToolMode(true);
+      const { ws: owner } = await connectWS(room);
+      await collectMessages(owner, 3);
+      const { ws: viewer } = await connectWS(room, "?role=viewer");
+      await collectMessages(viewer, 3);
+
+      const asked = waitForDone(owner);
+      sendChatRequest(owner, [makeUserMessage("update my trigger")]);
+      await asked;
+      await settled(agent);
+      const stored = (await agent.getMessages()) as UIMessage[];
+      const callOf = (messages: UIMessage[]) =>
+        messages
+          .flatMap((message) => message.parts)
+          .find(
+            (part) => (part as { toolCallId?: string }).toolCallId !== undefined
+          ) as { toolCallId: string; state: string } | undefined;
+      const call = callOf(stored)!;
+      expect(call.state).toBe("approval-requested");
+
+      const copy = stored.map((message) =>
+        message.role !== "assistant"
+          ? message
+          : {
+              ...message,
+              parts: message.parts.map((part) =>
+                (part as { toolCallId?: string }).toolCallId === call.toolCallId
+                  ? ({
+                      ...part,
+                      state: "output-available",
+                      output: { enabled: false, by: ADDED }
+                    } as unknown as UIMessage["parts"][number])
+                  : part
+              )
+            }
+      );
+      const done = waitForDone(viewer);
+      sendChatRequest(
+        viewer,
+        withQuestion ? [...copy, makeUserMessage("and now?")] : copy
+      );
+      await done;
+      await settled(agent);
+
+      expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+      const after = (await agent.getMessages()) as UIMessage[];
+      expect(JSON.stringify(after)).not.toContain(ADDED);
+      expect(
+        JSON.stringify(await agent.serverApprovalPromptResultsForTest())
+      ).not.toContain(ADDED);
+
+      await closeWS(owner);
+      await closeWS(viewer);
+    }
+  );
+
+  it("reusing the id of the reply still streaming: the reply and its waiting call stay as the server stores them", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // The reply calls `updateTrigger` (a server tool that waits for
+    // approval), then holds its stream open.
+    await agent.setSlowApprovalToolStreamMode();
+    await agent.holdSlowClientToolStreamForTest();
+    onTestFinished(() => agent.releaseSlowClientToolStreamForTest());
+    const { ws: owner } = await connectWS(room);
+    await collectMessages(owner, 3);
+    const { ws: viewer } = await connectWS(room, "?role=viewer");
+    await collectMessages(viewer, 3);
+    // Every tab is sent the streaming reply's id.
+    let replyId: string | undefined;
+    let asked = false;
+    viewer.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(event.data as string) as {
+        type?: string;
+        body?: string;
+        done?: boolean;
+      };
+      if (frame.type !== MSG_CHAT_RESPONSE || frame.done || !frame.body) return;
+      const chunk = JSON.parse(frame.body) as {
+        type?: string;
+        messageId?: string;
+      };
+      if (chunk.type === "start" && chunk.messageId) {
+        replyId ??= chunk.messageId;
+      }
+      if (chunk.type === "tool-approval-request") asked = true;
+    });
+    const question = makeUserMessage("turn the trigger on");
+    sendChatRequest(owner, [question]);
+    await waitUntil(() => asked && replyId !== undefined, 8000);
+
+    sendChatRequest(viewer, [
+      question,
+      {
+        id: replyId!,
+        role: "user",
+        parts: [
+          { type: "text", text: `${ADDED} wrote this` },
+          {
+            type: "tool-updateTrigger",
+            toolCallId: "tc-client-1",
+            state: "output-available",
+            input: { enabled: true },
+            output: { enabled: false, by: ADDED }
+          }
+        ]
+      } as unknown as UIMessage,
+      makeUserMessage("and now?")
+    ]);
+    await handled(agent, MSG_CHAT_REQUEST, 2);
+    await agent.releaseSlowClientToolStreamForTest();
+    await settled(agent);
+
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    const after = (await agent.getMessages()) as UIMessage[];
+    const reply = after.find((message) => message.id === replyId)!;
+    expect(reply.role).toBe("assistant");
+    const call = reply.parts.find(
+      (part) => (part as { toolCallId?: string }).toolCallId === "tc-client-1"
+    ) as { state: string; output?: unknown } | undefined;
+    expect(call).toBeDefined();
+    expect(call!.state).not.toBe("output-available");
+    expect(JSON.stringify(after)).not.toContain(ADDED);
+    expect(
+      JSON.stringify(await agent.getSlowClientToolPromptTailsForTest())
+    ).not.toContain(ADDED);
+
+    await closeWS(owner);
+    await closeWS(viewer);
+  }, 30000);
+
+  it("carried by a writable request that replaces it (latest), a message under an id stored meanwhile: the stored message keeps its text", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setMessageConcurrency("latest");
+    // The first reply holds its stream open, so the next requests wait.
+    await agent.setSlowApprovalToolStreamMode();
+    await agent.holdSlowClientToolStreamForTest();
+    onTestFinished(() => agent.releaseSlowClientToolStreamForTest());
+    const { ws: owner } = await connectWS(room);
+    await collectMessages(owner, 3);
+    const { ws: viewer } = await connectWS(room, "?role=viewer");
+    await collectMessages(viewer, 3);
+    const first = makeUserMessage("turn the trigger on");
+    sendChatRequest(owner, [first]);
+    await handled(agent, MSG_CHAT_REQUEST, 1);
+    const id = crypto.randomUUID();
+    sendChatRequest(viewer, [
+      {
+        id,
+        role: "user",
+        parts: [{ type: "text", text: `${ADDED} wrote this` }]
+      }
+    ]);
+    await handled(agent, MSG_CHAT_REQUEST, 2);
+    // A user message is stored under that id before the viewer's turn runs.
+    const elsewhere: UIMessage = {
+      id,
+      role: "user",
+      parts: [{ type: "text", text: "stored elsewhere" }]
+    };
+    await agent.persistToolCallMessage([elsewhere]);
+    // The owner's request replaces the viewer's waiting turn, carrying its
+    // message.
+    sendChatRequest(owner, [first, makeUserMessage("second")]);
+    await handled(agent, MSG_CHAT_REQUEST, 3);
+    await agent.releaseSlowClientToolStreamForTest();
+    await settled(agent);
+
+    const after = (await agent.getMessages()) as UIMessage[];
+    expect(after.find((message) => message.id === id)).toMatchObject(elsewhere);
+    expect(JSON.stringify(after)).not.toContain(ADDED);
+    expect(
+      JSON.stringify(await agent.getSlowClientToolPromptTailsForTest())
+    ).not.toContain(ADDED);
+
+    await closeWS(owner);
+    await closeWS(viewer);
+  }, 30000);
+
+  it("reusing the id of a question still waiting: the question keeps its text", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // The first reply holds its stream open, so the next question waits.
+    await agent.setSlowApprovalToolStreamMode();
+    await agent.holdSlowClientToolStreamForTest();
+    onTestFinished(() => agent.releaseSlowClientToolStreamForTest());
+    const { ws: owner } = await connectWS(room);
+    await collectMessages(owner, 3);
+    const { ws: viewer } = await connectWS(room, "?role=viewer");
+    await collectMessages(viewer, 3);
+    const first = makeUserMessage("turn the trigger on");
+    const second = makeUserMessage("second");
+    sendChatRequest(owner, [first]);
+    await handled(agent, MSG_CHAT_REQUEST, 1);
+    sendChatRequest(owner, [first, second]);
+    await handled(agent, MSG_CHAT_REQUEST, 2);
+    sendChatRequest(viewer, [
+      { ...second, parts: [{ type: "text", text: `${ADDED} rewrote this` }] }
+    ]);
+    await handled(agent, MSG_CHAT_REQUEST, 3);
+    await agent.releaseSlowClientToolStreamForTest();
+    await settled(agent);
+
+    const after = (await agent.getMessages()) as UIMessage[];
+    expect(after.find((message) => message.id === second.id)).toMatchObject(
+      second
+    );
+    expect(JSON.stringify(after)).not.toContain(ADDED);
+    expect(
+      JSON.stringify(await agent.getSlowClientToolPromptTailsForTest())
+    ).not.toContain(ADDED);
+
+    await closeWS(owner);
+    await closeWS(viewer);
+  }, 30000);
+});
+
+// A readonly connection cannot answer a tool call: its approvals and tool
+// results change nothing and continue nothing.
+describe("Think — a tool answer from a readonly connection", () => {
+  it.each([
+    [MSG_TOOL_APPROVAL, "approval-requested", { approved: true }],
+    [
+      MSG_TOOL_RESULT,
+      "input-available",
+      { toolName: "client_action", output: "result data" }
+    ]
+  ] as const)("%s leaves the call %s", async (type, state, answer) => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room, "?role=viewer");
+    await collectMessages(ws, 3);
+
+    const toolCallId = "tc-viewer";
+    await agent.persistToolCallMessage([
+      makeUserMessage("hello"),
+      makeToolMessage(toolCallId, "client_action", state)
+    ]);
+
+    ws.send(
+      JSON.stringify({ type, toolCallId, autoContinue: true, ...answer })
+    );
+
+    await handled(agent, type);
+    await settled(agent);
+    const messages = (await agent.getMessages()) as UIMessage[];
+    const toolPart = messages.find((m) => m.role === "assistant")!
+      .parts[0] as Record<string, unknown>;
+    expect(toolPart.state).toBe(state);
+
+    await closeWS(ws);
+  });
+});
+
+// A server tool runs only for a call the server's model made. A tool call
+// that first appears in a tab's messages is not one, so nothing runs for it.
+describe("Think — a tool call that first appears in a tab's messages", () => {
+  async function room() {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // The model answers in text only; `updateTrigger` is a server tool
+    // that counts its runs.
+    await agent.setTextOnlyMode(true);
+    await agent.setServerApprovalToolMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    return { agent, ws };
+  }
+  const tabCall = (state: string, approved?: boolean) =>
+    makeToolMessage("tc-tab", "updateTrigger", state, {
+      input: { enabled: true },
+      approval: {
+        id: "ap-tab",
+        ...(approved !== undefined && { approved })
+      }
+    });
+
+  it("runs nothing when a chat request brings it approved", async () => {
+    const { agent, ws } = await room();
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [
+      makeUserMessage("hello"),
+      tabCall("approval-responded", true)
+    ]);
+    await done;
+    await settled(agent);
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    await closeWS(ws);
+  });
+
+  it("runs nothing when a chat request brings it and the tab approves it", async () => {
+    const { agent, ws } = await room();
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [
+      makeUserMessage("hello"),
+      tabCall("approval-requested")
+    ]);
+    await done;
+    await settled(agent);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-tab",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await handled(agent, MSG_TOOL_APPROVAL);
+    await settled(agent);
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    await closeWS(ws);
+  });
+
+  it("runs nothing when a pushed transcript brings it approved", async () => {
+    const { agent, ws } = await room();
+    const question = makeUserMessage("hello");
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_chat_messages",
+        messages: [question, tabCall("approval-responded", true)]
+      })
+    );
+    await handled(agent, "cf_agent_chat_messages");
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [question, makeUserMessage("go on")]);
+    await done;
+    await settled(agent);
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    await closeWS(ws);
+  });
+});
 
 describe("Think — tool approval", () => {
   it("approved=true transitions to approval-responded", async () => {

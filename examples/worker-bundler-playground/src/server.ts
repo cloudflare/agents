@@ -474,7 +474,7 @@ const PREVIEW_SW = [
 ].join("");
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env) {
     const url = new URL(request.url);
     const match = url.pathname.match(/^\/preview\/([^/]+)(\/.*)?$/);
     if (match) {

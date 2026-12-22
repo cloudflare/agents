@@ -1,6 +1,6 @@
 {
   "name": "@cloudflare/agent-think",
-  "version": "0.0.23",
+  "version": "0.0.31",
   "private": true,
   "type": "module",
   "description": "Think agent that reproduces and fixes cloudflare/agents GitHub issues in a container-backed Workspace. Invoked as `@agent-think repro|pr` via the gh-app webhook service; streams a live thread UI and reports back on the issue.",
@@ -33,15 +33,15 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.10.2",
+    "@cloudflare/vitest-plugin": "1.13.2",
     "@types/node": "^26.0.1",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
     "msw": "^2.7.0",
     "typescript": "^6.0.3",
-    "vite": "^8.1.6",
+    "vite": "^8.1.7",
     "vitest": "4.1.11",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.176.2"
   }
 }

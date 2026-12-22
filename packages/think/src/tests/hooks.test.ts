@@ -1922,6 +1922,91 @@ describe("Think — streaming tool preservation", () => {
     expect((await agent.echoConnectionForTest()).ran).toBeUndefined();
   });
 
+  // A tool runs for the socket that asked, not another that uses the same
+  // `_pk` (it is client-supplied), and a readonly viewer's tool stays
+  // readonly after the viewer closes.
+  describe("a tool's connection", () => {
+    async function askerTurn(options: {
+      role: "viewer" | "member";
+      otherPk?: string;
+      askerLeaves: boolean;
+    }) {
+      const room = `asker-tool-${crypto.randomUUID()}`;
+      const agent = await freshToolAgent(room);
+      await agent.setEchoExecuteMode("async-generator");
+      await agent.setEchoWritesStateForTest();
+      await agent.holdTurnForTest();
+      const asker = await connectWS(
+        "ThinkToolsTestAgent",
+        `${room}?_pk=shared-tab&role=${options.role}`
+      );
+      const other =
+        options.otherPk === undefined
+          ? undefined
+          : await connectWS(
+              "ThinkToolsTestAgent",
+              `${room}?_pk=${options.otherPk}&role=member`
+            );
+      sendChatRequest(asker, "call echo");
+      await vi.waitFor(
+        async () => expect(await agent.turnHeldForTest()).toBe(true),
+        { timeout: 10_000, interval: 20 }
+      );
+      if (options.askerLeaves) {
+        await closeWS(asker);
+        await vi.waitFor(
+          async () =>
+            expect((await agent.echoConnectionForTest()).open).toHaveLength(
+              other ? 1 : 0
+            ),
+          { timeout: 10_000, interval: 20 }
+        );
+      }
+      await agent.releaseTurnForTest();
+      await vi.waitFor(
+        async () => expect(await agent.echoCallerForTest()).toBeDefined(),
+        { timeout: 10_000, interval: 20 }
+      );
+      const caller = await agent.echoCallerForTest();
+      if (!options.askerLeaves) await closeWS(asker);
+      if (other) await closeWS(other);
+      return caller;
+    }
+
+    it("stays readonly once the readonly viewer that asked has closed", async () => {
+      expect(await askerTurn({ role: "viewer", askerLeaves: true })).toEqual({
+        connection: null,
+        setState: "blocked: Connection is readonly"
+      });
+    });
+
+    it.each([
+      ["while both are open", false],
+      ["after the viewer has closed", true]
+    ])(
+      "is never a writable socket that shares the viewer's _pk, %s",
+      async (_when, askerLeaves) => {
+        expect(
+          await askerTurn({
+            role: "viewer",
+            otherPk: "shared-tab",
+            askerLeaves
+          })
+        ).toEqual({
+          connection: askerLeaves ? null : "readonly",
+          setState: "blocked: Connection is readonly"
+        });
+      }
+    );
+
+    it("can still write state once a writable member that asked has closed", async () => {
+      expect(await askerTurn({ role: "member", askerLeaves: true })).toEqual({
+        connection: null,
+        setState: "ok"
+      });
+    });
+  });
+
   it("runs a promised generator's body with the tab's connection in a tab's turn", async () => {
     const room = `promised-iterable-connection-${crypto.randomUUID()}`;
     const agent = await freshToolAgent(room);

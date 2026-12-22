@@ -19,28 +19,27 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  LiveViewAgent: bindings.durableObject({
-    worker,
-    exportName: "LiveViewAgent"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  }),
-  // Live View URLs are minted by the real Browser Run service, so the browser
-  // binding runs in remote mode even during local `vite dev`.
-  BROWSER: bindings.browser({
-    dev: {
-      remote: true
-    }
-  }),
-  LOADER: bindings.workerLoader()
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      LiveViewAgent: bindings.durableObject({
+        worker,
+        exportName: "LiveViewAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      }),
+      // Live View URLs are minted by the real Browser Run service, so the browser
+      // binding runs in remote mode even during local `vite dev`.
+      BROWSER: bindings.browser({
+        dev: {
+          remote: true
+        }
+      }),
+      LOADER: bindings.workerLoader()
+    }
+  }
 });

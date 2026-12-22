@@ -156,6 +156,7 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 ## Operations
 
 - [Configuration](./configuration.md) - `cloudflare.config.ts` setup, types, secrets, and deployment
+- [Trace your first agent turn](./getting-started-with-tracing.md) - Configure an OTLP binding and find your first trace in the dashboard
 - [Observability](./observability.md) - Monitoring and tracing agent activity
 - [Cross-Domain Authentication](./cross-domain-authentication.md) - Auth across different domains
 - TODO: [Securing your Agents](./securing-agents.md) - Authentication, authorization, and access control
@@ -167,6 +168,7 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 
 - [Migration to AI SDK v5](./migration-to-ai-sdk-v5.md)
 - [Migration to AI SDK v6](./migration-to-ai-sdk-v6.md)
+- [Migration to OTLP tracing](./migration-to-otlp-tracing.md)
 
 ## Reference
 

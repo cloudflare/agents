@@ -25,7 +25,7 @@
  *   - `onError(error)` — agent-level failures (scheduled callback dispatch,
  *     scheduled task execution) that never reach a chat turn.
  * Both are logged as one structured JSON line (`"kind":"deploy-churn"`) so they
- * are queryable via `wrangler tail` / the Workers Observability MCP server, and
+ * are queryable via `cf observability tail` / the Workers Observability MCP server, and
  * persisted to storage so the orchestrator can read them over RPC.
  */
 import { Think } from "@cloudflare/think";

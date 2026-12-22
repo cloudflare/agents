@@ -367,6 +367,7 @@ type ChatErrorSeen = {
   messagesPersisted?: boolean;
   thrown?: boolean;
   statusCode?: number;
+  classification?: string;
 };
 
 export class ThinkActionsAgent extends Think {
@@ -459,7 +460,12 @@ export class ThinkActionsAgent extends Think {
 
   override onChatError(
     error: unknown,
-    ctx?: { stage?: string; requestId?: string; messagesPersisted?: boolean }
+    ctx?: {
+      stage?: string;
+      requestId?: string;
+      messagesPersisted?: boolean;
+      classification?: string;
+    }
   ): unknown {
     this.#chatErrors.push({
       error: error instanceof Error ? error.message : String(error),
@@ -468,14 +474,54 @@ export class ThinkActionsAgent extends Think {
       messagesPersisted: ctx?.messagesPersisted,
       // Whether the hook was handed the object the model threw.
       thrown: error === lastProviderError,
-      statusCode: (error as { statusCode?: number } | null)?.statusCode
+      statusCode: (error as { statusCode?: number } | null)?.statusCode,
+      classification: ctx?.classification
     });
-    // Asked to: the app says the error in its own words.
-    return this.ctx.storage.kv.get<boolean>("test:reword-errors")
-      ? new Error(
-          `the app says: ${error instanceof Error ? error.message : String(error)}`
-        )
-      : error;
+    // What the stored transcript held when the hook ran.
+    this.#historyAtChatError = this.session.getHistory() as Promise<
+      UIMessage[]
+    >;
+    // Asked to: the app says the error in its own words, or in the words
+    // it was given.
+    const reword = this.ctx.storage.kv.get<boolean | string>(
+      "test:reword-errors"
+    );
+    return typeof reword === "string"
+      ? new Error(reword)
+      : reword
+        ? new Error(
+            `the app says: ${error instanceof Error ? error.message : String(error)}`
+          )
+        : error;
+  }
+
+  #historyAtChatError: Promise<UIMessage[]> | undefined;
+
+  /** The assistant texts the stored transcript held when `onChatError` last ran. */
+  async assistantTextsAtChatErrorForTest(): Promise<string[] | undefined> {
+    const history = await this.#historyAtChatError;
+    return history
+      ?.filter((message) => message.role === "assistant")
+      .map((message) =>
+        message.parts
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("")
+      );
+  }
+
+  #declineRecovery = false;
+
+  /** From now on, `onChatRecovery` declines to recover a turn. */
+  declineRecoveryForTest(): void {
+    this.#declineRecovery = true;
+  }
+
+  protected override async onChatRecovery(
+    ctx: Parameters<Think["onChatRecovery"]>[0]
+  ): ReturnType<Think["onChatRecovery"]> {
+    return this.#declineRecovery
+      ? { continue: false }
+      : super.onChatRecovery(ctx);
   }
 
   #chatResponses: { status: string; error?: string }[] = [];
@@ -561,9 +607,12 @@ export class ThinkActionsAgent extends Think {
     this.chatStreamStallTimeoutMs = stallMs;
   }
 
-  /** From now on, `onChatError` returns the error in the app's words. */
-  rewordErrorsForTest(): void {
-    this.ctx.storage.kv.put("test:reword-errors", true);
+  /**
+   * From now on, `onChatError` returns the error in the app's words, or an
+   * error that says `as`.
+   */
+  rewordErrorsForTest(as?: string): void {
+    this.ctx.storage.kv.put("test:reword-errors", as ?? true);
   }
 
   /** What `onChatError` was called with, in this isolate. */
@@ -1241,7 +1290,9 @@ export class ThinkActionsAgent extends Think {
   }
 
   /** From now on, the app's classifyChatError names every error `as`. */
-  classifyErrorsAsForTest(as: "fatal" | "transient" | "rate_limit"): void {
+  classifyErrorsAsForTest(
+    as: "fatal" | "transient" | "rate_limit" | "context_overflow"
+  ): void {
     this.classifyChatError = () => as;
   }
 

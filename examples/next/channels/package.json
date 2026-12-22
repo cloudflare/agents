@@ -5,7 +5,7 @@
   "type": "module",
   "version": "0.0.0",
   "scripts": {
-    "start": "vite dev",
+    "start": "cf dev",
     "deploy": "cf deploy",
     "types": "cf workers types --no-include-runtime",
     "tui": "node src/ai-sdk-tui.ts",
@@ -13,11 +13,11 @@
   },
   "dependencies": {
     "@cloudflare/kumo": "^2.6.0",
-    "@earendil-works/chord": "~1.8.0",
-    "@earendil-works/pi-ai": "~1.8.0",
-    "@earendil-works/pi-durable": "~1.8.0",
-    "@earendil-works/pi-schema": "~1.8.0",
-    "@earendil-works/pi-telemetry": "~1.8.0",
+    "@earendil-works/chord": "~1.11.0",
+    "@earendil-works/pi-ai": "~1.11.0",
+    "@earendil-works/pi-durable": "~1.11.0",
+    "@earendil-works/pi-schema": "~1.11.0",
+    "@earendil-works/pi-telemetry": "~1.11.0",
     "agents": "*",
     "ai": "^7.0.0",
     "react": "^19.2.7",
@@ -27,16 +27,16 @@
   },
   "devDependencies": {
     "@ai-sdk/tui": "1.0.188",
-    "@cloudflare/vite-plugin": "2.0.1",
+    "@cloudflare/vite-plugin": "2.2.2",
     "@cloudflare/workers-types": "^5.20261014.1",
     "@tailwindcss/vite": "^4",
     "@types/node": "^26.0.1",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
-    "cf": "1.0.0",
+    "cf": "1.3.0",
     "tailwindcss": "^4.3.2",
     "typescript": "^6.0.3",
-    "vite": "^8.1.6"
+    "vite": "^8.1.7"
   }
 }

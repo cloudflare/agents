@@ -2,17 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   byteLength,
   Exporter,
-  MAX_PENDING_BYTES,
-  MAX_REQUEST_BYTES,
+  MAX_HELD_BYTES,
   memoryExporter,
   newTraceId,
-  SCOPE,
   serializeRequest,
   SpanKind,
   type OTLPSink,
   type OTLPTraceRequest,
   type TracingWarning
-} from "../otlp";
+} from "../../otlp/otlp";
+import { SCOPE } from "../scope";
+import { deferred } from "../../../tests/observability/recording-tracer";
 
 /** A sink that answers with `respond` and keeps what it's sent, as `memoryExporter()` does. */
 function sink(
@@ -38,6 +38,8 @@ function exporterWith(
   const exporter = new Exporter({
     sink: target,
     warn: (warning) => void warnings.push(warning),
+    serviceName: "pi",
+    scope: SCOPE,
     ...options
   });
   return { exporter, warnings };
@@ -164,13 +166,13 @@ describe("Exporter", () => {
     const { target, memory, bytes } = sink();
     const { exporter } = exporterWith(target);
     const content = "x".repeat(28 * 1024);
-    // As many as the queue holds at once: 80 spans of about 258 KB each, as estimated.
+    // Twelve of these spans fit per MiB batch.
     for (let i = 0; i < 80; i++)
       endSpan(exporter, "chat m", { a: content, b: content, c: content });
     await exporter.flush();
     expect(memory.spans()).toHaveLength(80);
-    expect(bytes.length).toBeGreaterThan(1);
-    for (const size of bytes) expect(size).toBeLessThan(MAX_REQUEST_BYTES);
+    expect(bytes).toHaveLength(7);
+    for (const size of bytes) expect(size).toBeLessThanOrEqual(1024 * 1024);
   });
 
   it("splits a request whose JSON is over the limit, and drops a span over it alone", async () => {
@@ -198,19 +200,65 @@ describe("Exporter", () => {
   it("holds a bounded queue: past it, the oldest spans are dropped and reported", async () => {
     const { target, memory } = sink();
     const { exporter, warnings } = exporterWith(target);
-    // Each estimated at about 3 MB: nine are more than the queue holds, eight aren't.
-    const content = "x".repeat(1_000_000);
-    expect(MAX_PENDING_BYTES).toBeGreaterThan(8 * 3_001_000);
-    expect(MAX_PENDING_BYTES).toBeLessThan(9 * 3_000_000);
-    for (let i = 0; i < 9; i++) endSpan(exporter, `span ${i}`, { a: content });
+    const content = "x".repeat(MAX_HELD_BYTES / 12 - 1000);
+    for (let i = 0; i < 13; i++) endSpan(exporter, `span ${i}`, { a: content });
     await exporter.flush();
     expect(memory.spans().map((span) => span.name)).toStrictEqual(
-      Array.from({ length: 8 }, (_, i) => `span ${i + 1}`)
+      Array.from({ length: 12 }, (_, i) => `span ${i + 1}`)
     );
     expect(warnings).toMatchObject([
-      { name: "spans_dropped", fields: { dropped: 1, pending: 8 } }
+      { name: "spans_dropped", fields: { dropped: 1, pending: 12 } }
     ]);
     expect(warnings[0]?.fields.trace_ids).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("charges active batches and reuses the first slot to settle", async () => {
+    const gates = Array.from({ length: 4 }, () => deferred<Response>());
+    const fifth = deferred();
+    let calls = 0;
+    const { target, memory } = sink(() => {
+      const gate = gates[calls++];
+      if (gate) return gate.promise;
+      fifth.resolve();
+      return new Response(null);
+    });
+    const { exporter, warnings } = exporterWith(target);
+    const large = "x".repeat(2_650_000);
+    for (let i = 0; i < 4; i++) endSpan(exporter, "active " + i, { large });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBe(4);
+    endSpan(exporter, "waiting", { text: "x".repeat(1_100_000) });
+    endSpan(exporter, "too much", { large });
+    const flushed = exporter.flush();
+    gates[2]!.resolve(new Response(null, { status: 503 }));
+    await fifth.promise;
+    expect(memory.spans().at(-1)?.name).toBe("waiting");
+    for (const gate of gates) gate.resolve(new Response(null));
+    await flushed;
+    expect(warnings.map((w) => w.name)).toEqual([
+      "spans_dropped",
+      "export_failed"
+    ]);
+    endSpan(exporter, "recovered", { large });
+    await exporter.flush();
+    expect(memory.spans().at(-1)?.name).toBe("recovered");
+  });
+
+  it("does not replace hung requests after timeout until the sink releases a slot", async () => {
+    const gate = deferred<Response>();
+    const { target, memory } = sink(() => gate.promise);
+    const { exporter, warnings } = exporterWith(target, { timeoutMs: 20 });
+    const payload = "x".repeat(1_100_000);
+    for (let i = 0; i < 5; i++) endSpan(exporter, "blocked " + i, { payload });
+    await exporter.flush();
+    expect(memory.spans()).toHaveLength(4);
+    expect(warnings.filter((w) => w.name === "export_failed")).toHaveLength(4);
+    expect(warnings.at(-1)?.name).toBe("spans_dropped");
+    gate.resolve(new Response(null));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    endSpan(exporter, "recovered");
+    await exporter.flush();
+    expect(memory.spans()).toHaveLength(5);
   });
 
   it("sends spans that end while a request is finishing", async () => {

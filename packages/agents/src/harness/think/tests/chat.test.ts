@@ -262,18 +262,15 @@ describe("ThinkChat", () => {
     expect((await stub.messages()).at(-1)).toBe(
       "assistant: [ask output-available] tool said: because"
     );
-    // The continuation's setup span is named as the turn the tab's answer
-    // started (the host is told what started it), not as a programmatic
-    // turn: the first setup is the request's.
-    const setups = (
-      JSON.parse(await stub.spans()) as {
-        name?: string;
-        attributes: Record<string, unknown>;
-      }[]
-    )
-      .filter((span) => span.name === "prepare_agent")
-      .map((span) => span.attributes["cloudflare.agents.turn.trigger"]);
-    expect(setups).toEqual(["programmatic", "auto-continuation"]);
+    const spans = JSON.parse(await stub.spans()) as {
+      operation?: string;
+      attributes: Record<string, unknown>;
+    }[];
+    expect(
+      spans
+        .filter((s) => s.operation === "invoke_agent")
+        .map((s) => s.attributes["cloudflare.agents.turn.trigger"])
+    ).toEqual(["programmatic", "auto-continuation"]);
     client.close();
   });
 

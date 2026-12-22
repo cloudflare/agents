@@ -775,6 +775,24 @@ export class CounterSubAgent extends Agent {
     return { held, released: false };
   }
 
+  /** Whether this sub-agent still holds its root's channel once emptied. */
+  async holdsRootChannelAfterEmptyForTest(
+    rootClassName: string
+  ): Promise<{ before: boolean; after: boolean }> {
+    // SAFETY: the test reads the Agent's own sub-agent capability.
+    const own = (
+      this as unknown as {
+        _dynamicAgents: {
+          holdsRootChannel(): boolean;
+          emptyStorage(rootClassName: string): Promise<void>;
+        };
+      }
+    )._dynamicAgents;
+    const before = own.holdsRootChannel();
+    await own.emptyStorage(rootClassName);
+    return { before, after: own.holdsRootChannel() };
+  }
+
   async tryKeepAlive(): Promise<string> {
     try {
       const dispose = await this.keepAlive();
@@ -2306,7 +2324,7 @@ export class TestSubAgentParent extends Agent {
    */
   /**
    * Start a never-ending alarm run in a facet and, after its dispatch
-   * budget passed, report the root's alarm: it must stay within 5 s, so a
+   * budget passed, report the root's alarm: it must stay within 10 s, so a
    * reset of the tree is noticed in seconds (#2847).
    */
   async subAgentRootAlarmDuringLongRun(
@@ -3268,6 +3286,14 @@ export class TestSubAgentParent extends Agent {
     const { held, released } = await child.rootChannelReleasedForTest();
     // Its next call to the root, made with no channel, still arrives.
     return { held, released, after: await child.tryKeepAlive() };
+  }
+
+  async subAgentHoldsRootChannelAfterEmptyForTest(
+    subAgentName: string
+  ): Promise<{ before: boolean; after: boolean }> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.tryKeepAlive();
+    return child.holdsRootChannelAfterEmptyForTest(this.constructor.name);
   }
 
   async subAgentTryKeepAlive(subAgentName: string): Promise<string> {

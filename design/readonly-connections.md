@@ -36,7 +36,7 @@ RPC errors from blocked callables surface as rejected promises from `agent.call(
 
 ## How enforcement works
 
-Readonly is enforced in two places:
+Readonly is enforced in four places:
 
 ### 1. Client-side `setState()` — in the message handler
 
@@ -51,6 +51,14 @@ When a `@callable()` method calls `this.setState()`, the public `setState()` met
 The error propagates through the RPC handler's try/catch and is sent back as an RPC error response (`{ success: false, error: "Connection is readonly" }`).
 
 This path handles: any `@callable()` that calls `this.setState()` internally.
+
+### 3. Chat tool answers — in the chat dispatch
+
+The shared chat dispatch (`chatDispatch` in `packages/agents/src/chat/chat-functions.ts`), which `AIChatAgent` and Think run before the base `onMessage`, ignores a `tool-result` or `tool-approval` frame from a readonly connection: the call is not settled and no continuation starts, as for an answer to a call that has gone. `AIChatAgent` likewise ignores a transcript (`cf_agent_chat_messages`) a readonly connection pushes, so a pushed copy cannot settle a call either. A chat request from a readonly connection adds only its new user messages. In `acceptChatRequest`, every other message in its list is replaced by the stored message of that id, or left out when the chat does not hold one, and its new user messages lose their tool parts (`tool-*`, `dynamic-tool`). A message can be stored after the request arrives and before its turn starts (the reply that was streaming, a question queued before it), so the check runs again when a message is stored. The check follows the message, not the run, because a request that replaces waiting turns (`messageConcurrency` `"latest"`, `"merge"`, debounce) carries their messages into its own run. `submitTurn` records in the run's input (the `@internal` `addOnly` field of `ChatTurnInput`, beside the `messages` it names) the ids of the messages a readonly connection brought, its own and those carried from the turns it replaces. The list lives in the input rather than the run's metadata, whose cap is smaller, so a turn that carries a long list is no more likely to be refused than one that carries the messages themselves. A readonly run recorded before the list existed counts all its messages. `incoming()` in `chatTurnDefinition` skips such a message when the chat holds its id, and Think's harness rewrites no stored message from one. A readonly request carries a waiting turn's messages over its own of the same id; when that leaves out the message it named as its question, the turn answers at the end of the chat. So does a turn whose question is a readonly connection's message under an id the chat held when the turn started (a run checkpoint keeps that decision for later attempts, which find the question stored). A `"merge"` joins only the queued questions a readonly connection did not bring, as before; a readonly connection's message is never joined, so its text cannot reach a message stored under another id, and it stays a message of its own, after the joined one when it came later. So a readonly connection's list cannot add a reply, a tool call or a tool result, nor change a stored message, and an owner's question or edit carried through its turn is still stored and answered, with one exception under `"merge"`: an edit of a stored question that waits beside a new question in the same carried request is joined into that new question (as the merge treats carried messages on `origin/main` too), so the stored question keeps its text and the model gets the edit as part of the new question. Chat requests, stops and clears from a readonly connection are still accepted.
+
+### 4. Think approvals — in `approveExecution` and `rejectExecution`
+
+Think's client-callable `approveExecution` and `rejectExecution` check the caller as `setState()` does: the context's connection, or `readonlyCaller` once a readonly connection that started the work has closed. For a readonly caller they throw `Error("Connection is readonly")`, so a readonly connection cannot decide a waiting action or paused `execute` call. `pendingApprovals` and `pendingExecutions` stay open to it.
 
 ### Why `setState()` and not the RPC handler?
 

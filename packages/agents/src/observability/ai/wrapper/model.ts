@@ -1,12 +1,23 @@
 import { aiGatewayLogAttributes, modelCallSpan } from "../../genai/telemetry";
 import type { SemanticContext } from "../../genai/telemetry";
+
 import { writeSpanAttributes } from "../../tracing/tracer";
-import type { AgentSpan, AgentTracer } from "../../tracing/tracer";
+import type {
+  AgentSpan,
+  AgentTracer,
+  TracerLimits
+} from "../../tracing/tracer";
 import {
   captureAIGatewayLogFromModel,
   extractAIGatewayLogId
 } from "../ai-gateway";
-import { inputMessageAttributes, outputMessageAttributes } from "../content";
+import {
+  modelInputAttributes,
+  outputMessageAttributes,
+  toolDefinitionsAttributes
+} from "../content";
+import { setErrorRecording } from "../../otlp/tracing";
+import type { AISDKRecording } from "../recording";
 import {
   extractModelInfo,
   extractRequestSummary,
@@ -21,7 +32,7 @@ export function wrapModel(
   wrapLanguageModel: AISDKWrapLanguageModel | undefined,
   model: unknown,
   parentOperation: string,
-  storeMessages: boolean,
+  recording: AISDKRecording,
   context: SemanticContext,
   boundToInvocation = false
 ): unknown {
@@ -46,8 +57,9 @@ export function wrapModel(
           modelInfo,
           params,
           parentOperation,
-          storeMessages,
-          context
+          recording,
+          context,
+          tracer.limits
         );
         return tracer.withSpan(
           span.name,
@@ -55,14 +67,21 @@ export function wrapModel(
           async (modelCall) => {
             aiGatewayLog.reset();
             try {
+              setErrorRecording(modelCall, recording.errors);
               const result = await doGenerate();
+              const messages = recording.messages();
               modelCall.finish({
                 ...finishAttributesFromResult(result, {
                   aiGatewayLogId:
                     extractAIGatewayLogId(result) ?? aiGatewayLog.get(),
                   includeResponse: true
                 }),
-                ...outputMessageAttributes(result, storeMessages)
+                ...outputMessageAttributes(
+                  result,
+                  messages,
+                  tracer.limits,
+                  messages ? recording.messageOptions() : undefined
+                )
               });
               return result;
             } catch (cause: unknown) {
@@ -79,8 +98,9 @@ export function wrapModel(
           modelInfo,
           params,
           parentOperation,
-          storeMessages,
-          context
+          recording,
+          context,
+          tracer.limits
         );
         // The provider call runs INSIDE the activation callback so its work
         // (fetch subrequests, etc.) nests under the chat span; the span stays
@@ -91,6 +111,7 @@ export function wrapModel(
           async (modelCall) => {
             aiGatewayLog.reset();
             try {
+              setErrorRecording(modelCall, recording.errors);
               const startedAtMs = Date.now();
               const result = await doStream();
               return finishWhenStreamCompletes(result, modelCall, {
@@ -98,7 +119,13 @@ export function wrapModel(
                   extractAIGatewayLogId(result) ?? aiGatewayLog.get(),
                 includeAIGatewayLog: true,
                 includeResponse: true,
-                storeMessages,
+                limits: tracer.limits,
+                storeMessages: recording.newPolicy
+                  ? () => recording.messages()
+                  : recording.legacyMessages,
+                messageOptions: recording.newPolicy
+                  ? () => recording.messageOptions()
+                  : undefined,
                 startedAtMs
               });
             } catch (cause: unknown) {
@@ -130,8 +157,9 @@ function modelCallSpanForModel(
   model: ModelInfo | undefined,
   params: unknown,
   parentOperation: string,
-  storeMessages: boolean,
-  context: SemanticContext
+  recording: AISDKRecording,
+  context: SemanticContext,
+  limits?: TracerLimits
 ): ReturnType<typeof modelCallSpan> {
   const record =
     typeof params === "object" && params !== null
@@ -144,11 +172,15 @@ function modelCallSpanForModel(
     provider: model?.provider,
     request: extractRequestSummary(record, parentOperation)
   });
+  const tools = recording.tools();
   return {
     ...span,
     attributes: {
       ...span.attributes,
-      ...inputMessageAttributes(record, storeMessages)
+      ...modelInputAttributes(record, recording, limits),
+      ...toolDefinitionsAttributes(record.tools, tools !== "off", limits, {
+        namesOnly: tools === "names"
+      })
     }
   };
 }

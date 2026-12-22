@@ -23,10 +23,12 @@ type ActionsStub = {
     text: string
   ): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
-  failWithProvider503ForTest(count: number): Promise<void>;
+  failWithProvider503ForTest(count: number, message?: string): Promise<void>;
   chatOutcomesForTest(text: string | null): Promise<string[]>;
   breakMidwayForTest(count: number, how: "in band" | "throws"): Promise<void>;
-  rewordErrorsForTest(): Promise<void>;
+  rewordErrorsForTest(as?: string): Promise<void>;
+  assistantTextsAtChatErrorForTest(): Promise<string[] | undefined>;
+  declineRecoveryForTest(): Promise<void>;
   saveForTest(text: string): Promise<void>;
   chatErrorsForTest(): Promise<
     Array<{
@@ -36,11 +38,12 @@ type ActionsStub = {
       messagesPersisted?: boolean;
       thrown?: boolean;
       statusCode?: number;
+      classification?: string;
     }>
   >;
   modelCallsForTest(): Promise<number>;
   classifyErrorsAsForTest(
-    as: "fatal" | "transient" | "rate_limit"
+    as: "fatal" | "transient" | "rate_limit" | "context_overflow"
   ): Promise<void>;
   seedReleasedPauseForTest(amount: number): Promise<string>;
   charged(): Promise<number>;
@@ -1517,6 +1520,194 @@ describe("Think: what onChatError is handed when the model's call fails", () => 
       });
     }
   );
+
+  /** A tab on the agent `name`, and the frames it receives. */
+  const open = async (name: string) => {
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    const frames: Array<Record<string, unknown>> = [];
+    ws.addEventListener("message", (event) => {
+      try {
+        frames.push(JSON.parse(String(event.data)));
+      } catch {
+        // Not JSON.
+      }
+    });
+    ws.accept();
+    onTestFinished(() => ws.close());
+    return { ws, frames };
+  };
+  /** Ask "charge 5" from the tab under request `id`. */
+  const ask = (ws: WebSocket, id: string) =>
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id,
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: `u-${id}`,
+                role: "user",
+                parts: [{ type: "text", text: "charge 5" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+  const ended = (frames: Array<Record<string, unknown>>) =>
+    frames.filter(
+      (f) => f.type === "cf_agent_use_chat_response" && f.done === true
+    );
+  const bodies = (frames: Array<Record<string, unknown>>) =>
+    frames
+      .filter((f) => f.type === "cf_agent_use_chat_response" && f.error)
+      .map((f) => f.body);
+
+  it("tells a tab, live and on resume, what onChatError returned, not the provider's text", async () => {
+    const name = crypto.randomUUID();
+    const think = await failing(name);
+    const first = await open(name);
+    ask(first.ws, "req-reworded");
+    await vi.waitFor(() => expect(ended(first.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(bodies(first.frames)).toEqual(["the app says: Service Unavailable"]);
+
+    const second = await open(name);
+    second.ws.send(
+      JSON.stringify({
+        type: "cf_agent_stream_resume_request",
+        probeId: "probe-1",
+        requestIds: ["req-reworded"]
+      })
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          second.frames.some((f) => f.type === "cf_agent_stream_resuming")
+        ).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    const resuming = second.frames.find(
+      (f) => f.type === "cf_agent_stream_resuming"
+    )!;
+    second.ws.send(
+      JSON.stringify({ type: "cf_agent_stream_resume_ack", id: resuming.id })
+    );
+    await vi.waitFor(() => expect(bodies(second.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(bodies(second.frames)).toEqual([
+      "the app says: Service Unavailable"
+    ]);
+    expect(await think.chatErrorsForTest()).toHaveLength(1);
+  });
+
+  it("tells a tab what onChatError returned when onChatRecovery declines to retry a transient failure", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.classifyErrorsAsForTest("transient");
+    await think.declineRecoveryForTest();
+    await think.rewordErrorsForTest();
+    await think.failWithProvider503ForTest(1);
+    const tab = await open(name);
+    ask(tab.ws, "req-declined");
+    await vi.waitFor(() => expect(ended(tab.frames)).not.toEqual([]), {
+      timeout: 15_000,
+      interval: 20
+    });
+    expect(bodies(tab.frames)).toEqual(["the app says: Service Unavailable"]);
+    // Once, with the object the provider threw.
+    const seen = await think.chatErrorsForTest();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      error: "Service Unavailable",
+      thrown: true
+    });
+  }, 30_000);
+
+  it("tells a tab, live and on resume, what onChatError returned for a context overflow recovery did not fix", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.classifyErrorsAsForTest("context_overflow");
+    await think.rewordErrorsForTest();
+    await think.failWithProvider503ForTest(1, "prompt is too long");
+    const first = await open(name);
+    ask(first.ws, "req-overflow");
+    await vi.waitFor(() => expect(ended(first.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(bodies(first.frames)).toEqual(["the app says: prompt is too long"]);
+
+    const second = await open(name);
+    second.ws.send(
+      JSON.stringify({
+        type: "cf_agent_stream_resume_request",
+        probeId: "probe-overflow",
+        requestIds: ["req-overflow"]
+      })
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          second.frames.some((f) => f.type === "cf_agent_stream_resuming")
+        ).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    const resuming = second.frames.find(
+      (f) => f.type === "cf_agent_stream_resuming"
+    )!;
+    second.ws.send(
+      JSON.stringify({ type: "cf_agent_stream_resume_ack", id: resuming.id })
+    );
+    await vi.waitFor(() => expect(bodies(second.frames)).not.toEqual([]), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(bodies(second.frames)).toEqual(["the app says: prompt is too long"]);
+    // Once, classified, after the turn's end too.
+    expect(await think.idleForTest()).toBe(true);
+    const seen = await think.chatErrorsForTest();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      error: "prompt is too long",
+      stage: "stream",
+      messagesPersisted: true,
+      classification: "context_overflow"
+    });
+  });
+
+  it("still tells a chat() caller of the failure when onChatError's text reads like a stop", async () => {
+    const think = await agent(crypto.randomUUID());
+    await think.classifyErrorsAsForTest("fatal");
+    await think.rewordErrorsForTest("aborted");
+    await think.failWithProvider503ForTest(1);
+    expect(await think.chatOutcomesForTest("charge 5")).toEqual([
+      "start",
+      "error"
+    ]);
+  });
+
+  it("has stored the partial reply by the time onChatError runs", async () => {
+    const think = await agent(crypto.randomUUID());
+    await think.classifyErrorsAsForTest("fatal");
+    await think.rewordErrorsForTest();
+    await think.breakMidwayForTest(1, "in band");
+    expect(await think.chatOutcomesForTest("break midway")).toEqual([
+      "start",
+      "error"
+    ]);
+    expect(await think.assistantTextsAtChatErrorForTest()).toEqual(["half"]);
+  });
 });
 
 describe("Think: a new turn whose message carries an id the conversation already holds", () => {

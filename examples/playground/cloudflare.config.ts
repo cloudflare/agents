@@ -123,148 +123,147 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  EMAIL_SECRET: bindings.secret(),
-  StateAgent: bindings.durableObject({
-    worker,
-    exportName: "StateAgent"
-  }),
-  CallableAgent: bindings.durableObject({
-    worker,
-    exportName: "CallableAgent"
-  }),
-  StreamingAgent: bindings.durableObject({
-    worker,
-    exportName: "StreamingAgent"
-  }),
-  ScheduleAgent: bindings.durableObject({
-    worker,
-    exportName: "ScheduleAgent"
-  }),
-  SqlAgent: bindings.durableObject({
-    worker,
-    exportName: "SqlAgent"
-  }),
-  ConnectionsAgent: bindings.durableObject({
-    worker,
-    exportName: "ConnectionsAgent"
-  }),
-  RoutingAgent: bindings.durableObject({
-    worker,
-    exportName: "RoutingAgent"
-  }),
-  ReadonlyAgent: bindings.durableObject({
-    worker,
-    exportName: "ReadonlyAgent"
-  }),
-  RetryAgent: bindings.durableObject({
-    worker,
-    exportName: "RetryAgent"
-  }),
-  DurableExecutionAgent: bindings.durableObject({
-    worker,
-    exportName: "DurableExecutionAgent"
-  }),
-  ChatAgent: bindings.durableObject({
-    worker,
-    exportName: "ChatAgent"
-  }),
-  ToolsAgent: bindings.durableObject({
-    worker,
-    exportName: "ToolsAgent"
-  }),
-  CodemodeAgent: bindings.durableObject({
-    worker,
-    exportName: "CodemodeAgent"
-  }),
-  SupervisorAgent: bindings.durableObject({
-    worker,
-    exportName: "SupervisorAgent"
-  }),
-  ChildAgent: bindings.durableObject({
-    worker,
-    exportName: "ChildAgent"
-  }),
-  LobbyAgent: bindings.durableObject({
-    worker,
-    exportName: "LobbyAgent"
-  }),
-  RoomAgent: bindings.durableObject({
-    worker,
-    exportName: "RoomAgent"
-  }),
-  ManagerAgent: bindings.durableObject({
-    worker,
-    exportName: "ManagerAgent"
-  }),
-  FanoutWorkerAgent: bindings.durableObject({
-    worker,
-    exportName: "FanoutWorkerAgent"
-  }),
-  PipelineOrchestratorAgent: bindings.durableObject({
-    worker,
-    exportName: "PipelineOrchestratorAgent"
-  }),
-  ValidatorStageAgent: bindings.durableObject({
-    worker,
-    exportName: "ValidatorStageAgent"
-  }),
-  TransformStageAgent: bindings.durableObject({
-    worker,
-    exportName: "TransformStageAgent"
-  }),
-  EnrichStageAgent: bindings.durableObject({
-    worker,
-    exportName: "EnrichStageAgent"
-  }),
-  PlaygroundMcpServer: bindings.durableObject({
-    worker,
-    exportName: "PlaygroundMcpServer"
-  }),
-  McpClientAgent: bindings.durableObject({
-    worker,
-    exportName: "McpClientAgent"
-  }),
-  BasicWorkflowAgent: bindings.durableObject({
-    worker,
-    exportName: "BasicWorkflowAgent"
-  }),
-  ApprovalAgent: bindings.durableObject({
-    worker,
-    exportName: "ApprovalAgent"
-  }),
-  ReceiveEmailAgent: bindings.durableObject({
-    worker,
-    exportName: "ReceiveEmailAgent"
-  }),
-  SecureEmailAgent: bindings.durableObject({
-    worker,
-    exportName: "SecureEmailAgent"
-  }),
-  PlaygroundVoiceAgent: bindings.durableObject({
-    worker,
-    exportName: "PlaygroundVoiceAgent"
-  }),
-  ProcessingWorkflow: bindings.workflow({
-    name: "ProcessingWorkflow",
-    worker,
-    exportName: "ProcessingWorkflow"
-  }),
-  ApprovalWorkflow: bindings.workflow({
-    name: "ApprovalWorkflow",
-    worker,
-    exportName: "ApprovalWorkflow"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  }),
-  LOADER: bindings.workerLoader()
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      EMAIL_SECRET: bindings.secret(),
+      StateAgent: bindings.durableObject({
+        worker,
+        exportName: "StateAgent"
+      }),
+      CallableAgent: bindings.durableObject({
+        worker,
+        exportName: "CallableAgent"
+      }),
+      StreamingAgent: bindings.durableObject({
+        worker,
+        exportName: "StreamingAgent"
+      }),
+      ScheduleAgent: bindings.durableObject({
+        worker,
+        exportName: "ScheduleAgent"
+      }),
+      SqlAgent: bindings.durableObject({
+        worker,
+        exportName: "SqlAgent"
+      }),
+      ConnectionsAgent: bindings.durableObject({
+        worker,
+        exportName: "ConnectionsAgent"
+      }),
+      RoutingAgent: bindings.durableObject({
+        worker,
+        exportName: "RoutingAgent"
+      }),
+      ReadonlyAgent: bindings.durableObject({
+        worker,
+        exportName: "ReadonlyAgent"
+      }),
+      RetryAgent: bindings.durableObject({
+        worker,
+        exportName: "RetryAgent"
+      }),
+      DurableExecutionAgent: bindings.durableObject({
+        worker,
+        exportName: "DurableExecutionAgent"
+      }),
+      ChatAgent: bindings.durableObject({
+        worker,
+        exportName: "ChatAgent"
+      }),
+      ToolsAgent: bindings.durableObject({
+        worker,
+        exportName: "ToolsAgent"
+      }),
+      CodemodeAgent: bindings.durableObject({
+        worker,
+        exportName: "CodemodeAgent"
+      }),
+      SupervisorAgent: bindings.durableObject({
+        worker,
+        exportName: "SupervisorAgent"
+      }),
+      ChildAgent: bindings.durableObject({
+        worker,
+        exportName: "ChildAgent"
+      }),
+      LobbyAgent: bindings.durableObject({
+        worker,
+        exportName: "LobbyAgent"
+      }),
+      RoomAgent: bindings.durableObject({
+        worker,
+        exportName: "RoomAgent"
+      }),
+      ManagerAgent: bindings.durableObject({
+        worker,
+        exportName: "ManagerAgent"
+      }),
+      FanoutWorkerAgent: bindings.durableObject({
+        worker,
+        exportName: "FanoutWorkerAgent"
+      }),
+      PipelineOrchestratorAgent: bindings.durableObject({
+        worker,
+        exportName: "PipelineOrchestratorAgent"
+      }),
+      ValidatorStageAgent: bindings.durableObject({
+        worker,
+        exportName: "ValidatorStageAgent"
+      }),
+      TransformStageAgent: bindings.durableObject({
+        worker,
+        exportName: "TransformStageAgent"
+      }),
+      EnrichStageAgent: bindings.durableObject({
+        worker,
+        exportName: "EnrichStageAgent"
+      }),
+      PlaygroundMcpServer: bindings.durableObject({
+        worker,
+        exportName: "PlaygroundMcpServer"
+      }),
+      McpClientAgent: bindings.durableObject({
+        worker,
+        exportName: "McpClientAgent"
+      }),
+      BasicWorkflowAgent: bindings.durableObject({
+        worker,
+        exportName: "BasicWorkflowAgent"
+      }),
+      ApprovalAgent: bindings.durableObject({
+        worker,
+        exportName: "ApprovalAgent"
+      }),
+      ReceiveEmailAgent: bindings.durableObject({
+        worker,
+        exportName: "ReceiveEmailAgent"
+      }),
+      SecureEmailAgent: bindings.durableObject({
+        worker,
+        exportName: "SecureEmailAgent"
+      }),
+      PlaygroundVoiceAgent: bindings.durableObject({
+        worker,
+        exportName: "PlaygroundVoiceAgent"
+      }),
+      ProcessingWorkflow: bindings.workflow({
+        name: "ProcessingWorkflow",
+        worker,
+        exportName: "ProcessingWorkflow"
+      }),
+      ApprovalWorkflow: bindings.workflow({
+        name: "ApprovalWorkflow",
+        worker,
+        exportName: "ApprovalWorkflow"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      }),
+      LOADER: bindings.workerLoader()
+    }
+  }
 });

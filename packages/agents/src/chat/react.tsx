@@ -1007,7 +1007,11 @@ export function useAgentChat<
       return [];
     }
     const getMessagesUrl = new URL(url);
-    getMessagesUrl.pathname += "/get-messages";
+    // A socket at the site root ("/") gets /get-messages, not //get-messages.
+    getMessagesUrl.pathname =
+      getMessagesUrl.pathname === "/"
+        ? "/get-messages"
+        : `${getMessagesUrl.pathname}/get-messages`;
     const response = await fetch(getMessagesUrl.toString(), {
       credentials: options.credentials,
       headers: options.headers
@@ -1150,6 +1154,13 @@ export function useAgentChat<
         }
       },
       prepareBody: async ({ messages: msgs, trigger, messageId }) => {
+        // The transport asks for a body only when this tab sends a request.
+        // Server turns are serialized, so the request runs after any turn
+        // this tab saw; its own lifecycle gates tool calls from here on. A
+        // resume sends nothing, and leaves the turn it resumes unresolved.
+        setUnresolvedObservedRequestId(null);
+        setRecoveringRequestId(null);
+
         // Start with the top-level body option (static or dynamic)
         let extraBody: Record<string, unknown> = {};
         const currentBody = bodyOptionRef.current;
@@ -2167,15 +2178,6 @@ export function useAgentChat<
     recoveringRequestIdRef.current = requestId;
     setRecoveringRequestIdState(requestId);
   }, []);
-
-  // Server turns are serialized, so a request this client submits runs after
-  // the observed turn ends; its own lifecycle gates tool calls from here on.
-  useEffect(() => {
-    if (status === "submitted") {
-      setUnresolvedObservedRequestId(null);
-      setRecoveringRequestId(null);
-    }
-  }, [status, setRecoveringRequestId]);
 
   useEffect(() => {
     if (status === "submitted" || status === "streaming") return;

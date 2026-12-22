@@ -25,24 +25,23 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  MyMCP: bindings.durableObject({
-    worker,
-    exportName: "MyMCP"
-  }),
-  Chat: bindings.durableObject({
-    worker,
-    exportName: "Chat"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      MyMCP: bindings.durableObject({
+        worker,
+        exportName: "MyMCP"
+      }),
+      Chat: bindings.durableObject({
+        worker,
+        exportName: "Chat"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

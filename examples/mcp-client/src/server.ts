@@ -147,7 +147,7 @@ export class MyAgent extends Agent {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env) {
     return (
       (await routeAgentRequest(request, env, { cors: true })) ||
       new Response("Not found", { status: 404 })

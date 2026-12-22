@@ -22,15 +22,14 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  McpClientObject: bindings.durableObject({
-    worker,
-    exportName: "McpClientObject"
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      McpClientObject: bindings.durableObject({
+        worker,
+        exportName: "McpClientObject"
+      })
+    }
+  }
 });

@@ -7,6 +7,7 @@
  * @experimental The API may change between releases.
  */
 import type { AgentTracer } from "../../observability/tracing/tracer";
+import type { TracingContent } from "../../observability/otlp/recording";
 import type {
   JSONValue,
   LanguageModel,
@@ -19,6 +20,7 @@ import type {
   streamText
 } from "ai";
 import type { ClientToolSchema } from "../../chat/client-tools";
+import type { ChatOrigin } from "../../chat/chat-host";
 import type {
   ChatRecoveryConfig,
   ChatRecoveryOptions
@@ -497,9 +499,9 @@ export type ThinkTurnEndContext = ThinkOperationResult & {
   readonly message?: UIMessage;
   /**
    * @internal The tab whose request or tool answer the operation ran for
-   * (its run's `chat.origin`), when the shared chat dispatch started it.
+   * (its run's `chat` metadata), when the shared chat dispatch started it.
    */
-  readonly origin?: string;
+  readonly origin?: ChatOrigin;
   /**
    * @internal Whether the operation's last model call continued a reply,
    * as `beforeTurn` was told. From the stored result, so a report made
@@ -619,6 +621,18 @@ export type ThinkHarnessHooks = {
     /** Aborts when the operation is stopped. */
     readonly signal: AbortSignal;
   }) => Promise<boolean>;
+  /**
+   * @internal What the tabs are told of a model call that failed for good,
+   * in place of the error's own message. Return the text.
+   */
+  readonly errorText?: (
+    error: unknown,
+    context: {
+      readonly session: ThinkSessionId;
+      readonly operationId: string;
+      readonly requestId: string;
+    }
+  ) => string;
   /** After an operation settles. */
   readonly onTurnEnd?: (context: ThinkTurnEndContext) => void | Promise<void>;
   /** Observe a model call's error, before it is classified. */
@@ -678,11 +692,25 @@ export interface ThinkTracing {
   };
   /** Other attributes every span of the call carries. */
   readonly metadata?: Readonly<Record<string, unknown>>;
-  /** Store model input and output on `chat` spans. Default: false. */
+  /**
+   * Content recording policy from the host's tracing config. `messages`,
+   * `tools` and `toolCalls` may be booleans or functions asked each time a
+   * span records.
+   */
+  readonly recording?: TracingContent;
+  /**
+   * Store model input and output on `chat` spans. Default: false. A boolean
+   * is the legacy fallback when `recording` does not set `messages` or
+   * `content`.
+   */
   readonly storeMessages?: boolean;
-  /** Store tool input and output on `execute_tool` spans. Default: false. */
+  /**
+   * Store tool input and output on `execute_tool` spans. Default: false. A
+   * boolean is the legacy fallback when `recording` does not set `toolCalls`
+   * or `content`.
+   */
   readonly storeTools?: boolean;
-  /** @internal The tracer the spans are written with. Default: the runtime's. */
+  /** @internal GenAI operations only. Defaults to native Workers tracing. */
   readonly tracer?: AgentTracer;
 }
 
@@ -744,11 +772,7 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
     readonly operationId: string;
     /** Whether the turn continues a reply stored before it began. */
     readonly continuation: boolean;
-    /**
-     * @internal What started the operation, when the harness knows it and
-     * the host may not yet: for a span opened before the host has heard of
-     * the turn (its setup).
-     */
+    /** @internal Identifies submissions and tool-answer continuations. */
     readonly origin?: "submission" | "tool-answer";
   }) => ThinkTracing;
   /**

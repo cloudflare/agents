@@ -5,7 +5,7 @@ import type { ChatRecoveryContext, ChatRecoveryOptions } from "agents/chat";
 import type { Adapter, Chat, ChatInstance } from "chat";
 import { Message, parseMarkdown } from "chat";
 import { Think } from "../../think";
-import type { TurnContext } from "../../think";
+import type { TurnConfig, TurnContext } from "../../think";
 import { releaseDelivery, sendDelivery } from "agents/internal";
 import { recoveredReplyId } from "../../messengers/recovered-reply";
 import {
@@ -345,6 +345,14 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
           await slowReset?.();
         }
         const call = nextCall();
+        if (named.startsWith("stall-") && call === 1) {
+          // Never sends a chunk; ends when the watchdog aborts the call.
+          return {
+            stream: new ReadableStream({
+              start() {}
+            })
+          };
+        }
         const fails =
           mode === "exhaust" ||
           (mode !== undefined && call === 1) ||
@@ -1196,7 +1204,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   }
 
   /** The channel each turn ran on, as `beforeTurn` saw it. */
-  override beforeTurn(ctx: TurnContext): void {
+  override beforeTurn(ctx: TurnContext): TurnConfig | void {
     this.ctx.storage.kv.put("turn-authors", [
       ...this.getTurnAuthorsForTest(),
       ctx.messenger?.author?.userId ?? ""
@@ -1213,6 +1221,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       ...(this.ctx.storage.kv.get<string[]>("channel-threads") ?? []),
       this.activeChannel?.messenger?.thread.id ?? ""
     ]);
+    // A `stall-…` agent's first model call sends nothing: the watchdog
+    // aborts it and the turn tries again.
+    if (this.name.startsWith("stall-")) {
+      return { chatStreamStallTimeoutMs: 300 };
+    }
   }
 
   /**

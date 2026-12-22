@@ -1,9 +1,10 @@
 /**
  * Capture the deployed worker's server-side logs during a churn run.
  *
- * Runs `wrangler tail --format json` and writes every structured `deploy-churn`
- * log line (and any thrown exceptions, e.g. "Durable Object reset because its
- * code was updated") to scripts/runs/tail-<ts>.jsonl. Run this in a second
+ * Runs `cf observability tail --worker <name>` and writes every structured
+ * `deploy-churn` log line (and any thrown exceptions, e.g. "Durable Object reset
+ * because its code was updated") to scripts/runs/tail-<ts>.jsonl. The live tail
+ * streams Workers Logs, which cloudflare.config.ts turns on. Run this in a second
  * terminal alongside `npm run churn` to get the server's view of the timeline.
  *
  * Note: live tail can briefly disconnect during a deploy; this script restarts
@@ -58,36 +59,46 @@ function handleLine(line: string): void {
   if (typeof parsed !== "object" || parsed === null) return;
   const event = parsed as Record<string, unknown>;
 
-  // wrangler tail JSON wraps each event; logs are under `.logs`, exceptions
-  // under `.exceptions`. Surface our structured lines and any errors.
-  const logs = Array.isArray(event.logs) ? event.logs : [];
-  for (const entry of logs) {
-    const message = (entry as { message?: unknown[] }).message;
-    if (!Array.isArray(message)) continue;
-    for (const m of message) {
-      if (typeof m === "string" && m.includes('"kind":"deploy-churn"')) {
-        try {
-          write({ source: "log", ...JSON.parse(m) });
-        } catch {
-          write({ source: "log", raw: m });
-        }
-      }
+  // Each Workers Logs event is one log line or exception. A log line that is
+  // JSON arrives parsed in `source`; otherwise the text is in
+  // `$metadata.message`. Surface our structured lines and any errors.
+  const metadata = (event.$metadata ?? {}) as {
+    message?: unknown;
+    error?: unknown;
+  };
+  const workers = (event.$workers ?? {}) as {
+    scriptVersion?: { id?: string };
+  };
+  const source = event.source;
+  if (
+    typeof source === "object" &&
+    source !== null &&
+    (source as { kind?: unknown }).kind === "deploy-churn"
+  ) {
+    write({ source: "log", ...(source as Record<string, unknown>) });
+  } else if (
+    typeof metadata.message === "string" &&
+    metadata.message.includes('"kind":"deploy-churn"')
+  ) {
+    try {
+      write({ source: "log", ...JSON.parse(metadata.message) });
+    } catch {
+      write({ source: "log", raw: metadata.message });
     }
   }
-  const exceptions = Array.isArray(event.exceptions) ? event.exceptions : [];
-  for (const ex of exceptions) {
+  if (typeof metadata.error === "string") {
     write({
       source: "exception",
-      exception: ex,
-      scriptVersion: event.scriptVersion
+      exception: metadata.error,
+      scriptVersion: workers.scriptVersion?.id
     });
-    console.log(`[exception] ${JSON.stringify(ex)}`);
+    console.log(`[exception] ${metadata.error}`);
   }
 }
 
 function start(): void {
   if (stopping) return;
-  child = spawn("npx", ["wrangler", "tail", WORKER_NAME, "--format", "json"], {
+  child = spawn("cf", ["observability", "tail", "--worker", WORKER_NAME], {
     cwd: EXAMPLE_DIR,
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env
@@ -102,7 +113,7 @@ function start(): void {
   });
   child.stderr?.on("data", (b: Buffer) => {
     const text = b.toString().trim();
-    if (text) console.error(`[wrangler] ${text}`);
+    if (text) console.error(`[cf] ${text}`);
   });
   child.on("close", () => {
     if (stopping) return;

@@ -379,7 +379,7 @@ describe("Tasks schema 4, started again", () => {
 });
 
 describe("Tasks wake while an attempt runs past its dispatch", () => {
-  it("keeps the alarm within 5 s while the attempt executes, so a reset is noticed (#2847)", async () => {
+  it("keeps the alarm within 10 s while the attempt executes, so a reset is noticed (#2847)", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     // The attempt is held for the whole test, then let go, so nothing is
     // left running when the file ends (a request still hung at teardown is
@@ -405,7 +405,9 @@ describe("Tasks wake while an attempt runs past its dispatch", () => {
         expect((await instance.tasks.get("long"))?.status).toBe("running");
         const alarm = await state.storage.getAlarm();
         expect(alarm).not.toBeNull();
-        expect(alarm!).toBeLessThanOrEqual(Date.now() + 5_000);
+        expect(alarm!).toBeLessThanOrEqual(Date.now() + 10_000);
+        // Under the platform's 10 alarm re-arms per minute warning (#4046).
+        expect(alarm!).toBeGreaterThan(Date.now() + 5_000);
       }
     );
     // The next wake finds the attempt alive and comes back as soon.
@@ -420,9 +422,9 @@ describe("Tasks wake while an attempt runs past its dispatch", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     await runInDurableObject(stub, async (_instance, state) => {
       const alarm = await state.storage.getAlarm();
-      // Moved forward by this wake, and no farther than 5 s.
-      expect(alarm!).toBeGreaterThan(beforeWake);
-      expect(alarm!).toBeLessThanOrEqual(Date.now() + 5_000);
+      // Moved forward by this wake, and no farther than 10 s.
+      expect(alarm!).toBeGreaterThan(beforeWake + 5_000);
+      expect(alarm!).toBeLessThanOrEqual(Date.now() + 10_000);
     });
   }, 20_000);
 });

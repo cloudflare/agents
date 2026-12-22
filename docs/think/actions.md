@@ -120,7 +120,10 @@ and always surface `ActionPendingError` for a stale row.
 ## Approvals
 
 Gate an action behind a human with `approval`. There are two mechanisms,
-selected by `kind`.
+selected by `kind`. Whichever it is, a
+[readonly connection](https://github.com/cloudflare/agents/blob/main/docs/agents/readonly-connections.md)
+cannot decide it: `approveExecution()` and `rejectExecution()` throw
+`Error("Connection is readonly")` for it, and the call stays pending.
 
 ### Approval-gated (the turn waits)
 

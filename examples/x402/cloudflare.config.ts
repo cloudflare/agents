@@ -19,15 +19,14 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  PAY_AGENT: bindings.durableObject({
-    worker,
-    exportName: "PayAgent"
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      PAY_AGENT: bindings.durableObject({
+        worker,
+        exportName: "PayAgent"
+      })
+    }
+  }
 });

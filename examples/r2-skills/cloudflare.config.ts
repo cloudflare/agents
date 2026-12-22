@@ -19,24 +19,23 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  SKILLS_BUCKET: bindings.r2({
-    name: "agent-skills"
-  }),
-  SkillsAgent: bindings.durableObject({
-    worker,
-    exportName: "SkillsAgent"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  }),
-  LOADER: bindings.workerLoader()
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      SKILLS_BUCKET: bindings.r2({
+        name: "agent-skills"
+      }),
+      SkillsAgent: bindings.durableObject({
+        worker,
+        exportName: "SkillsAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      }),
+      LOADER: bindings.workerLoader()
+    }
+  }
 });

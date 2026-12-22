@@ -33,10 +33,17 @@ describe("normalizeCode", () => {
       expect(normalizeCode(code)).toBe(code);
     });
 
-    it("passes through arrow with trailing semicolon", () => {
-      // Semicolon is part of the ExpressionStatement; inner expr is still ArrowFunctionExpression
-      const result = normalizeCode("async () => { return 1; };");
-      expect(result).toBe("async () => { return 1; };");
+    it("strips a trailing semicolon from an arrow", () => {
+      expect(normalizeCode("async () => { return 1; };")).toBe(
+        "async () => { return 1; }"
+      );
+      expect(normalizeCode("async () => 1;")).toBe("async () => 1");
+    });
+
+    it("strips a trailing line comment from an arrow", () => {
+      const result = normalizeCode("async () => 1 // done");
+      expect(result).toBe("async () => 1");
+      expect(() => new Function(`return (${result})();`)).not.toThrow();
     });
   });
 

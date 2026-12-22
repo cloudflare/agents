@@ -258,7 +258,7 @@ export class MyVoiceAgent extends VoiceAgent<Env> {
 import { handleSFURequest } from "./sfu";
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env) {
     const url = new URL(request.url);
 
     // SFU routes (proxied API calls + WebSocket endpoints)

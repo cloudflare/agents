@@ -137,8 +137,12 @@ export type OpenCodeModel = {
 };
 
 /**
- * Applied to a session when the harness creates it. Without a model, a
- * session uses OpenCode's default model, if its config names one.
+ * Applied to a session when the harness creates it. A session without a
+ * model uses its agent's model, if the agent names one. Failing that,
+ * OpenCode 2.4.5 and later keep the session on the model it last ran on,
+ * then use the config's default model, then the model of the most recently
+ * updated unarchived top-level session that has one. Older versions go from
+ * the agent's model straight to the config's default.
  */
 export type OpenCodeSessionDefaults = {
   /** Model for new sessions. Change one session's with `session.setModel`. */
@@ -516,6 +520,7 @@ export class OpenCodeHarness extends LifecycleCapability {
   ): Promise<OpenCodeOperationResult> {
     const messageId = messageIdOf(operationId);
     return this.use(async (opencode) => {
+      let idle = false;
       for (;;) {
         signal?.throwIfAborted();
         const state = await this.#state(opencode, session, messageId);
@@ -541,18 +546,19 @@ export class OpenCodeHarness extends LifecycleCapability {
                 };
           case "queued":
           case "running":
+            // Idle while the operation is unsettled: the run is between an
+            // eviction and its resume. Let the wake job bring it back.
+            if (idle) {
+              await this.#wake(session);
+              await delay(this.#heartbeatMs / 30, signal);
+            }
             await this.#call(() =>
               opencode.experimental.session.wait(
                 { sessionID: session },
                 signal ? { signal } : undefined
               )
             );
-            // Idle while the operation is unsettled: the run is between an
-            // eviction and its resume. Let the wake job bring it back.
-            if ((await opencode.sessions.active())[session] === undefined) {
-              await this.#wake(session);
-              await delay(this.#heartbeatMs / 30, signal);
-            }
+            idle = (await opencode.sessions.active())[session] === undefined;
         }
       }
     });

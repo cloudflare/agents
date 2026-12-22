@@ -1,5 +1,182 @@
 # @cloudflare/agents
 
+## 0.38.0
+
+This release moves Pi support to Pi 1.11, and aborting a Pi session now hands back the queued messages it withdrew. If you don't use Pi (`PiHarness`, `agents/models/pi-ai` or Pi tracing), you have little to do: the rest is fixes and wider MCP peer ranges. If you do use Pi, read the upgrade notes before you deploy: `abort()` returns something new, some model ids now throw, and you should fix a bad deploy by rolling forward, not back.
+
+### Highlights
+
+- **Abort returns what it withdrew:** `session.abort()` and `harness.abort({ session })` resolve with `{ withdrawn }`, the queued inputs the abort removed, so you can put them back in the sender's message box or submit them again. See [Work with sessions](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#work-with-sessions).
+- **Code mode calls say what they acted on:** in Pi's code mode, each `web_fetch`, `web_search`, `activate_skill` and `read_skill_resource` call that a script makes now has a `subject`, such as the URL fetched, in the `codemode` result's `details.calls`. A UI can show it for each call. See [web fetch in Pi's code mode](https://github.com/cloudflare/agents/blob/main/docs/agents/fetch-the-web.md#in-pis-code-mode) and [web search in Pi's code mode](https://github.com/cloudflare/agents/blob/main/docs/agents/search-the-web.md#in-pis-code-mode).
+- **Pi 1.11:** a code mode script that is only waiting on parked calls, such as one that needs approval, now stops its VM and resumes later. Claude Opus 5.6 and Sonnet 5.6 work as pi-ai model objects, for example `ai(getBuiltinModel("anthropic", "claude-opus-5-6"))`, in direct pi-ai calls but not yet in a Pi session on `createAI`'s provider. See the [Pi 1.11.0 release](https://github.com/earendil-works/pi/releases/tag/v1.11.0).
+- **Gemini ids without a version:** a turn can continue on a model such as `gemini-helium` after another model's tool calls, as it already did for numbered Gemini 3 ids. See [How a request travels](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#how-a-request-travels).
+- **Your error text reaches the user:** with `@cloudflare/think` 0.26.1, when a model call fails for good, connected tabs show what `onChatError` returned instead of the provider's own error. See [`onChatError`](https://github.com/cloudflare/agents/blob/main/docs/think/lifecycle-hooks.md#onchaterror).
+- **Chat and skill fixes:** a tool call that reported progress and was then interrupted or failed no longer makes the AI SDK reject the whole message. A skill script that throws an error with an empty message is now reported as failed, and truncation no longer splits emoji.
+- **MCP installs:** the `@modelcontextprotocol/client` and `@modelcontextprotocol/server` peers are now `^2.4.0`, so npm no longer fails next to newer 2.x releases.
+
+### Upgrading
+
+If you use Think, upgrade `@cloudflare/think` to 0.26.1 together with `agents`: it requires `agents` 0.38.0, and the error text fix needs both. `@cloudflare/ai-chat` 0.13.0 works with this release. Beyond that, you only need to act if you use Pi.
+
+1. **Install Pi 1.11.** `@earendil-works/pi-durable`, `pi-ai`, `pi-schema` and `chord` must all be at `~1.11.0`. Pi 1.9 and 1.10 are no longer supported. See [Install the Pi packages](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#install-the-pi-packages).
+2. **Update code that reads `abort()`'s result.** With no operation id it now resolves with `{ withdrawn }`, not `true`, so `if ((await session.abort()) === true)` stops matching. `abort(operationId)` still resolves with a boolean.
+3. **Replace model ids that pi-ai dropped.** In `agents/models/pi-ai`, `ai()` now throws a `TypeError` for `anthropic/claude-sonnet-4.5`, `openai/gpt-4.1-nano`, `openai/gpt-5`, `openai/gpt-5-mini`, `openai/gpt-5-nano`, `openai/o3`, `openai/o3-mini` and `openai/o4-mini`, also in a `fallback` list. Choose a listed id, such as `openai/gpt-5.4` or `anthropic/claude-opus-5.5`. The error suggests `getBuiltinModel()`, but pi-ai's vendor registries dropped these too. A dropped id in a class field stops the Durable Object from starting. A stored Pi session set to one ends its next run with `no_model`, so call `session.setModel()` with a listed model. See [Where a model comes from](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#where-a-model-comes-from).
+4. **Fix forward, don't roll back.** An earlier Pi can't always read what a later Pi stored, so fix a bad deploy by deploying a fix on this release or later. Try the upgrade on a [Worker Preview](https://developers.cloudflare.com/workers/previews/) first.
+
+### Minor Changes
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move to [Pi 1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0): the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.11.0` (Pi 1.9 and 1.10 are no longer supported), and the `agents` CLI bundles `@earendil-works/pi-tui` 1.11.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Breaking: `PiSession.abort()` and `PiHarness.abort()` without an operation id resolve with `{ withdrawn }`, the queued inputs the abort withdrew, instead of `true`. See [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - In Pi's code mode, `web_fetch`, `web_search`, `activate_skill` and `read_skill_resource` name what each nested call acted on (`{ url, finalUrl? }`, `{ query }`, `{ name }`, `{ name?, path }`). See [Pi harness](https://developers.cloudflare.com/agents/harnesses/pi/).
+
+- [#4134](https://github.com/cloudflare/agents/pull/4134) [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Gemini models whose ids name no version, such as `gemini-helium`, get Google's placeholder thought signature on tool calls another model made, read from pi-ai's catalog flags. See [Models from pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+### Patch Changes
+
+- [#4092](https://github.com/cloudflare/agents/pull/4092) [`810e04a`](https://github.com/cloudflare/agents/commit/810e04ab5377b4ae30e773ebdb654d7fc5dac389) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix JS/TS and Python skill scripts that throw an empty error message being reported as successful; a Python exception with no message is now reported by its type name.
+
+- [#4107](https://github.com/cloudflare/agents/pull/4107) [`2f409de`](https://github.com/cloudflare/agents/commit/2f409ded6f707868d339d217feb4706b4a185ec3) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix tool calls that reported progress and were then interrupted (in chat hosts and the Think harness) or failed keeping the stale `output` and `preliminary` fields on their `output-error` part, which made the AI SDK reject the whole message.
+
+- [#4100](https://github.com/cloudflare/agents/pull/4100) [`2a010c5`](https://github.com/cloudflare/agents/commit/2a010c58429d643b770a2047f0589aa8c32fe276) Thanks [@github-actions](https://github.com/apps/github-actions)! - Widen the `@modelcontextprotocol/client` and `@modelcontextprotocol/server` peer dependencies to `^2.4.0` so `agents` installs next to newer 2.x releases.
+
+- [#4104](https://github.com/cloudflare/agents/pull/4104) [`add0fdd`](https://github.com/cloudflare/agents/commit/add0fdde1ba1fd051522ac32c144ff0a2e5854ba) Thanks [@github-actions](https://github.com/apps/github-actions)! - `scheduleEvery(NaN)` now fails with the same `intervalSeconds must be a positive number` error as other invalid intervals, instead of the job queue's `Invalid job time: NaN`.
+
+- [#4119](https://github.com/cloudflare/agents/pull/4119) [`6fb5c9d`](https://github.com/cloudflare/agents/commit/6fb5c9d8d7d381bc67fb9c046aa86a390d294127) Thanks [@github-actions](https://github.com/apps/github-actions)! - Stop `truncateResult` (browser tools) and `truncateProviderToolPayloads` from splitting UTF-16 surrogate pairs, which left truncated strings ending on a lone high surrogate.
+
+- [#4112](https://github.com/cloudflare/agents/pull/4112) [`ee24ee6`](https://github.com/cloudflare/agents/commit/ee24ee6a2aac8d80145f761bd87fa6e6f760fcf6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: a model call that fails for good, overflows its context past recovery, or whose retry `onChatRecovery` declines, now tells the tab, live and on a later resume, what `onChatError` returned, instead of the provider's own error text.
+
+## 0.37.1
+
+### Patch Changes
+
+- [#4108](https://github.com/cloudflare/agents/pull/4108) [`6a87aad`](https://github.com/cloudflare/agents/commit/6a87aaddaa532d2ce4f2e45ef87ea00c6aed4129) Thanks [@msmps](https://github.com/msmps)! - Think turns traced with `tracing` are now one `invoke_agent` span in one trace across recovery attempts and retries, instead of one trace per attempt. See [What a Think trace shows](https://github.com/cloudflare/agents/blob/main/docs/agents/observability.md#what-a-think-trace-shows).
+
+## 0.37.0
+
+This release sends GenAI spans from the AI SDK, `AIChatAgent` and `Think` through the `otlp` binding, so their model and tool calls show in the Agents view of the Cloudflare dashboard. If you trace Pi runs, read the upgrade notes before you deploy: `PiHarness` and `piTracing()` now record prompts, tool payloads and other content by default.
+
+### Highlights
+
+- **OTLP tracing for the AI SDK:** `wrapAISDK(ai, { tracing: { exporter: env.OTLP } })` traces AI SDK v6 and v7 calls as an `invoke_agent` span, with a `chat` span for each model request and an `execute_tool` span for each tool call. On v7, text calls can use the `cloudflareTelemetry({ tracing })` telemetry integration instead of the wrapper. Inside an Agent, spans are flushed for you; in a plain Worker, create the tracing with `otlpTracing()` from `agents/observability` and call `ctx.waitUntil(tracing.flush())`. See [AI SDK tracing](https://github.com/cloudflare/agents/blob/main/docs/agents/observability.md#ai-sdk-tracing).
+- **`tracing` on `Think` and `AIChatAgent`:** set `tracing = { exporter: this.env.OTLP }` on the class. Think traces its own model and tool calls. `AIChatAgent` opens the turn's span, and a `wrapAISDK` call given the same object adds its model and tool spans under it. `agentName`, `agentId` and `conversationId` beside `exporter` override the identity the agent supplies. See [Trace your first agent turn](https://github.com/cloudflare/agents/blob/main/docs/agents/getting-started-with-tracing.md).
+- **Content on by default, with switches:** with `tracing` set, spans record messages, system instructions, tool definitions, tool arguments and results, and error text. `content: false` keeps metadata only, and `messages`, `systemInstructions`, `tools`, `toolCalls` and `errors` each turn one kind on or off, as a boolean or a function read as spans are written. See [Content options](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing.md#content-options).
+- **Nothing is sent until you ask:** the SDK does not discover a binding. Without `tracing`, nothing goes to OTLP, and Workers custom spans record no content unless you turn it on, as before.
+
+### Upgrading
+
+Upgrade `@cloudflare/think` and `@cloudflare/ai-chat` together with `agents` if you use them: Think 0.26.0 and AI Chat 0.13.0 require `agents` >=0.37.0. Beyond that, you only need to act if you trace Pi runs, rely on Workers traces to see model calls in the dashboard, read Think's own spans, or set `storeMessages` or `storeTools`.
+
+1. **Pi records content by default.** In 0.36, `tracing: { exporter }` on `PiHarness`, or `piTracing({ exporter })`, sent metadata only unless you turned content on. Now the same code also sends prompts, system prompts, tool schemas, tool arguments and results, and error text. See [Review PiHarness and pi-durable tracing defaults](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing-pi.md).
+2. **Workers traces no longer fill the Agents view.** GenAI spans written as Workers custom spans, by `wrapAISDK(ai)`, `Think` or `AIChatAgent` without `tracing`, are still written but no longer reach the agent traces view. To see model calls there, send them through the `otlp` binding, and turn on agent tracing in your account's Observability settings. See [Migrating AI SDK tracing to the OTLP binding](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing.md), then the guide for [Think](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing-think.md), [`AIChatAgent`](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing-ai-chat.md) or [AI SDK v6 and v7](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing-ai-sdk.md).
+3. **Think writes fewer spans.** With or without `tracing`, Think no longer writes its startup spans (`think_start` and the steps under it), its submission spans (`chat_submission` and those under it), or the spans it grouped a turn's work under (`chat_interaction`, `chat_turn`, `prepare_agent`, `persist_incoming_messages`, `persist_chat_result`). A turn is one `invoke_agent` span with `chat` and `execute_tool` children. This affects queries, dashboards and alerts that use those names. See [What a Think trace shows](https://github.com/cloudflare/agents/blob/main/docs/agents/observability.md#what-a-think-trace-shows).
+4. **`storeMessages` and `storeTools` still work, but don't limit what OTLP records.** `wrapAISDK` and `Think` read them after the new options. With `tracing` set, the kinds of content they don't cover are recorded by default, and `storeTools` covers tool arguments and results, not tool definitions. See [Content options](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing.md#content-options).
+
+### Minor Changes
+
+- [#4086](https://github.com/cloudflare/agents/pull/4086) [`d8b4b00`](https://github.com/cloudflare/agents/commit/d8b4b00ec24b469d748c7f774509ec4afc1f9244) Thanks [@msmps](https://github.com/msmps)! - Send AI SDK GenAI spans through the `otlp` binding with `otlpTracing()`, `wrapAISDK(ai, { tracing })`, `cloudflareTelemetry()`, and the `tracing` property on `AIChatAgent` and `Think`; `tracing` accepts `{ exporter }` or an `otlpTracing()` instance with optional identity defaults. OTLP tracing, including `PiHarness` and `piTracing()`, now records messages, system instructions, tool definitions, tool payloads and error text by default. Set `content: false` to retain metadata only or disable individual categories. See [AI SDK tracing](https://developers.cloudflare.com/agents/api-reference/observability/#ai-sdk-tracing).
+
+### Patch Changes
+
+- [#4088](https://github.com/cloudflare/agents/pull/4088) [`58c4d80`](https://github.com/cloudflare/agents/commit/58c4d804885ed3c057f797d2607feee75926f518) Thanks [@msmps](https://github.com/msmps)! - Reduce temporary memory use when fitting trace content and bound queued and in-flight OTLP exports while allowing up to four concurrent requests.
+
+## 0.36.3
+
+### Patch Changes
+
+- [#4082](https://github.com/cloudflare/agents/pull/4082) [`69947b1`](https://github.com/cloudflare/agents/commit/69947b10deceed777b3224e80d73339d75148d0c) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A chat request from a readonly connection adds only its new user messages, without tool parts, and changes no message the chat holds. See [Readonly connections](https://developers.cloudflare.com/agents/agent-class/readonly-connections/).
+
+- [#4083](https://github.com/cloudflare/agents/pull/4083) [`ddeafed`](https://github.com/cloudflare/agents/commit/ddeafedcc9878ba36f7ad63342d4872ab2c73a5d) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `AIChatAgent` stores only the tool calls its model made: a call a client's chat request or pushed transcript adds is left out while open, a tool part without a string `toolCallId` is left out, and a stored call keeps its tool, its input and an approval answer it already has, while a client can still give a held call its result. See [Reconcile tool calls across transcript updates](https://developers.cloudflare.com/agents/agent-class/communication-channels/chat/chat-agents/#reconcile-tool-calls-across-transcript-updates).
+
+## 0.36.2
+
+### Patch Changes
+
+- [#2785](https://github.com/cloudflare/agents/pull/2785) [`d1508b2`](https://github.com/cloudflare/agents/commit/d1508b2d53bfa20396898c028703c1ebca39713b) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `OpenCodeHarness` `wait()` and `prompt()` pausing for `heartbeatMs / 30` after every run; the pause now only follows a wait that left the session idle with the operation unsettled. See the [OpenCode harness example](https://github.com/cloudflare/agents/blob/main/examples/next/harnesses/opencode/README.md).
+
+- [#4078](https://github.com/cloudflare/agents/pull/4078) [`495e1e8`](https://github.com/cloudflare/agents/commit/495e1e8395c3d1f9649d215a799c4aa9292ff405) Thanks [@msmps](https://github.com/msmps)! - Pi tracing: with Workers tracing on, each agent span gets an anchor span in the Worker's trace, linked to it. See [Trace runs](https://developers.cloudflare.com/agents/harnesses/pi/#trace-runs).
+
+## 0.36.1
+
+### Patch Changes
+
+- [#4073](https://github.com/cloudflare/agents/pull/4073) [`aa82711`](https://github.com/cloudflare/agents/commit/aa82711f44ff27dede56e0ab59e370297109d866) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix channels reporting an interrupted answer when a Durable Object reset cut a response after a completed tool call and before any text (or after only blank text). The reader now waits for the response that continues the turn, so the user gets only the recovered reply.
+
+- [#4071](https://github.com/cloudflare/agents/pull/4071) [`cf6730d`](https://github.com/cloudflare/agents/commit/cf6730d361a54cd444bf82e08b38e312d49578f9) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `AgentClient.call()` re-sending a queued RPC on a later connection after it had already rejected (timeout or `close()`) while offline, which could run it twice.
+
+- [#4064](https://github.com/cloudflare/agents/pull/4064) [`f428f2c`](https://github.com/cloudflare/agents/commit/f428f2c19ff0622bcee4ab33ad93fa27c11cf58f) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `truncateOlderMessages()` and `truncateOlderToolResults()` splitting UTF-16 surrogate pairs, which left lone surrogates in truncated text.
+
+- [#4057](https://github.com/cloudflare/agents/pull/4057) [`572f4cc`](https://github.com/cloudflare/agents/commit/572f4ccea593f2f1fd31b42f28387bc056277d4c) Thanks [@github-actions](https://github.com/apps/github-actions)! - Join runs of `tool-input-delta` chunks before building a reply message, so a large streamed tool input no longer costs quadratic CPU and memory.
+
+- [#4069](https://github.com/cloudflare/agents/pull/4069) [`85b53f1`](https://github.com/cloudflare/agents/commit/85b53f1340d2e8a0daf3dfc412cc72f5e8cf4c45) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Support [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) beside Pi 1.9: the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.9.0 || ~1.10.0`, and the `agents` CLI bundles `@earendil-works/pi-tui` 1.10.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+- [#4068](https://github.com/cloudflare/agents/pull/4068) [`5c42ec0`](https://github.com/cloudflare/agents/commit/5c42ec0bc62955c805917ec9a055005a8d2b6b74) Thanks [@github-actions](https://github.com/apps/github-actions)! - Show the model why a tool call was rejected before it ran (invalid input or an unknown tool name) in the Think harness, instead of "An error occurred.". Other stream errors stay masked.
+
+## 0.36.0
+
+### Minor Changes
+
+- [#4042](https://github.com/cloudflare/agents/pull/4042) [`2479e92`](https://github.com/cloudflare/agents/commit/2479e9292d5bb3dced76e4d3404f254f1a7328ce) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Move to [Pi 1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0): the optional `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` peer ranges are now `~1.9.0`, and the `agents` CLI bundles `@earendil-works/pi-tui` 1.9.0. See [Pi harness](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md).
+
+### Patch Changes
+
+- [#4028](https://github.com/cloudflare/agents/pull/4028) [`fc135a7`](https://github.com/cloudflare/agents/commit/fc135a7c2e5b88c61ab154fce0f26c858b48b434) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Gemini 3 and later can continue a turn after another model's tool calls: agents sends Google's documented placeholder thought signature for function calls that have none. See [Thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures?generate-content=true).
+
+- [#4047](https://github.com/cloudflare/agents/pull/4047) [`437bc24`](https://github.com/cloudflare/agents/commit/437bc24e356ab45c5960a4bd3149ec042c79f733) Thanks [@github-actions](https://github.com/apps/github-actions)! - A running task's wake now comes every 10 s instead of 5 s, so a chat turn longer than 50 s no longer re-arms its Durable Object alarm more than 10 times a minute (`RecurringDurableObjectAlarmWarning`).
+
+- [#4043](https://github.com/cloudflare/agents/pull/4043) [`c4cadee`](https://github.com/cloudflare/agents/commit/c4cadee469e0833fc86b19b8060147138c825560) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Send MCP servers' `auth_url` only to writable connections; readonly connections get the server list with `auth_url: null`.
+
+- [#4025](https://github.com/cloudflare/agents/pull/4025) [`9a8b010`](https://github.com/cloudflare/agents/commit/9a8b010bea502e8dd3c4db2a89e113a57e130108) Thanks [@github-actions](https://github.com/apps/github-actions)! - `agents/harness/opencode` supports opencode 2.5.0 (`@opencode/sdk` and `@opencode/plugin`); the peer range stays `^2.2.3`, so no upgrade is required.
+
+- [#4024](https://github.com/cloudflare/agents/pull/4024) [`52a0879`](https://github.com/cloudflare/agents/commit/52a08792e9cf29ce1771f9197b2a96142dcf4471) Thanks [@github-actions](https://github.com/apps/github-actions)! - `Think.addMessages({ broadcast: false })` honors the option again: no transcript is sent to connected tabs for those messages.
+
+- [#4048](https://github.com/cloudflare/agents/pull/4048) [`4d13821`](https://github.com/cloudflare/agents/commit/4d138217c47e5bd70a8f81b9f0f5acdfa8e36f6c) Thanks [@github-actions](https://github.com/apps/github-actions)! - Deleting a sub-agent (`dynamicAgents.delete()`, `clearAgentToolRuns()` or a child's `destroy()`) no longer aborts the child while its calls are still closing, so Workers Observability and tail traces stop recording `WorkerRuntimeError: Worker invocation ended with exception`.
+
+- [#4051](https://github.com/cloudflare/agents/pull/4051) [`24dffca`](https://github.com/cloudflare/agents/commit/24dffcaa4f1b44bbdbdac07e3589050d1cbb2eb3) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A tool result, tool approval or (in `AIChatAgent`) pushed transcript from a readonly connection is ignored. See [Readonly connections](https://developers.cloudflare.com/agents/agent-class/readonly-connections/).
+
+- [#4049](https://github.com/cloudflare/agents/pull/4049) [`c92b47b`](https://github.com/cloudflare/agents/commit/c92b47b8027ec08cac432f07d7bc4d6aa402c3eb) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A chat turn's `getCurrentAgent().connection` is the socket that sent the request while that socket is open, not another socket with the same id, and a turn a readonly connection asked for stays readonly for `setState()` after the connection closes.
+
+## 0.35.1
+
+This release runs Gemini through `agents/models/pi-ai`, adds experimental decisions with Clef, and fixes Think's `beforeTurn` tools and several chat recovery and resume bugs. `routeAgentRequest()` no longer routes a path with an empty segment, which affects clients that set `basePath` or `prefix` with a stray slash.
+
+### Highlights
+
+- **Gemini in `agents/models/pi-ai`:** `ai("google/gemini-4-neon")` and the other `google/` ids AI Gateway's catalog serves now run, in Google's own Generate Content format. That format carries each function call's thought signature back with its result, which Gemini 3 and later require. A Google model object from pi-ai's registry goes to AI Gateway's `google-ai-studio` path. See [Models for pi-ai](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md).
+- **Decisions with Clef:** `createAI` adds experimental `ai.decision()` for `@cf/cloudflare/clef` and `@cf/cloudflare/clef-flash`, used with the AI SDK's `experimental_decide`. See [Decisions with Clef](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#decisions-with-clef).
+- **Stricter routing:** `routeAgentRequest()` returns `null` for a path with an empty segment before the instance name, such as `//agents/my-agent/alice`. `AgentClient`, `agentFetch()` and `useAgent()` now drop stray slashes from `basePath` and `prefix`, `addMcpServer()` drops them from `agentsPrefix`, and `basePath: "/"` connects to the site root. See [Routing with Authentication](https://github.com/cloudflare/agents/blob/main/docs/agents/routing.md#routing-with-authentication).
+- **Think tools:** tools returned from `beforeTurn` reach the model again, run, and keep their approvals across an eviction. The `messages` a tool's `execute`, its `needsApproval` and the `beforeToolCall`/`afterToolCall` hooks get include the turn's earlier steps again. A turn stopped while `beforeTurn` is still running no longer makes a model call.
+- **Chat fixes:** `useAgentChat` runs a client tool that needs approval once the user approves it, in the tab that approved, when the tool is declared in `tools`, and the reply continues once with its result. It reconnects and resumes the reply, instead of showing "WebSocket closed mid-stream", when the socket closes while a resumed reply is replaying. A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
+
+### Upgrading
+
+Upgrade `@cloudflare/think` and `@cloudflare/ai-chat` together with `agents` if you use them: Think 0.25.1 requires `agents` >=0.35.1. Beyond that, you only need to make changes if a client sets `basePath` or `prefix` with a slash at the start or end, if you added an MCP server with such an `agentsPrefix`, or if you install `@ai-sdk/provider` yourself.
+
+1. **Update the client with the server, or remove the slash,** if a client sets a `basePath` that starts with `/` and points at an Agent, such as `/agents/my-agent/alice`, or a `prefix` that starts or ends with `/`. Clients from 0.35.0 and earlier, and PartySocket used directly, send these as a path with an empty segment, which a 0.35.1 server does not route. Removing the slash also works for older clients.
+2. **Add affected MCP servers again.** An MCP server added before this release with an `agentsPrefix` that starts or ends with `/`, and no `callbackPath`, keeps its old callback URL, which no longer routes. Once it next needs authorizing, remove it with `removeMcpServer()` and add it again.
+3. **Raise `@ai-sdk/provider` to `^4.0.22`** if you install it yourself. The optional peer range moved from `^4.0.0`, because the `agents/models/ai-sdk` types name `Experimental_DecisionModelV4`.
+
+### Patch Changes
+
+- [#3967](https://github.com/cloudflare/agents/pull/3967) [`f4247d0`](https://github.com/cloudflare/agents/commit/f4247d0a38aae4801b6fa84b194b59c725d87b52) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `useAgentChat` runs a client tool that needs approval once the user approves it, in the tab that approved, when the tool is declared in `tools`; the reply continues once with its result. See [Combining with `needsApproval`](https://github.com/cloudflare/agents/blob/main/docs/agents/client-tools-continuation.md#combining-with-needsapproval).
+
+- [#4008](https://github.com/cloudflare/agents/pull/4008) [`7510a65`](https://github.com/cloudflare/agents/commit/7510a65464da6fe785f4bd4554716a950be29387) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `createAI` adds experimental `ai.decision()` for Clef (`@cf/cloudflare/clef`, `@cf/cloudflare/clef-flash`) with the AI SDK's `experimental_decide`. See [Decisions with Clef](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#decisions-with-clef). The optional `@ai-sdk/provider` peer range is now `^4.0.22`, because the `agents/models/ai-sdk` types name `Experimental_DecisionModelV4`.
+
+- [#4010](https://github.com/cloudflare/agents/pull/4010) [`b1c689c`](https://github.com/cloudflare/agents/commit/b1c689c26bf5cf6b8f3b079ee9865d4ff26a97da) Thanks [@aron-cf](https://github.com/aron-cf)! - `agents/models/pi-ai` runs Gemini in Google's own Generate Content format, so a function call's thought signature goes back with its result: `ai("google/gemini-4-neon")` and the other `google/` ids AI Gateway's catalog serves run on `/run`, and a Google model object from pi-ai's registry goes to AI Gateway's `google-ai-studio` path. See [Models for pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+- [#4021](https://github.com/cloudflare/agents/pull/4021) [`9d88b36`](https://github.com/cloudflare/agents/commit/9d88b36759154c675deb140526f5c4e703e29a34) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `useAgentChat` no longer shows a lasting "WebSocket closed mid-stream" error when the socket closes while a resumed reply is replaying, as happened on slow browsers: it reconnects and resumes the reply. See [Resumable Streaming](https://github.com/cloudflare/agents/blob/main/docs/agents/resumable-streaming.md).
+
+- [#4020](https://github.com/cloudflare/agents/pull/4020) [`e18be96`](https://github.com/cloudflare/agents/commit/e18be96ea966bffaf26fdd93aeca38c780cac979) Thanks [@aron-cf](https://github.com/aron-cf)! - `routeAgentRequest()` no longer routes paths with an empty segment before the instance name, such as `//agents/...`, and returns `null` for them. `AgentClient`, `agentFetch()` and `useAgent()` now drop leading slashes from `basePath`, and leading and trailing slashes from `prefix`, as `addMcpServer()` does from `agentsPrefix`. Older releases of these clients, and PartySocket used directly, do not, so on an upgraded server a `basePath` that starts with `/` and points at an Agent, such as `/agents/my-agent/alice`, or a `prefix` that starts or ends with `/`, no longer reaches it: update the client or remove the slash. An MCP server added before this release with an `agentsPrefix` that starts or ends with `/` and no `callbackPath` keeps its old callback URL, which no longer routes: once it next needs authorizing, remove it with `removeMcpServer()` and add it again. See [Routing with Authentication](https://github.com/cloudflare/agents/blob/main/docs/agents/routing.md#routing-with-authentication).
+
+- [#3993](https://github.com/cloudflare/agents/pull/3993) [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
+
+- [#3994](https://github.com/cloudflare/agents/pull/3994) [`3e7cc13`](https://github.com/cloudflare/agents/commit/3e7cc134d98dd759576e448b42df4dcc6f2e9c04) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Think: a turn stopped while its `beforeTurn` hook is still running no longer makes a model call when the hook returns.
+
+- [#4001](https://github.com/cloudflare/agents/pull/4001) [`bf678fa`](https://github.com/cloudflare/agents/commit/bf678fa929d7420256c63c97a00b4febdfe6719d) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think's `beforeTurn` tools reach the model again, run, and keep their approvals across an eviction. See [Per-turn tool overrides](https://developers.cloudflare.com/agents/harnesses/think/tools/).
+
+- [#4005](https://github.com/cloudflare/agents/pull/4005) [`8536663`](https://github.com/cloudflare/agents/commit/8536663454abf421a5425289276533f68ba03cc6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: the `messages` a tool's `execute`, its `needsApproval` and the `beforeToolCall`/`afterToolCall` hooks get include the turn's earlier steps again, as in 0.24.
+
 ## 0.35.0
 
 ### Minor Changes

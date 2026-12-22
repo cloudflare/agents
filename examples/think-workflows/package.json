@@ -18,8 +18,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",
-    "cf": "1.0.0",
+    "cf": "1.3.0",
     "typescript": "^6.0.3",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.176.2"
   }
 }

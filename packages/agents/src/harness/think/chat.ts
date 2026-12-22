@@ -441,6 +441,23 @@ export class ThinkChat extends LifecycleCapability {
     }
   }
 
+  /** Message ids the app wrote with no broadcast: no transcript is sent. */
+  readonly #quiet = new Set<string>();
+
+  /** @internal Run `write`, sending no transcript for the messages `ids` it stores. */
+  async withoutBroadcast<T>(
+    ids: readonly string[],
+    write: () => Promise<T>
+  ): Promise<T> {
+    const added = ids.filter((id) => !this.#quiet.has(id));
+    for (const id of added) this.#quiet.add(id);
+    try {
+      return await write();
+    } finally {
+      for (const id of added) this.#quiet.delete(id);
+    }
+  }
+
   #onEvent(event: ThinkSessionEvent): void {
     // The turns frame their own replies: the transcript when it changes
     // outside a turn, and a clear, are what is sent from here.
@@ -457,6 +474,12 @@ export class ThinkChat extends LifecycleCapability {
         if (
           event.operationId === undefined &&
           this.#harness.framedByTurn(this.#session, event.message.id)
+        ) {
+          return;
+        }
+        if (
+          event.operationId === undefined &&
+          this.#quiet.has(event.message.id)
         ) {
           return;
         }

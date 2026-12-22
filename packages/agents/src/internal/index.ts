@@ -15,7 +15,14 @@
 export { TaskSettlement } from "../tasks/settlement";
 export { RECENT_MESSAGE_LIMIT } from "../sessions/core";
 export { moveReleaseStreams } from "../streams/release-migration";
-export { distrustHeld, heldTrustIn, whileConnected } from "../chat/chat-host";
+export {
+  chatOriginIn,
+  distrustHeld,
+  heldTrustIn,
+  originContext,
+  whileConnected
+} from "../chat/chat-host";
+export { onlyServerToolCalls } from "../chat/tab-tool-calls";
 export { SUPERSEDED_BY } from "../tasks/tasks";
 export { importTaskRun, type ImportedTaskRun } from "../tasks/store";
 export { setSessionConfig } from "../sessions/release-config";
@@ -147,3 +154,4 @@ export {
 export { tracer as agentTracer } from "../observability/tracing/cloudflare";
 export type { AgentTracer } from "../observability/tracing/tracer";
 export { turnTelemetryV6 } from "../harness/think/telemetry";
+export { recordingOf, resolveTracing } from "../observability/otlp/tracing";

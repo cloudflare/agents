@@ -1587,6 +1587,12 @@ describe("think messengers core", () => {
       expect(posted).not.toContain(INTERRUPTED_MESSENGER_RESPONSE);
     });
 
+    it("posts the answer a stalled call's retry completed, not the empty-response text", async () => {
+      const posted = await sendAndSettle(`stall-${crypto.randomUUID()}`, "it");
+
+      expect(posted).toEqual(["Got it"]);
+    }, 30_000);
+
     it("posts the apology once when recovery is exhausted", async () => {
       const posted = await sendAndSettle(
         `recover-exhaust-${crypto.randomUUID()}`,

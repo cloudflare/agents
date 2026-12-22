@@ -5,6 +5,8 @@ import {
   type Connection
 } from "../../index.ts";
 import type { ConnectionContext } from "../../index.ts";
+import { chatOriginOf, originContext } from "../../chat/chat-host.ts";
+import type { ChatOrigin } from "../../chat/chat-host.ts";
 
 // Test Agent for readonly connections feature
 export class TestReadonlyAgent extends Agent<
@@ -131,5 +133,29 @@ export class TestReadonlyAgent extends Agent<
       ...updates
     }));
     return { state: conn.state, isReadonly: this.isConnectionReadonly(conn) };
+  }
+
+  /** Keep the chat origin of connection `connectionId`, as a chat run does. */
+  async recordChatOriginForTest(connectionId: string): Promise<void> {
+    const conn = Array.from(this.getConnections()).find(
+      (c) => c.id === connectionId
+    );
+    if (!conn) throw new Error(`no connection ${connectionId}`);
+    await this.ctx.storage.put("chatOrigin", chatOriginOf(conn));
+  }
+
+  /** The connection the kept chat origin names now, and its visible state. */
+  async chatOriginConnectionForTest(): Promise<{
+    id: string | null;
+    state: string | null;
+  }> {
+    const origin = await this.ctx.storage.get<ChatOrigin>("chatOrigin");
+    const connection = originContext(this, origin, () =>
+      this.getConnections()
+    )?.connection;
+    return {
+      id: connection?.id ?? null,
+      state: connection ? JSON.stringify(connection.state) : null
+    };
   }
 }

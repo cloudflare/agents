@@ -12,7 +12,11 @@
  */
 
 import type { ModelMessage } from "ai";
-import { truncatedSuffix, truncateToolOutput } from "./tool-output-truncation";
+import {
+  sliceWellFormed,
+  truncatedSuffix,
+  truncateToolOutput
+} from "./tool-output-truncation";
 import type { SessionMessage } from "../sessions/types";
 
 export interface TruncateOptions {
@@ -100,7 +104,7 @@ export function truncateOlderMessages(
           changed = true;
           return {
             ...part,
-            text: `${text.slice(0, maxText)}... [truncated ${text.length} chars]`
+            text: `${sliceWellFormed(text, maxText)}... [truncated ${text.length} chars]`
           };
         }
       }
@@ -232,7 +236,7 @@ function truncateModelOutput(
         const cut =
           maxChars <= suffix.length
             ? suffix.slice(0, maxChars)
-            : `${text.slice(0, remaining)}${suffix}`;
+            : `${sliceWellFormed(text, remaining)}${suffix}`;
         return [withInlineText(item, cut)];
       });
       return { ...output, value };

@@ -6,7 +6,6 @@ import {
   readUIMessageStream,
   stepCountIs,
   streamText,
-  wrapLanguageModel,
   type LanguageModelUsage,
   type ModelMessage,
   type Tool,
@@ -14,15 +13,21 @@ import {
   type UIMessage,
   type UIMessageChunk
 } from "ai";
-import {
-  openAISDKOperation,
-  type AISDKOperationTrace
-} from "../../observability/ai/wrapper/wrap";
+import type { AISDKOperationTrace } from "../../observability/ai/wrapper/wrap";
 import { tracer } from "../../observability/tracing/cloudflare";
-import { agentSpanAttributes } from "../../observability/agent-span-attributes";
+
 import { wrapTools } from "../../observability/ai/wrapper/tools";
+
 import * as aiSdk from "ai";
-import { turnAttributes, turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
+import { createToolCallErrorText } from "./stream-errors";
+import {
+  canResumeTurn,
+  openTurnTrace,
+  turnTelemetryV6,
+  turnTelemetryV7,
+  type TurnIdentity,
+  type TurnOperation
+} from "./telemetry";
 
 /** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
 const USES_AI_SDK_V7_TELEMETRY = "registerTelemetry" in aiSdk;
@@ -92,6 +97,9 @@ import {
   type ChatTurnResult,
   type InterruptedToolPart,
   type ChatDeps,
+  type ChatOrigin,
+  isAddOnly,
+  chatOriginIn,
   heldTrustIn
 } from "../../chat/chat-host";
 import type { ChatLane } from "../../chat/chat-functions";
@@ -109,6 +117,7 @@ import {
   iterateWithStallWatchdog
 } from "../../chat/stall-watchdog";
 import { continuationWaitsOnClient } from "../../chat/before-turn";
+import { toolPartAsError } from "../../chat/tool-state";
 import { replyIsRemovedAsEmpty } from "../../chat/repair-transcript";
 import { StreamAccumulator } from "../../chat/stream-accumulator";
 import {
@@ -305,6 +314,8 @@ const CARRY_BATCH = 50;
 /** The checkpoint key a placed operation's progress is kept under. */
 /** The run checkpoint a released version's progress was carried into. */
 const TURN_KEY = "turn";
+/** OTLP root identity and usage across attempts of one operation. */
+const TRACE_KEY = "think:trace";
 /** The run checkpoint holding how a placed operation's turn runs. */
 const PLACED_KEY = "think:placed";
 
@@ -386,13 +397,8 @@ type ParkedCall = {
   readonly provisional?: readonly string[];
 };
 
-/** A submission's attempt, among those running in an isolate. */
-function submissionAttemptKey(session: ThinkSessionId, operationId: string) {
-  return `${session}\u0000${operationId}`;
-}
-
 /** What an attempt's model calls used so far, as its span reports it. */
-function tracedTotals(live: LiveRun) {
+function tracedTotals(live: Pick<LiveRun, "traced" | "toolCalls">) {
   const { traced, toolCalls } = live;
   return (
     traced && {
@@ -413,6 +419,12 @@ function tracedTotals(live: LiveRun) {
         toolCalls > 0 && { toolCalls: Array.from({ length: toolCalls }) })
     }
   );
+}
+
+function traceOrigin(turn: TurnContext): TurnTrace["origin"] {
+  if (turn.live.toolAnswer || turn.placed.trigger === "tool-answer")
+    return "tool-answer";
+  return turn.live.submission ? "submission" : undefined;
 }
 
 /** The token details one model call reported, whichever shape it used. */
@@ -522,11 +534,11 @@ type LiveRun = {
    */
   hookStep?: number;
   /** The tab the operation runs for, once it was read from its run. */
-  origin?: { readonly tab: string | undefined };
+  origin?: { readonly tab: ChatOrigin | undefined };
   /** Whether the shared chat dispatch submitted the operation. */
   dispatched?: true;
-  /** The attempt's operation span: its model calls and tool runs are under it. */
-  trace?: AISDKOperationTrace;
+  /** The turn's OTLP span, or this attempt's native span. */
+  trace?: TurnOperation;
   /** Whether the span was described from a model call yet. */
   described?: true;
   /**
@@ -568,6 +580,7 @@ type LiveRun = {
    * answered: `beforeTurn` runs before the answered calls do.
    */
   toolAnswer?: boolean;
+  submission?: boolean;
   /**
    * The host abandoned this attempt's recovery itself (a turn too stale to
    * recover), which is not the app declining to continue it.
@@ -613,6 +626,13 @@ type LiveRun = {
   outputValue?: unknown;
   /** Settles when the attempt has returned. */
   readonly done: Promise<void>;
+};
+
+/** Only the fields needed to resume a turn, never prompts or tool payloads. */
+type TurnTrace = Pick<LiveRun, "traced" | "toolCalls"> & {
+  readonly identity: TurnIdentity;
+  readonly continuation: boolean;
+  readonly origin?: "submission" | "tool-answer";
 };
 
 /** How a placed operation's turn runs. */
@@ -1315,7 +1335,7 @@ function withOutcome(part: ToolCallPart, outcome: ToolOutcome): ToolCallPart {
           output: outcome.output,
           preliminary: undefined
         }
-      : { ...part, state: "output-error", errorText: outcome.errorText }
+      : toolPartAsError(part, outcome.errorText)
   ) as ToolCallPart;
 }
 
@@ -1637,9 +1657,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   run.id
                 );
               }
-              return definition === SUBMISSION_DEFINITION
-                ? this.#asSubmission(run, () => this.#operate(input, run))
-                : this.#operate(input, run);
+              return this.#operate(
+                input,
+                run,
+                definition === SUBMISSION_DEFINITION
+              );
             }
             const session = this.#operationOf(run.id)[0];
             // Once, when the request is placed (a later attempt has them):
@@ -1729,9 +1751,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // copy already won where it covers the tab's). Its metadata stays
             // the stored row's: that is the server's.
             const storedById = new Map(history.map((row) => [row.id, row]));
+            // A message a readonly connection brought changes no stored
+            // message, even one stored after it arrived (a reply that was
+            // streaming then): it makes no rewrite.
+            const runMetadata = this.#tasks.peek(run.id)?.metadata;
             const rewrites = reconciled.flatMap((sent) => {
               const row = storedById.get(sent.id);
-              if (row === undefined || row === sent) return [];
+              if (
+                row === undefined ||
+                row === sent ||
+                isAddOnly(input, runMetadata, sent.id)
+              ) {
+                return [];
+              }
               // The stored message stands. What it takes from the tab's copy
               // is the outcome of a call it still holds open (a tool's output
               // the transcript lacks). A call it has settled keeps its stored
@@ -2468,20 +2500,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * @internal The tab (the run's `chat.origin`, which the shared dispatch
+   * @internal The tab (the run's `chat` metadata, which the shared dispatch
    * sets for a tab's request and for a tool answer's continuation) whose
    * operation of `session` the caller runs inside, read synchronously.
    */
-  originOf(session: ThinkSessionId): string | undefined {
+  originOf(session: ThinkSessionId): ChatOrigin | undefined {
     if (this.insideOperation(session) === undefined) return undefined;
     const runId = runningChatTurn();
     if (runId === undefined) return undefined;
     // Read once per operation: a run's origin does not change, and every
     // tool call and hook of the turn asks for it.
     const live = this.#live.get(session);
-    if (!live) return originIn(this.#tasks.peek(runId));
+    if (!live) return chatOriginIn(this.#tasks.peek(runId)?.metadata);
     if (live.origin === undefined) {
-      live.origin = { tab: originIn(this.#tasks.peek(runId)) };
+      live.origin = { tab: chatOriginIn(this.#tasks.peek(runId)?.metadata) };
     }
     return live.origin.tab;
   }
@@ -3100,8 +3132,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     host: ChatHostDeps,
     /**
      * Whether the session's observers are still told of a running turn's
-     * own question and reply (a `message` event each). Think's shell
-     * follows the session's change feed instead and passes nothing.
+     * own question and reply (a `message` event each). Think and
+     * `ThinkChat` both pass `true`, so a channel next to the tabs (a
+     * messenger) hears of the turn's own reply. Leave it off only for a
+     * host with no observers next to its tabs.
      */
     heard = false
   ): ChatDeps {
@@ -3585,12 +3619,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   async #operate(
     stored: OperationRunInput,
-    run: TaskStep
+    run: TaskStep,
+    submission = false
   ): Promise<OperationOutcome | TaskSettlement> {
     const [session, operationId] = this.#operationOf(run.id);
     let finish = () => {};
     const live: LiveRun = {
       operationId,
+      submission,
       ...(stored.dispatched && { dispatched: true }),
       ...(stored.toolAnswer && { toolAnswer: true }),
       partial: [],
@@ -3603,6 +3639,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     this.#live.set(session, live);
     // Whether the chat turn started: from then on it frames its own end.
     let turned = false;
+    let retrying = false;
     try {
       let placed = run.checkpoint.get<Placed>(PLACED_KEY);
       if (!placed) {
@@ -3610,29 +3647,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const legacy = run.checkpoint.get<TurnState>(TURN_KEY);
         placed = legacy
           ? await this.#carryTurn(run, session, legacy, live)
-          : stored.input.kind === "messages" && stored.input.messages.length > 0
-            ? // The request's messages are stored here, as the turn starts.
-              await this.#groupedNow(
-                "persist_incoming_messages",
-                "turn",
-                {
-                  session,
-                  operationId,
-                  continuation: false,
-                  // As `chat_turn` is told below: a submission's store is
-                  // the submission's.
-                  ...(stored.toolAnswer === true
-                    ? { origin: "tool-answer" as const }
-                    : this.#submissionAttempts.has(
-                          submissionAttemptKey(session, operationId)
-                        )
-                      ? { origin: "submission" as const }
-                      : {})
-                },
-                {},
-                () => this.#place(run, session, operationId, stored, live)
-              )
-            : await this.#place(run, session, operationId, stored, live);
+          : await this.#place(run, session, operationId, stored, live);
       }
       if ("ended" in placed) {
         this.#endUnrunChatTurn(run.id, placed.ended);
@@ -3651,17 +3666,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           recorded?.outcome ?? { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
         );
       }
-      let built =
-        live.built ??
-        (await this.#prepared(
-          session,
-          operationId,
-          placed.continues,
-          () => this.#build(session),
-          // A tab's answer through the chat dispatch places a continuing
-          // turn: its setup is named as the turn a tool's answer starts.
-          stored.toolAnswer === true || placed.trigger === "tool-answer"
-        ));
+      let built = live.built ?? (await this.#build(session));
       // Tools a caller lent this turn, with the function that runs them:
       // client tools, so they go last, as in Think: one with the name of a
       // server tool, or of a tool a tab declared, is the tool for this
@@ -3726,31 +3731,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // at the newest of those messages gives the model them, and
             // does not read the stored path again.
             ...(host?.heldMessages && { heldMessages: host.heldMessages }),
-            ...(host?.heldIsWhole && { heldIsWhole: host.heldIsWhole }),
-            // The chat module's grouping spans around the turn's steps
-            // (`chat_turn`, the store of the reply), with what this
-            // harness says of the turn: its trigger, channel and
-            // continuation, as its own spans carry them.
-            span: (name, phase, attributes, work) =>
-              this.#groupedNow(
-                name,
-                phase,
-                {
-                  session,
-                  operationId,
-                  continuation: placed.continues,
-                  ...(stored.toolAnswer === true ||
-                  placed.trigger === "tool-answer"
-                    ? { origin: "tool-answer" as const }
-                    : this.#submissionAttempts.has(
-                          submissionAttemptKey(session, operationId)
-                        )
-                      ? { origin: "submission" as const }
-                      : {})
-                },
-                attributes,
-                work
-              )
+            ...(host?.heldIsWhole && { heldIsWhole: host.heldIsWhole })
           },
           this.#chatHost(run, session, operationId, built, placed, live),
           // The transcript a turn sends names the waiting requests' messages.
@@ -3807,7 +3788,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             );
           }
         }
-        if (result instanceof TaskSettlement) return result;
+        if (result instanceof TaskSettlement) {
+          // A retry is this run's next attempt: the turn's span goes on.
+          retrying = result.kind === "retry";
+          return result;
+        }
         const ended = await this.#outcome(run, session, result, live);
         // The turn has ended: the failure kept for a give-up goes.
         this.#forgetFailure(run);
@@ -3832,7 +3817,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     } catch (error) {
       live.failure ??= error;
-      if (endsAttempt(error, run)) throw error;
+      if (endsAttempt(error, run)) {
+        retrying = !run.signal.aborted && !isTaskCancellation(error);
+        throw error;
+      }
       console.error(`ThinkHarness operation ${operationId} failed`, error);
       const ended = await this.#giveUp(run, session, errorText(error), live);
       this.#forgetFailure(run);
@@ -3869,22 +3857,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           console.warn("ThinkHarness could not record a kept reply", error);
         }
       }
-      // The attempt's operation span ends with it. A stopped attempt is
-      // cancelled, and one whose last model call (or the attempt itself)
-      // failed is failed, as a wrapped `streamText` call ends its span.
-      // What its model calls used is on the span however it ends.
-      const totals = tracedTotals(live);
-      if (run.signal.aborted) {
-        live.trace?.fail(
-          new DOMException("The operation was aborted.", "AbortError"),
-          totals
-        );
-      } else if (live.failure !== undefined) {
-        live.trace?.fail(live.failure, totals);
+      // Native spans end per attempt. Only OTLP can resume the same root.
+      if (retrying && live.trace?.identity) live.trace = undefined;
+      else if (live.trace) {
+        const totals = tracedTotals(live);
+        if (run.signal.aborted)
+          live.trace.fail(
+            new DOMException("The operation was aborted.", "AbortError"),
+            totals
+          );
+        else if (live.failure !== undefined)
+          live.trace.fail(live.failure, totals);
+        else live.trace.finish(totals);
+        if (live.trace.identity) this.#writeTrace(run, null);
       }
-      // Otherwise its totals, or nothing when no model call finished.
-      // Ending a span twice is a no-op.
-      live.trace?.finish(totals);
       if (this.#live.get(session) === live) this.#live.delete(session);
       finish();
     }
@@ -4130,6 +4116,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 ? "overflow"
                 : "terminal"
             : "terminal",
+        errorText: (error, context) =>
+          hooks?.errorText?.(
+            error instanceof ModelCallError ? error.error : error,
+            {
+              session,
+              operationId,
+              requestId: context.requestId
+            }
+          ) ?? (error instanceof Error ? error.message : String(error)),
         onContextOverflow: async (call) => {
           if (hooks?.onContextOverflow) {
             const room = await hooks.onContextOverflow({
@@ -4256,13 +4251,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           const repaired =
             tool && !streaming && toolRecovery(tool) === "rerun"
               ? part
-              : ({
-                  ...part,
-                  state: "output-error",
+              : toolPartAsError(
+                  part as InterruptedToolPart,
                   // A lent tool went with its caller's turn; a
                   // `beforeTurn` tool comes back only when the hook runs
                   // again, after this repair: both calls were cut short.
-                  errorText: !tool
+                  !tool
                     ? executorOf(part as ToolCallPart) === "lent" ||
                       executorOf(part as ToolCallPart) === "turn"
                       ? INTERRUPTED_TOOL_ERROR
@@ -4270,7 +4264,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                     : streaming
                       ? INPUT_CUT_OFF_ERROR
                       : INTERRUPTED_TOOL_ERROR
-                } as InterruptedToolPart);
+                );
           const own = this.#options.repairInterruptedToolPart;
           return own
             ? (own(
@@ -4415,13 +4409,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       case "answer": {
         const history = asUIMessages(await handle.getHistory());
         // A continuation's setup: its attempt finds it built (`live.built`).
-        const built = await this.#prepared(
-          session,
-          operationId,
-          true,
-          () => this.#build(session),
-          true
-        );
+        const built = await this.#build(session);
         const { tools } = built;
         // The answered message is published before the model loop runs, if
         // it runs at all: watches read its client tools from these. The
@@ -4694,12 +4682,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       return ended;
     }
-    const built = await this.#prepared(
-      session,
-      this.#operationOf(run.id)[1],
-      true,
-      () => this.#build(session)
-    );
+    const built = await this.#build(session);
     live.built = built;
     if (reply) {
       for (const toolCallId of state.started ?? []) {
@@ -5860,6 +5843,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // A call that finished well ends an earlier call's failure (a
       // retry); one whose stream carried an error is the failure.
       live.failure = modelError;
+      // So an attempt after a reset goes on from this call's totals.
+      this.#keepTrace(turn);
       // Read only for a span somebody will see.
       if (trace.traced)
         void Promise.resolve(result.finishReason).then(
@@ -5874,6 +5859,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const stream = result.toUIMessageStream({
       originalMessages: [] as UIMessage[],
       generateMessageId: () => messageId,
+      onError: createToolCallErrorText(),
 
       // The participant who started the turn runs its client tools.
       messageMetadata: ({ part }) =>
@@ -7046,6 +7032,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     this.#cut.delete(operationId);
     this.#failedWith.delete(record.runId);
     let result = this.#result(record);
+    const running = this.#live.get(session);
+    const live = running?.operationId === operationId ? running : undefined;
+    // A stop can arrive during recovery, before the attempt reopens the
+    // root. Let it finish first; only close the saved span if it didn't.
+    if (record.status === "aborted" && live) await live.done;
+    if (
+      (record.attempt > 1 || record.status !== "completed") &&
+      !live?.trace?.identity
+    ) {
+      this.#finishPendingTrace(
+        record,
+        session,
+        operationId,
+        result.status === "unanswered"
+      );
+    }
     let message: UIMessage | undefined;
     if (record.status === "completed") {
       const outcome = record.result as OperationOutcome | undefined;
@@ -7061,12 +7063,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         result = { ...result, text: textOf(message) };
       }
     } else {
-      // A stopped attempt still unwinding in this isolate keeps what it
-      // streamed itself; anything it left is kept from the turn's stream.
-      const live = this.#live.get(session);
-      if (record.status === "aborted" && live?.operationId === operationId) {
-        await live.done;
-      }
       message = await this.#keepStreamed(
         undefined,
         session,
@@ -7075,7 +7071,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ? (result.reason ?? "unanswered")
           : "unanswered",
         undefined,
-        record.status === "aborted" && live?.operationId === operationId
+        record.status === "aborted" && live
           ? { started: live.started ?? new Set() }
           : undefined
       );
@@ -7131,15 +7127,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     }
     try {
       // The tab the operation ran for, from the record this report holds.
-      const origin = (record.metadata?.chat as { origin?: unknown } | undefined)
-        ?.origin;
+      const origin = chatOriginIn(record.metadata);
       await this.#extensions.hook("onTurnEnd", {
         ...result,
         ...((record.result as OperationOutcome | undefined)?.continuation && {
           continuation: true
         }),
         ...(message && { message }),
-        ...(typeof origin === "string" && { origin })
+        ...(origin && { origin })
       });
     } catch (error) {
       console.error("ThinkHarness onTurnEnd hook failed", error);
@@ -7568,8 +7563,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const tracing = this.#options.tracing?.({
       session: turn.session,
       operationId: turn.operationId,
-      continuation: turn.placed.continues
+      continuation: turn.placed.continues,
+      origin: traceOrigin(turn)
     });
+    return this.#traceSettings(tracing, given);
+  }
+
+  #traceSettings(
+    tracing: ThinkTracing | undefined,
+    given?: Record<string, unknown>
+  ) {
     const telemetry: Record<string, unknown> = {};
     if (tracing === undefined && given === undefined) {
       return { tracing, telemetry };
@@ -7598,172 +7601,47 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return { tracing, telemetry };
   }
 
-  /**
-   * `work` as a grouping span the chat module (or this harness) names, with
-   * `given` and then the turn's attributes as this harness's own spans
-   * carry them. With no tracing asked for, `work` alone. `work` may answer
-   * at once or later: what it returns is returned.
-   */
-  #groupedNow<T>(
-    name: string,
-    phase: string,
-    turn: {
-      session: ThinkSessionId;
-      operationId: string;
-      continuation: boolean;
-      origin?: "submission" | "tool-answer";
-    },
-    given: Readonly<Record<string, string | number | boolean | undefined>>,
-    work: () => T
-  ): T {
-    const tracing = this.#options.tracing?.(turn);
-    if (tracing === undefined) return work();
-    const attributes: Record<string, string | number | boolean> = {};
-    for (const [key, value] of Object.entries(given)) {
-      if (value !== undefined) attributes[key] = value;
-    }
-    // SAFETY: `withSpan` returns what `work` returns, or its promise.
-    return (tracing.tracer ?? tracer).withSpan(
-      name,
-      {
-        ...agentSpanAttributes({
-          agentClassName: tracing.agentName ?? "",
-          sessionId: tracing.conversationId ?? "",
-          sessionName: tracing.agentId
-        }),
-        "cloudflare.agents.operation.name": name,
-        "cloudflare.agents.storage.grouped": true,
-        "cloudflare.agents.storage.system": "durable_object",
-        "cloudflare.agents.storage.phase": phase,
-        "cloudflare.agents.component": "think",
-        ...attributes,
-        ...turnAttributes(tracing.turn)
-      },
-      work
-    ) as T;
-  }
-
-  /**
-   * `work` as a grouping span of the SDK's own, with the attributes the
-   * Agent's spans of that kind carry (the storage phase they group, the
-   * agent's name) and no operation name. With no tracing asked for,
-   * `work` alone.
-   */
-  #grouped<T>(
-    name: string,
-    phase: string,
-    turn: {
-      session: ThinkSessionId;
-      operationId: string;
-      continuation: boolean;
-      origin?: "submission" | "tool-answer";
-    },
-    attributes: (
-      tracing: ThinkTracing
-    ) => Record<string, string | number | boolean>,
-    work: () => Promise<T>
-  ): Promise<T> {
-    const tracing = this.#options.tracing?.(turn);
-    if (tracing === undefined) return work();
-    return Promise.resolve(
-      (tracing.tracer ?? tracer).withSpan(
-        name,
-        {
-          // What the Agent's own grouping spans carry, from what the host
-          // says of itself.
-          ...agentSpanAttributes({
-            agentClassName: tracing.agentName ?? "",
-            sessionId: tracing.conversationId ?? "",
-            sessionName: tracing.agentId
-          }),
-          "cloudflare.agents.operation.name": name,
-          "cloudflare.agents.storage.grouped": true,
-          "cloudflare.agents.storage.system": "durable_object",
-          "cloudflare.agents.storage.phase": phase,
-          "cloudflare.agents.component": "think",
-          ...attributes(tracing)
-        },
-        work
-      )
-    );
-  }
-
-  /**
-   * A submission's attempt as think 0.24 grouped it: `chat_submission`
-   * with `execute_chat_submission` inside it, around the whole attempt.
-   */
-  /** The submissions whose attempt is running in this isolate. */
-  readonly #submissionAttempts = new Set<string>();
-
-  #asSubmission<T>(run: TaskStep, work: () => Promise<T>): Promise<T> {
-    const [session, operationId] = this.#operationOf(run.id);
-    const turn = {
-      session,
-      operationId,
-      continuation: false,
-      origin: "submission" as const
-    };
-    // Held while the attempt runs, for the spans opened inside it.
-    const key = submissionAttemptKey(session, operationId);
-    this.#submissionAttempts.add(key);
-    const attempt = () =>
-      work().finally(() => this.#submissionAttempts.delete(key));
-    const attributes = () => ({
-      "cloudflare.agents.turn.request_id": operationId,
-      "cloudflare.agents.turn.trigger": "submission",
-      "cloudflare.agents.turn.admission": "execute-submission"
-    });
-    return this.#grouped(
-      "chat_submission",
-      "submission",
-      turn,
-      attributes,
-      () =>
-        this.#grouped(
-          "execute_chat_submission",
-          "submission",
-          turn,
-          attributes,
-          attempt
-        )
-    );
-  }
-
-  /**
-   * `work`, which builds an attempt before its first model call (its
-   * tools, its prompt), as a `prepare_agent` span with the turn's
-   * attributes: a reader sees the setup apart from the model call.
-   */
-  #prepared<T>(
+  #finishPendingTrace(
+    record: TaskRecord,
     session: ThinkSessionId,
     operationId: string,
-    continuation: boolean,
-    work: () => Promise<T>,
-    /** A tool's answer started it (its placement knows). */
-    answered = false
-  ): Promise<T> {
-    // Opened before the host has heard of the turn: it is told what
-    // started the operation, so it names the turn as it will. Known from
-    // the attempt that is running (no read of the run).
-    const origin = answered
-      ? ("tool-answer" as const)
-      : this.#submissionAttempts.has(submissionAttemptKey(session, operationId))
-        ? ("submission" as const)
-        : undefined;
-    return this.#grouped(
-      "prepare_agent",
-      "turn",
-      { session, operationId, continuation, ...(origin && { origin }) },
-      (tracing) => turnAttributes(tracing.turn),
-      work
-    );
+    failed: boolean
+  ): void {
+    try {
+      const kept = this.#tasks.checkpointOf<TurnTrace | null>(
+        record.runId,
+        TRACE_KEY
+      );
+      if (!kept || record.metadata?.[TRACE_KEY]) return;
+      const tracing = this.#options.tracing?.({
+        session,
+        operationId,
+        continuation: kept.continuation ?? false,
+        origin: kept.origin
+      });
+      if (!canResumeTurn(tracing)) return;
+      const { telemetry } = this.#traceSettings(tracing);
+      const trace = openTurnTrace(tracing, telemetry, kept.identity);
+      const totals = tracedTotals(kept);
+      if (record.status === "aborted")
+        trace.fail(
+          new DOMException("The operation was aborted.", "AbortError"),
+          totals
+        );
+      else if (failed) trace.fail(new Error("Turn failed"), totals);
+      else trace.finish(totals);
+      // Terminal reports can be redelivered. The run is no longer claimed,
+      // so mark it in metadata rather than writing an attempt checkpoint.
+      this.#tasks.patchMetadata(record.runId, TRACE_KEY, { ended: true });
+    } catch {
+      console.warn("ThinkHarness could not finish the turn's trace");
+    }
   }
 
   /**
-   * The attempt's operation span, opened at its first use: a tool the
-   * attempt runs before its first model call (an approved call a
-   * continuation starts with) is under it too. Named for the agent; its
-   * model and request are written at the first model call.
+   * OTLP resumes the same operation span across attempts of a turn.
+   * Native tracing opens one per attempt. Open it on first use so an
+   * approved tool that runs before the first model call is a child too.
    */
   #traceOf(
     turn: TurnContext,
@@ -7773,19 +7651,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     if (turn.live.trace) return turn.live.trace;
     const { tracing, telemetry: own } = this.#telemetryOf(turn, undefined);
     const telemetry = given ?? own;
-    const trace = openAISDKOperation(
-      { wrapLanguageModel },
-      {
-        options: {
-          storeMessages: tracing?.storeMessages ?? false,
-          storeTools: tracing?.storeTools ?? false
-        },
-        tracer: tracing?.tracer ?? tracer
-      },
-      // SAFETY: the telemetry settings alone: what names the span.
-      telemetry as never
-    );
+    // The span an earlier attempt of the turn opened, when one did.
+    let kept: TurnTrace | undefined;
+    if (turn.run.attempt > 1 && canResumeTurn(tracing)) {
+      try {
+        kept =
+          turn.run.checkpoint.get<TurnTrace | null>(TRACE_KEY) ?? undefined;
+      } catch {
+        console.warn("ThinkHarness could not read the turn's trace");
+      }
+    }
+    const trace = openTurnTrace(tracing, telemetry, kept?.identity);
     turn.live.trace = trace;
+    if (kept && trace.identity) {
+      turn.live.traced = kept.traced;
+      turn.live.toolCalls = kept.toolCalls;
+    } else this.#keepTrace(turn);
     // A stop ends the span at the stop itself, cancelled, as a wrapped
     // `streamText` call ends its own: not when the attempt has cleaned up
     // after it (the kept reply is read first), which can be after the
@@ -7793,13 +7674,34 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // reaches an exporter with its name alone. Ending it again later is a
     // no-op.
     const cancelled = () =>
-      trace.fail(
+      turn.live.trace?.fail(
         new DOMException("The operation was aborted.", "AbortError"),
         tracedTotals(turn.live)
       );
     if (turn.run.signal.aborted) cancelled();
     else turn.run.signal.addEventListener("abort", cancelled, { once: true });
     return trace;
+  }
+
+  #keepTrace(turn: TurnContext): void {
+    const { trace, traced, toolCalls } = turn.live;
+    if (!trace?.identity) return;
+    this.#writeTrace(turn.run, {
+      identity: trace.identity,
+      continuation: turn.placed.continues,
+      origin: traceOrigin(turn),
+      // Persist usage, not the provider's finish reason.
+      traced: traced && { ...traced, finishReason: undefined },
+      toolCalls
+    });
+  }
+
+  #writeTrace(run: TaskStep, value: TurnTrace | null): void {
+    try {
+      run.checkpoint.set(TRACE_KEY, value);
+    } catch {
+      console.warn("ThinkHarness could not update the turn's trace");
+    }
   }
 
   /**
@@ -7823,7 +7725,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       wrapTools(
         tracing?.tracer ?? tracer,
         { [toolName]: tool },
-        tracing?.storeTools ?? false,
+        tracing?.recording?.toolCalls ??
+          tracing?.recording?.content ??
+          tracing?.storeTools ??
+          false,
         {
           agentName: tracing?.agentName,
           agentId: tracing?.agentId ?? text(metadata?.agentId),
@@ -7836,7 +7741,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           : new Map([[approvedCallId, toolName]])
       ) as Record<string, T>
     )[toolName];
-    // Under the attempt's operation span, when it has one: the tool's span
+    // Under the turn's operation span, when it has one: the tool's span
     // is its child.
     const execute = (traced as { execute?: unknown }).execute;
     if (trace === undefined || typeof execute !== "function") return traced;

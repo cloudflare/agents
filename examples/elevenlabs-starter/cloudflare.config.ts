@@ -30,37 +30,36 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  ELEVENLABS_API_KEY: bindings.secret(),
-  AUDIO_BUCKET: bindings.r2({
-    name: "elevenlabs-audio"
-  }),
-  VoiceChatAgent: bindings.durableObject({
-    worker,
-    exportName: "VoiceChatAgent"
-  }),
-  SoundscapeAgent: bindings.durableObject({
-    worker,
-    exportName: "SoundscapeAgent"
-  }),
-  CharacterAgent: bindings.durableObject({
-    worker,
-    exportName: "CharacterAgent"
-  }),
-  MusicAgent: bindings.durableObject({
-    worker,
-    exportName: "MusicAgent"
-  }),
-  // Bindings
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      ELEVENLABS_API_KEY: bindings.secret(),
+      AUDIO_BUCKET: bindings.r2({
+        name: "elevenlabs-audio"
+      }),
+      VoiceChatAgent: bindings.durableObject({
+        worker,
+        exportName: "VoiceChatAgent"
+      }),
+      SoundscapeAgent: bindings.durableObject({
+        worker,
+        exportName: "SoundscapeAgent"
+      }),
+      CharacterAgent: bindings.durableObject({
+        worker,
+        exportName: "CharacterAgent"
+      }),
+      MusicAgent: bindings.durableObject({
+        worker,
+        exportName: "MusicAgent"
+      }),
+      // Bindings
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

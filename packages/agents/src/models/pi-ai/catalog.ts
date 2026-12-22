@@ -8,7 +8,8 @@
  *    owns. Its metadata comes from pi-ai's generated Workers AI registry.
  * 2. Anything else — a model object the caller built from their own pi-ai
  *    registry import, or an id resolved through pi-ai's generated Cloudflare
- *    AI Gateway registry. pi keeps those current; we only route them.
+ *    AI Gateway registry (and, for the `google/` ids that registry leaves out,
+ *    pi-ai's own Google registry). pi keeps those current; we only route them.
  *
  * A model is plain data in pi-ai, so the options a model was created with ride
  * on it under symbol keys: `JSON.stringify` and `structuredClone` drop them,
@@ -23,6 +24,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { CLOUDFLARE_AI_GATEWAY_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-ai-gateway.models";
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models";
+import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
 import type { WorkersAIModelId } from "../core/catalog";
 import type { ModelOptions } from "../core/settings";
 
@@ -253,6 +255,39 @@ function gatewayCatalogId(slug: string, id: string): string {
   return `${slug}/${catalogId}`;
 }
 
+/**
+ * The id AI Gateway's catalog runs a pi-ai Google entry under, or `undefined`
+ * for an entry the catalog does not serve. The catalog lists Gemini's numbered
+ * models (`gemini-<version>-<name>`) and drops Google's `-preview` suffix:
+ * `google/gemini-3.1-pro` is Google's `gemini-3.1-pro-preview`. Google's
+ * rolling aliases (`gemini-flash-latest`), Gemma, Deep Research and variants
+ * of a preview (`gemini-3.1-pro-preview-customtools`) are not in it. Checked
+ * against the live catalog for every entry in pi-ai 1.8.0: this gives exactly
+ * the 15 Gemini ids it serves.
+ */
+function googleCatalogId(id: string): string | undefined {
+  if (!/^gemini-\d/.test(id) || id.includes("-preview-")) return undefined;
+  return id.replace(/-preview$/, "");
+}
+
+/**
+ * pi-ai's Google entries under the ids AI Gateway's catalog serves them by.
+ * An entry whose own id is the catalog's wins over a preview that maps onto
+ * the same id, so a model Google takes out of preview keeps its own metadata.
+ */
+function googleCatalogEntries(): Map<string, Model<Api>> {
+  const map = new Map<string, Model<Api>>();
+  for (const entry of Object.values(GOOGLE_MODELS) as Model<Api>[]) {
+    const catalogId = googleCatalogId(entry.id);
+    if (catalogId === undefined) continue;
+    const specifier = `google/${catalogId}`;
+    if (entry.id === catalogId || !map.has(specifier)) {
+      map.set(specifier, entry);
+    }
+  }
+  return map;
+}
+
 let gatewayRegistry: Map<string, Model<Api>> | undefined;
 
 /**
@@ -260,6 +295,12 @@ let gatewayRegistry: Map<string, Model<Api>> | undefined;
  * Gateway's catalog runs each entry under (see {@link gatewayCatalogId}).
  * `/compat` entries are skipped: they alias `@cf/` ids the Workers AI registry
  * already declares, and those belong on the run path.
+ *
+ * pi-ai's gateway registry lists no Google model: its generator routes only
+ * OpenAI, Anthropic and Workers AI ids. AI Gateway's catalog serves Gemini on
+ * `/run` in Google's own Generate Content format, though, and pi-ai's Google
+ * registry carries those models' metadata — `thinkingLevelMap`, limits, cost —
+ * so its entries fill in the `google/` ids the gateway registry does not have.
  */
 function buildGatewayRegistry(): Map<string, Model<Api>> {
   const map = new Map<string, Model<Api>>();
@@ -269,6 +310,9 @@ function buildGatewayRegistry(): Map<string, Model<Api>> {
     const slug = slugOf(entry);
     if (slug === undefined || slug === "compat") continue;
     map.set(gatewayCatalogId(slug, entry.id), entry);
+  }
+  for (const [specifier, entry] of googleCatalogEntries()) {
+    if (!map.has(specifier)) map.set(specifier, entry);
   }
   return map;
 }
