@@ -292,7 +292,7 @@ drops them on start (#2299):
 
 - `cf:keep-alive` — gone. Keep-alive is the `KeepAlive` capability
   (`lifecycle/keep-alive.ts`): one `keep-alive:heartbeat` job held while holds
-  are open, re-timed every `keepAliveIntervalMs`, cancelled at zero holds. A
+  are open, re-timed every `keepAliveIntervalMs`, cancelled at zero holds. In a
   sub-agent the heartbeat is a job in the sub-agent's own queue, which its root
   wakes like any other.
 - `cf:housekeeping` — no longer pushed. Fibers are Task runs, so their

@@ -56,7 +56,7 @@ Every way to start a turn submits an operation to the `ThinkHarness` session, so
 For each model run Think:
 
 1. Optionally waits for MCP connections (`waitForMcpConnections`).
-2. Merges tools, later sources overriding earlier ones on name collisions. The sources are ordered harness extensions: workspace tools (`createAITools` from `@cloudflare/computer`, with no options), `fetchTools`, then after the agent's own `getTools()`: compiled `getActions()`, sandboxed extension tools, skill tools, MCP tools (when `includeMcpTools`) and a workflow turn's final-answer tool. Client tool schemas go last.
+2. Merges tools, later sources overriding earlier ones on name collisions. The sources are ordered harness extensions: workspace tools (`createAITools` from `@cloudflare/computer`, with no options), `fetchTools`, the context tools (`set_context`, `search_context`), then after the agent's own `getTools()`: compiled `getActions()`, sandboxed extension tools, skill tools, MCP tools (when `includeMcpTools`) and a workflow turn's final-answer tool. Client tool schemas go last.
 3. Applies the active channel's tool filter and instructions from `configureChannels()`.
 4. Builds the system prompt from an overridden `getSystemPrompt()` followed by the frozen context-block prompt. Think's default `getSystemPrompt()` is used only when no context block renders.
 5. Assembles model messages from the Session path, with compaction overlays applied.
@@ -69,9 +69,9 @@ After the turn, `onChatResponse(result)` fires from every path; `onChatError(err
 
 ### Streaming and persistence
 
-`ThinkHarness` streams each model call into a Streams instance it composes and builds the message with the AI SDK's `readUIMessageStream`. Chunks are stored there and broadcast to connected clients except those waiting to resume. The RPC path forwards chunks to the `StreamCallback`.
+`ThinkHarness` streams each model call into a Streams instance it composes and builds the message with the AI SDK's `readUIMessageStream`. Chunks are stored there in batches and broadcast to connected clients except those waiting to resume. A tool's call is written at once, before the tool runs, as are its result and the end of a step, so a reset while a tool with side effects runs keeps the call and does not run it again (unless the tool declares `recovery: "rerun"`). The RPC path forwards chunks to the `StreamCallback`.
 
-When a turn finishes, Think persists the assistant message and discards its stream in one SQLite transaction (the cutover), so a crash leaves either the stream (recovery rebuilds the message from it) or the message, never both. The transcript broadcast (`cf_agent_chat_messages`) is sent before the terminal `done` frame, because clients switch to ready on `done` and a later snapshot would overwrite a message the user sent in between ([#2119](https://github.com/cloudflare/agents/issues/2119)).
+When a turn finishes, Think persists the assistant message and discards its stream in one SQLite transaction (the cutover), so a crash leaves the live stream (recovery rebuilds the message from it) or the stored reply, never both and never neither. The same transaction marks the run as answered: a run replayed after it reports its end, `onChatResponse` included, and does not ask the model again. The transcript broadcast (`cf_agent_chat_messages`) is sent before the terminal `done` frame, because clients switch to ready on `done` and a later snapshot would overwrite a message the user sent in between ([#2119](https://github.com/cloudflare/agents/issues/2119)).
 
 Writes go through the Sessions pipeline, which sanitizes provider metadata and strips reserved metadata keys. Sessions never truncates: media parts move to content-addressed attachment rows, and a message too large for one row is split across continuation rows. Incoming client messages are reconciled against the server path with `reconcileMessages` before they are written.
 
@@ -89,7 +89,9 @@ Durable chat recovery is always on. Every chat turn is a `ThinkHarness` operatio
 
 The browser sends tool schemas with the chat request. Think converts them with `createToolsFromClientSchemas()` and merges them last. The latest schemas and request body are persisted in the session's config under `transcript:chat:request`, so they survive hibernation and apply to auto-continuations. Values an earlier release kept in `think_config` (`lastClientTools`, `lastBody`) are migrated into it.
 
-Tool results and approvals update the matching tool part through the shared `applyToolUpdate` helpers, persist it, and broadcast `cf_agent_message_updated`. When the client asks to continue, results are coalesced for 50 ms and then one continuation turn runs.
+Tool results and approvals update the matching tool part through the shared `applyToolUpdate` helpers, persist it, and broadcast `cf_agent_message_updated`. A result for the reply that is still streaming is added to its stream and written at once; an approval decision for it is stored at once and applied after the reply is stored.
+
+When the client asks to continue, the continuation starts only once every call in the reply is answered, and an idempotency key makes it one turn however many answers race. A provider rejects a request with an unanswered call, and each batch should cost one model call. The continuation then waits 50 ms before asking the model; a stop in that window drops it.
 
 ### Wire protocol
 
@@ -215,7 +217,7 @@ Actions can record advisory delivery metadata for the current reply with `ctx.at
 Think and `AIChatAgent` share Sessions, Streams, reconciliation, concurrency strategies, durable recovery, programmatic turns, and the client protocol and hook. The remaining differences are intentional:
 
 - Think owns model selection, the tool loop, context assembly, and compaction. `AIChatAgent` exposes `onChatMessage() → Response` and leaves the model call to the subclass.
-- Think treats regeneration as a new branch. `AIChatAgent` keeps destructive regeneration and `maxPersistedMessages`.
+- `AIChatAgent` keeps a flat transcript and `maxPersistedMessages`. (Both store a regenerated reply as a new branch, keeping the old one.)
 - `AIChatAgent` converts legacy message shapes (`autoTransformMessages`) and accepts client transcript sync. Think expects current UI messages and is server-authoritative.
 - Think adds workspace tools, extensions, actions, channels, messengers, submissions, scheduled tasks, workflows, and `chat()` RPC.
 

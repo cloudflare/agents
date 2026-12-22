@@ -15,9 +15,9 @@ Browser / Client                        Durable Object (withVoice or withVoiceIn
 ┌──────────┐   binary PCM (16kHz)       ┌──────────────────────────────────────┐
 │ Mic      │ ─────────────────────────► │ AudioConnectionManager (per-conn)    │
 │          │                            │   ↓                                  │
-│          │   JSON: end_of_speech      │ VAD (optional)                       │
+│          │   JSON: end_of_speech      │ Transcriber (continuous, per call)   │
 │          │ ─────────────────────────► │   ↓                                  │
-│          │                            │ STT (batch or streaming)             │
+│          │                            │ end of turn, decided by its model    │
 │          │   JSON: transcript         │   ↓                                  │
 │          │ ◄───────────────────────── │ onTurn() / onTranscript()            │
 │          │   binary: audio            │   ↓ (SentenceChunker, withVoice only)│
@@ -241,14 +241,14 @@ Convenience methods on `withVoice`. `speak()` synthesizes and sends audio to one
 
 Defined in `types.ts`:
 
-| Interface              | Methods                                                        |
-| ---------------------- | -------------------------------------------------------------- |
-| `Transcriber`          | `createSession(options?): TranscriberSession`                  |
-| `TranscriberSession`   | `feed(chunk)`, `close()`, optional `waitUntilReady()`          |
-| `TTSProvider`          | `synthesize(text, signal?): Promise<ArrayBuffer \| null>`      |
-| `StreamingTTSProvider` | `synthesizeStream(text, signal?): AsyncGenerator<ArrayBuffer>` |
+| Interface              | Methods                                                                           |
+| ---------------------- | --------------------------------------------------------------------------------- |
+| `Transcriber`          | `createSession(options?): TranscriberSession`                                     |
+| `TranscriberSession`   | `feed(chunk)`, `close()`, optional `waitUntilReady()`, `updateAgentContext(text)` |
+| `TTSProvider`          | `synthesize(text, signal?): Promise<ArrayBuffer \| null>`                         |
+| `StreamingTTSProvider` | `synthesizeStream(text, signal?): AsyncGenerator<ArrayBuffer>`                    |
 
-A transcriber session reports through callbacks such as `onInterim` and `onUtterance`. `AbortSignal` on TTS allows cancelling in-flight calls on interrupt. All built-in and external providers pass it through.
+A transcriber session reports through callbacks such as `onInterim` and `onUtterance`. The pipeline calls `updateAgentContext` with each reply it has spoken, as context for the user's next turn. `AbortSignal` on TTS allows cancelling in-flight calls on interrupt. All built-in and external providers pass it through.
 
 ### Built-in providers (Workers AI)
 

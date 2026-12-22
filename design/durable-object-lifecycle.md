@@ -107,7 +107,9 @@ keeps one job per run for its deadline ([rfc-fibers.md](./rfc-fibers.md)); an
 MCP capability can store reconnect state in its own table. They coordinate only
 through the job queue and do not depend on Scheduler.
 
-Keep-alive and deferred destruction are Lifecycle modules over jobs. They
+Keep-alive and deferred destruction are Lifecycle modules over jobs. The
+destroy job is pushed as `exclusive`, so teardown goes ahead without other
+capabilities knowing about it: a held keep-alive cannot delay it. The job queue
 replaced an earlier pull-based contract, in which a capability returned its next
 time from `getNextAlarm()` and ran from an `onAlarm()` hook.
 
@@ -117,9 +119,9 @@ schema migration; it then pushes each schedule as a job and runs it from
 existing Agent scheduling methods remain compatibility delegators.
 
 Capabilities extending `LifecycleCapability` receive these services: `name`,
-`storage`, `sockets`, `ready`, `status`, `jobs`, `runInHostContext`, `events`,
-`routes` and `schema`. Scheduled callbacks are registered on the Scheduler
-itself, so the typed scheduling surface and the runtime dispatch target are the
+`className`, `storage`, `sockets`, `ready`, `status`, `jobs`, `runInHostContext`,
+`trackAlarmWork`, `events`, `routes` and `schema`. Scheduled callbacks are
+registered on the Scheduler itself, so the typed scheduling surface and the runtime dispatch target are the
 same object by construction. That service surface is the whole contract:
 Scheduler consumes only standard services plus its own callbacks and policy
 options, and a future capability composes the same way with no host adapter.

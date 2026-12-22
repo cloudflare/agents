@@ -10,7 +10,7 @@ Related:
   facet-backed routing mechanics.
 - [`examples/next/routing`](../examples/next/routing) demonstrates the basic
   two-object shape: a per-user index and independent chat Durable Objects.
-- [`examples/assistant`](../examples/assistant) shows the user-scoped services
+- The former `examples/assistant` showed the user-scoped services
   that must remain shared across chats: workspace, MCP connections, OAuth, and
   cross-chat scheduling.
 

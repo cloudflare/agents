@@ -76,7 +76,7 @@ Per isolate: one abort controller and one promise per running attempt (`#active`
 
 ## The chat turn
 
-`chat/turn-task.ts` is the chat-turn definition an earlier release ran turns under; it now only finishes the runs that release left (current turns run `chatTurnDefinition` in `chat/chat-host.ts`, see [chat-turn-core.md](./chat-turn-core.md)). It passes the turn's closure as `local`. The run's input carries the turn's snapshot in its stash envelope (`envelope`, left out when it cannot be kept as JSON or would not fit), and the checkpoint entry `stash` holds the app's latest `stash()` data. A replay hands recovery the envelope with that data. Older runs are still read: a run from before the input carried the snapshot has its whole envelope in the checkpoint entry `snapshot`, and a turn accepted before checkpoints kept it in storage under `__cf_chat_turn_snapshot:chat_<nonce>` (read once, then deleted).
+`chat/turn-task.ts` is the chat-turn definition an earlier release ran turns under; it now only finishes the runs that release left (current turns run `chatTurnDefinition` in `chat/chat-host.ts`). It passes the turn's closure as `local`. The run's input carries the turn's snapshot in its stash envelope (`envelope`, left out when it cannot be kept as JSON or would not fit), and the checkpoint entry `stash` holds the app's latest `stash()` data. A replay hands recovery the envelope with that data. Older runs are still read: a run from before the input carried the snapshot has its whole envelope in the checkpoint entry `snapshot`, and a turn accepted before checkpoints kept it in storage under `__cf_chat_turn_snapshot:chat_<nonce>` (read once, then deleted).
 
 ## Fibers
 

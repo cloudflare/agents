@@ -79,14 +79,14 @@ The companion APIs are:
 
 Statuses are intentionally simple:
 
-| Status      | Meaning                                        |
-| ----------- | ---------------------------------------------- |
-| `pending`   | Accepted and waiting for its turn              |
-| `running`   | Claimed by the agent and executing             |
-| `completed` | The Think turn completed successfully          |
-| `aborted`   | The submission was cancelled                   |
-| `skipped`   | Turn state was reset before the submission ran |
-| `error`     | Execution failed or recovery was unsafe        |
+| Status      | Meaning                                 |
+| ----------- | --------------------------------------- |
+| `pending`   | Accepted and waiting for its turn       |
+| `running`   | Claimed by the agent and executing      |
+| `completed` | The Think turn completed successfully   |
+| `aborted`   | The submission was cancelled            |
+| `skipped`   | Turn state was reset                    |
+| `error`     | Execution failed or recovery was unsafe |
 
 There is no public `recovering` status. Chat recovery is an implementation
 detail; externally the submission remains `running` until recovery reaches a
@@ -117,10 +117,13 @@ timestamps, the messages as the run's input and the app's metadata. Progress and
 output are kept in the run's metadata under `__cf_progress`.
 
 The retired `cf_think_submissions` table is moved into runs once: each row is
-deleted as it is moved, and the table is removed after the last.
+deleted as it is moved. After the last, a root drops the table and a sub-agent
+keeps it, empty.
 `messagesAppliedAt` is no longer written. It is read only from rows a release
-left, to decide as that release did whether a `running` row can run again: with
-any of its messages already in the Session, it cannot, and it becomes `error`.
+left. A `running` one whose turn's run or fiber is still there carries on with
+that turn. With neither left, it is decided as that release did whether it can
+run again: with any of its messages already in the Session, it cannot, and it
+becomes `error`.
 
 The run is the durable source of truth. In-memory state may accelerate the
 current isolate, but the implementation must be able to reconstruct progress
@@ -143,6 +146,22 @@ from SQLite after hibernation.
 
 There is no separate drain or submission queue: Tasks' lane is the queue.
 
+## Failure boundaries
+
+A reset at any point neither loses accepted work nor adds its messages twice:
+
+| Reset                         | What happens                                                 |
+| ----------------------------- | ------------------------------------------------------------ |
+| Before the run exists         | The caller got no `accepted: true` and may retry             |
+| After the run exists          | The run survives and runs                                    |
+| While the messages are placed | All of them are stored or none is                            |
+| After they are placed         | Chat recovery continues the turn; the status stays `running` |
+
+The messages and the record that they were placed (`think:placed` in the run's
+checkpoint) are written in one transaction, and a later attempt that finds the
+record does not place them again. Without that, a recovered submission could
+repeat the user's messages in the conversation.
+
 ## Recovery Rules
 
 There is no start-up reconciliation of submissions. An interrupted submission's
@@ -162,9 +181,9 @@ entirely.
 
 `resetTurnState()` starts an abort of every turn in the session, submissions
 included, and returns without waiting. Turns started afterwards wait for that
-stop first. Submissions that were still `pending` end `skipped`, though not
-before `resetTurnState()` returns; there is no drain left that could claim one in
-between.
+stop first. Submissions that were still `pending` end `skipped`, possibly
+only after `resetTurnState()` has returned; there is no drain left that could
+claim one in between.
 
 `cancelSubmission()` aborts a `pending` or `running` submission's run, including
 one in recovery, which is an attempt of the same run.
@@ -260,5 +279,7 @@ Think's existing lane, Session integration, and chat recovery machinery.
 - Reset does not wait for the stop; turns started afterwards do.
 - Terminal statuses are final; late completion paths must not overwrite them.
 - Idempotent retries must not append duplicate messages.
+- A submission's messages and the record that they were placed are written in one
+  transaction; recovery never places them again.
 - Public inspection should expose the user contract, not internal recovery
   markers.
