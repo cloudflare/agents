@@ -2,6 +2,12 @@
 
 ## 0.26.1
 
+This release fixes what people see when a model call fails or stalls. If you override `onChatError` to hide provider errors, connected tabs now get your text when a call fails for good. A messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, after a stalled call is retried. See [`onChatError`](https://github.com/cloudflare/agents/blob/main/docs/think/lifecycle-hooks.md#onchaterror).
+
+### Upgrading
+
+1. **Upgrade `agents` to 0.38.0** with Think. The error text fix needs both. Think still accepts `agents` >=0.37.0, so your package manager won't require it.
+
 ### Patch Changes
 
 - [#4124](https://github.com/cloudflare/agents/pull/4124) [`7c0f324`](https://github.com/cloudflare/agents/commit/7c0f324fb9272edd27db9bc357094f6846e7c8ea) Thanks [@github-actions](https://github.com/apps/github-actions)! - A Think messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, when a stalled model call is retried: the channel hears of the reply the turn stores.

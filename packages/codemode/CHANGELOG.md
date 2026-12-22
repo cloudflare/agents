@@ -2,6 +2,8 @@
 
 ## 0.5.11
 
+`DynamicWorkerExecutor` can now cap a sandbox's CPU time and subrequests: `new DynamicWorkerExecutor({ loader, limits: { cpuMs, subRequests } })`. Unlike `timeout`, `cpuMs` also stops code that never yields, such as `while (true) {}`. A run or tool call that throws an empty error message is now reported as failed. There's nothing you need to change. This is `@cloudflare/codemode`, not Pi's code mode.
+
 ### Patch Changes
 
 - [#3524](https://github.com/cloudflare/agents/pull/3524) [`c2b6fb0`](https://github.com/cloudflare/agents/commit/c2b6fb04f7fc6ed0c3394e728f64d249970af54a) Thanks [@github-actions](https://github.com/apps/github-actions)! - Add an optional `limits` option (`cpuMs`, `subRequests`) to `DynamicWorkerExecutor`, passed to `loader.load()` so callers can cap sandbox CPU time and subrequests.
