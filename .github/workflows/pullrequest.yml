@@ -20,7 +20,9 @@ env:
 jobs:
   # Whether the pull request changes anything but prose: documentation
   # (`docs/**`, `design/**`, any `*.md`, which covers changesets). A prose-only change
-  # runs `prose` alone; anything else runs `check`, `publish` and `test`.
+  # runs `prose` alone; anything else runs `check`, `publish` and `test`. A
+  # renamed file counts by its old path too, so moving source into docs/ is
+  # not prose.
   changes:
     timeout-minutes: 5
     runs-on: ubuntu-24.04
@@ -33,7 +35,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
           echo "$files"
           if echo "$files" | grep -qvE '^(docs|design)/|\.md$'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
