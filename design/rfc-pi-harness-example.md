@@ -98,7 +98,7 @@ over Tasks, the driver, and the state machine, and records everything that was h
 - Drive pi from `agents/state-machine` (#2338). Rejected: pi-durable's
   scheduler leaves nothing to drive in passes, and child machines overlap
   with pi's own task ownership.
-- Ship `agents/harness` now. Rejected at first, until the items above land.
+- Ship `agents/harness` now. Rejected at the time, pending the items above.
 
 ## The decision
 

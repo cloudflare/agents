@@ -2,9 +2,9 @@
 
 # RFC: one turn core for `AIChatAgent` and `Think`
 
-Status: accepted. Phase 1 and the client-request part of Phase 2 are implemented. The rest of Phase 2 and Phases 3 to 5 are the plan.
+Status: accepted. Phases 1 to 4 were built in November 2026, then replaced before any release by the chat module in [rfc-slim-hosts.md](./rfc-slim-hosts.md) (for `Think`, by `ThinkHarness`), and their code is deleted. Phase 5 was not done as written.
 
-See also: [chat-turn-core.md](./chat-turn-core.md) is the design doc for the turn core as it is implemented. It has every difference settled after this RFC was accepted, what still differs, and the known gaps. This RFC is the decision as it was accepted and is not updated.
+See also: [chat-turn-core.md](./chat-turn-core.md) is the design doc for the turn core as it was built. It has every difference settled after this RFC was accepted. This RFC is the decision as it was accepted and is not updated.
 
 Related:
 
@@ -40,7 +40,7 @@ Move the turn loop of `AIChatAgent` and `Think` into `agents/chat`, in phases, e
 
 The hosts keep what is theirs. `AIChatAgent` keeps `onChatMessage`, the flat transcript and destructive regenerate. `Think` keeps its inference loop, the Session tree, submissions, actions and channels. The core owns the order things happen in.
 
-### Phase 1: turn coordination (implemented)
+### Phase 1: turn coordination
 
 `ChatTurns` (`packages/agents/src/chat/chat-turns.ts`) owns the state a host needs to run one turn at a time, and the rules across it:
 
@@ -57,7 +57,7 @@ Both hosts construct one `ChatTurns` with a small `ChatTurnsHost` (the transcrip
 
 `AIChatAgent` is about 220 lines shorter and `Think` about 110, counting the recovery stop `Think` gained. No public API changes.
 
-### Phase 2: one admission path (client requests implemented)
+### Phase 2: one admission path
 
 Every way a turn starts should go through one function in the core: a client request, `saveMessages`, `continueLastTurn`, an auto-continuation, a recovery continue or retry, an agent-tool run.
 
@@ -67,7 +67,7 @@ The client request handler was the largest piece, and it is done. `ChatTurns.run
 
 Both continuation turns now start with `takeContinuation()`, which reads the pending continuation when the turn starts.
 
-Still to do in this phase: `saveMessages`, `continueLastTurn`, the retry turn, recovery turns and agent-tool runs each build their own turn around the queue. They should go through one `admit()` in the core, with `TurnSpec` as its input.
+Also part of this phase: `saveMessages`, `continueLastTurn`, the retry turn, recovery turns and agent-tool runs each build their own turn around the queue. They should go through one `admit()` in the core, with `TurnSpec` as its input.
 
 ### Phase 3: the reply pump
 
@@ -127,7 +127,7 @@ Notes on the open ones:
 
 The TLA+ models that found the races describe the tying code, which is now `ChatTurns`. D6, D9 and D10 were checked in the models before the code changed: each old behavior is a variant of the model that breaks a named rule (`ChatPending.tla` for D6). `ChatTurns.tla` maps to `chat-turns.ts` and the two hosts' handlers. Each guard in the core has a variant of the model with the guard removed, and the variant must break its rule. The models are not in the repo yet. If this RFC is accepted I would like to check them in next to the core, so a change to `chat-turns.ts` can be checked the same way a test is run.
 
-The implemented parts are covered by unit tests for `ChatTurns` (`__tests__/chat-turns.test.ts`) and by the host suites. Each behavior `Think` gained has a test that failed first: a stop during a running recovery, and a request cancelled while it waited in the queue. The existing host tests pass unchanged except for one helper that called a removed private method and one that waited out the removed retry.
+The first parts built were covered by unit tests for `ChatTurns` (`__tests__/chat-turns.test.ts`) and by the host suites. Each behavior `Think` gained has a test that failed first: a stop during a running recovery, and a request cancelled while it waited in the queue. The existing host tests passed unchanged except for one helper that called a removed private method and one that waited out the removed retry.
 
 ## The alternatives
 
