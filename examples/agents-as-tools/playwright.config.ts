@@ -67,9 +67,9 @@ export default defineConfig({
     screenshot: "only-on-failure",
     video: "retain-on-failure"
   },
-  // Auto-boot `vite dev` before tests. `agents-as-tools`'s `npm start`
-  // resolves to `vite dev`, which the @cloudflare/vite-plugin upgrades
-  // into a workerd-running dev server with the real `ai` binding
+  // Auto-boot the dev server before tests. `agents-as-tools`'s `npm start`
+  // is `cf dev`, which runs Vite with @cloudflare/vite-plugin: a
+  // workerd-running dev server with the real `ai` binding
   // (`dev: { remote: true }` in cloudflare.config.ts).
   webServer: {
     command: "rm -rf .cloudflare/state && npm start",
