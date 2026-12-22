@@ -42,7 +42,7 @@
       "files": ["**/*"],
       "plugins": ["import"],
       "rules": {
-        "import/no-commonjs": "error"
+        "import/no-commonjs": ["error", { "allowConditionalRequire": false }]
       }
     },
     {
