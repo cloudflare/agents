@@ -111,7 +111,7 @@ Oxlint does **not** handle formatting — Oxfmt does.
 ### Workers conventions
 
 - Always TypeScript, always ES modules
-- `cloudflare.config.ts` for configuration, run with `cf` (`cf dev`, `cf deploy`, `cf workers types`). End-to-end fixtures, `packages/agents/src/tests` (started with `unstable_dev` by the React tests), `nightly/`, `agent-think`, `examples/cross-domain` and `site/agents` still use `wrangler.jsonc` and Wrangler.
+- `cloudflare.config.ts` for configuration, run with `cf` (`cf dev`, `cf deploy`, `cf workers types`). End-to-end fixtures, `packages/agents/src/tests` (started with `unstable_dev` by the React tests), `nightly/`, `agent-think` and `site/agents` still use `wrangler.jsonc` and Wrangler.
 - All configs use `compatibilityDate: "2026-06-11"` and `compatibilityFlags: ["nodejs_compat"]` (`compatibility_date`/`compatibility_flags` in `wrangler.jsonc`)
 - Never hardcode secrets — declare them with `bindings.secret()` and set them with `cf workers secrets update` or `.env`
 - No native/FFI dependencies (must run in Workers runtime)

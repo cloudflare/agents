@@ -66,7 +66,7 @@ Full-stack examples use `start` (not `dev`) for the development server:
 ```json
 {
   "scripts": {
-    "start": "vite dev",
+    "start": "cf dev",
     "deploy": "cf deploy",
     "types": "cf workers types --no-include-runtime"
   }
@@ -90,7 +90,7 @@ Server-only examples:
 - `compatibilityDate: "2026-06-11"`, `compatibilityFlags: ["nodejs_compat"]`
 - Import the entrypoint with the `cf-worker` attribute: `import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };`
 - Declare every Durable Object class and Workflow under `worker.exports` (`exports.durableObject({ storage: "sqlite" })`, `exports.workflow(...)`)
-- Bindings to the Worker's own classes: put every Worker field except `env` in `const worker = defineWorker({ ... })`, bind with `bindings.durableObject({ worker, exportName: "MyAgent" })`, build `env` as its own `const`, and export `defineConfig({ worker: { ...worker, env } })`. A Worker name string (`worker: "my-example"`) leaves the namespace untyped, and bindings written inline inside `defineConfig` are widened to every export.
+- Bindings to the Worker's own classes: put every Worker field except `env` in `const worker = defineWorker({ ... })`, bind with `bindings.durableObject({ worker, exportName: "MyAgent" })`, and export `defineConfig({ worker: { ...worker, env: { ... } } })`. A Worker name string (`worker: "my-example"`) leaves the namespace untyped.
 - Secrets the example needs: `bindings.secret()`, with the keys listed in `.env.example`
 - Full-stack apps with client routing: add `assets: { notFoundHandling: "single-page-application" }`
 - Use `runWorkerFirst` to route API/agent paths to the Worker
@@ -293,7 +293,7 @@ const result = await agent.call("doSomething", ["hello"]);
 
 - Keep example-specific dependencies minimal — these ship as learning material
 - Shared dependencies (`react`, `vite`, etc.) live in the root `package.json`
-- Declare `cf` and the bundler (`@cloudflare/vite-plugin` for full-stack examples, `wrangler` for server-only ones) in the example's own `package.json`: `cf` only looks for them there
+- Declare `cf` in the example's own `package.json`, and `wrangler` too for server-only examples: `cf` only looks for Wrangler there. Full-stack examples can take `vite` and `@cloudflare/vite-plugin` from the root
 - Only add dependencies in the example's `package.json` if they're specific to what the example demonstrates
 
 ### README.md
@@ -309,5 +309,3 @@ Every example needs one. Keep it short:
 ## Known issues to clean up
 
 See `TODO.md` in this folder for the full checklist.
-
-- `cross-domain/` has a `vite.config.ts` but does not use `@cloudflare/vite-plugin`
