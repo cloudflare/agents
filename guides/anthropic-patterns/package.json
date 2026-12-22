@@ -5,7 +5,8 @@
     "workers-ai-provider": "^4.0.0"
   },
   "devDependencies": {
-    "chalk": "^5.6.2"
+    "chalk": "^5.6.2",
+    "wrangler": "^4.145.0"
   },
   "description": "The anthropic patterns, implemented with cloudflare agents",
   "keywords": [],
