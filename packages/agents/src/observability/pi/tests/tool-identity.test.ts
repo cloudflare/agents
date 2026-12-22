@@ -12,7 +12,8 @@ import { obj, str } from "@earendil-works/pi-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { describeMcpToolCall } from "../../mcp-tool-call";
 import type { ExportedSpan, PiToolCall, PiTracingOptions } from "../index";
-import { openTestAgent } from "./harness";
+import type { PiTracingState } from "../index";
+import { context, LastingStorage, openTestAgent } from "./harness";
 
 const Forecast = obj({ city: str() });
 
@@ -24,7 +25,8 @@ afterEach(async () => {
 /** Has the model call a `forecast` tool once, and returns the call's span. */
 async function forecastSpan(
   identifyTool?: PiTracingOptions["identifyTool"],
-  work: (args: { city: string }) => Promise<ToolPark | void> = async () => {}
+  work: (args: { city: string }) => Promise<ToolPark | void> = async () => {},
+  options: Partial<PiTracingOptions> = {}
 ): Promise<ExportedSpan> {
   const tool: ToolRegistration<typeof Forecast> = {
     name: "forecast",
@@ -50,6 +52,7 @@ async function forecastSpan(
       fauxAssistantMessage(fauxText("Sunny."))
     ],
     extensions: [extension],
+    ...options,
     ...(identifyTool ? { identifyTool } : {})
   });
   agents.push(agent);
@@ -175,5 +178,186 @@ describe("pi tool identity", () => {
     );
     expect(span.attributes["gen_ai.tool.type"]).toBe("datastore");
     expect(span.attributes["mcp.method.name"]).toBe("tools/call");
+  });
+});
+
+describe("pi tool identity across a restart", () => {
+  const identity = {
+    name: "weather.forecast",
+    type: "extension",
+    attributes: { "app.region": "eu" }
+  };
+  const identified = {
+    "gen_ai.tool.name": "weather.forecast",
+    "gen_ai.tool.type": "extension",
+    "app.region": "eu"
+  };
+
+  /** Durable state both processes share, as a Durable Object's `ctx.storage.kv`. */
+  function lastingState() {
+    const values = new Map<string, unknown>();
+    const state: PiTracingState = {
+      get: (key) => values.get(key),
+      put: (key, value) => void values.set(key, structuredClone(value)),
+      delete: (key) => values.delete(key)
+    };
+    return { values, state };
+  }
+
+  /** A `forecast` tool that parks for ten minutes; `cancel` runs as it's aborted. */
+  function parkingTool(cancel: () => Promise<void> = async () => {}) {
+    let parked!: () => void;
+    const isParked = new Promise<void>((resolve) => (parked = resolve));
+    const tool: ToolRegistration<typeof Forecast> = {
+      name: "forecast",
+      description: "Get a forecast.",
+      parameters: Forecast,
+      replay: "safe",
+      execute: async () => {
+        parked();
+        return { kind: "sleep", until: Date.now() + 600_000 };
+      },
+      cancel
+    };
+    // SAFETY: as in `forecastSpan`.
+    const extension: Extension = {
+      name: "forecasts",
+      tools: [tool as ToolRegistration]
+    };
+    return { extension, isParked };
+  }
+
+  const callsForecast = () => [
+    fauxAssistantMessage(fauxToolCall("forecast", { city: "London" }), {
+      stopReason: "toolUse"
+    })
+  ];
+
+  const toolSpan = (spans: ExportedSpan[]) => {
+    const tools = spans.filter(
+      (s) => s.attributes["gen_ai.operation.name"] === "execute_tool"
+    );
+    expect(tools).toHaveLength(1);
+    return tools[0];
+  };
+
+  it("keeps the first process's answer for a call aborted in the next", async () => {
+    const storage = new LastingStorage();
+    const { values, state } = lastingState();
+    const tool = parkingTool();
+    const first = await openTestAgent({
+      storage,
+      state,
+      extensions: [tool.extension],
+      identifyTool: () => identity,
+      responses: callsForecast()
+    });
+    await first.root.submit({ type: "input", content: "Forecast?" }, context);
+    await tool.isParked;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await first.close();
+    expect(values.size).toBe(1);
+
+    let asked = 0;
+    const second = await openTestAgent({
+      storage,
+      state,
+      extensions: [tool.extension],
+      // What it knew the tool by is gone.
+      identifyTool: () => {
+        asked++;
+        return undefined;
+      },
+      responses: []
+    });
+    agents.push(second);
+    await second.root.abort(context);
+    await second.harness.waitForIdle(context);
+
+    const span = toolSpan(await second.spans());
+    expect(span.name).toBe("execute_tool weather.forecast");
+    expect(span.attributes).toMatchObject({
+      ...identified,
+      "error.type": "aborted"
+    });
+    expect(asked).toBe(0);
+    expect([...values.keys()], "nothing left behind").toEqual([]);
+  });
+
+  it("keeps it for a call pi ends without running hooks", async () => {
+    // As "writes a tool call pi's scheduler ends" in ./tracing.test.ts: a
+    // crash cuts off the call's abort, and the next process's scheduler ends
+    // it itself, where nothing gives tracing the call.
+    let cancelling!: () => void;
+    const inAbort = new Promise<void>((resolve) => (cancelling = resolve));
+    const tool = parkingTool(() => {
+      cancelling();
+      return new Promise<void>(() => {});
+    });
+    const settings = { restartLimit: 1 } as const;
+    const storage = new LastingStorage();
+    const { values, state } = lastingState();
+    const first = await openTestAgent({
+      storage,
+      state,
+      settings,
+      extensions: [tool.extension],
+      identifyTool: () => identity,
+      responses: callsForecast()
+    });
+    await first.root.submit({ type: "input", content: "Forecast?" }, context);
+    await tool.isParked;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    void first.root.abort(context).catch(() => {});
+    await inAbort;
+
+    const second = await openTestAgent({
+      storage: storage.crashed(),
+      state,
+      settings,
+      extensions: [tool.extension],
+      responses: []
+    });
+    agents.push(second);
+    second.harness.resume();
+    await second.harness.waitForIdle(context);
+
+    const span = toolSpan(await second.spans());
+    expect(span.name).toBe("execute_tool weather.forecast");
+    expect(span.attributes).toMatchObject({
+      ...identified,
+      "error.type": "task_faulted"
+    });
+    expect([...values.keys()], "nothing left behind").toEqual([]);
+  });
+
+  it("stores nothing for a call the host says nothing about", async () => {
+    const { values, state } = lastingState();
+    const puts: string[] = [];
+    await forecastSpan(() => undefined, undefined, {
+      state: {
+        ...state,
+        put: (key, value) => {
+          puts.push(key);
+          state.put(key, value);
+        }
+      }
+    });
+    expect(puts).toEqual([]);
+    expect(values.size).toBe(0);
+  });
+
+  it("identifies the call when its state can't be read or written", async () => {
+    const fails = () => {
+      throw new Error("storage is closed");
+    };
+    const warnings: string[] = [];
+    const span = await forecastSpan(() => identity, undefined, {
+      state: { get: fails, put: fails, delete: fails },
+      onError: (warning) => void warnings.push(warning.name)
+    });
+    expect(span.name).toBe("execute_tool weather.forecast");
+    expect(span.attributes).toMatchObject(identified);
+    expect(new Set(warnings)).toEqual(new Set(["tracing_failed"]));
   });
 });

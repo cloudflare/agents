@@ -33,10 +33,13 @@
  *   creates with a carrier injected from the calling tool's phase. That
  *   carrier also names the calling tool's span, so the nested call's
  *   `execute_tool` nests under it, in any process.
- * - Nothing else is kept between processes: what a span needs that a later
- *   process can't learn again is in the carrier, such as a tool task's
- *   creation time, the start of its `execute_tool`. A run's usage is on its
- *   `chat` spans, not summed on `invoke_agent`.
+ * - What else a span needs that a later process can't learn again is in the
+ *   carrier, such as a tool task's creation time, the start of its
+ *   `execute_tool`. A run's usage is on its `chat` spans, not summed on
+ *   `invoke_agent`.
+ * - What the host says a tool call is (`identifyTool`) comes after its
+ *   task's carrier is written, so it's kept in the host's `state`, when it
+ *   gives one, until the call's span is written. Nothing else is.
  * - A model request or tool interrupted mid-flight is never written: pi
  *   reruns it, and the rerun is its span.
  */
@@ -115,6 +118,8 @@ const MAX_WRITTEN_RUNS = 1024;
 export const MAX_QUEUED_RUNS = 256;
 /** Attribute namespaces tracing sets itself, which a host's `attributes` can't. */
 const RESERVED_PREFIXES = ["gen_ai.", "pi."];
+/** Keys in the host's `state`: a call's `PiToolIdentity`, by its span's ID. */
+const IDENTITY_KEY = "agents.tracing.tool-identity:";
 /** `gen_ai.agent.name` of a root run when the host's `agentName` gives none. */
 const DEFAULT_AGENT_NAME = "pi";
 
@@ -251,6 +256,16 @@ export type PiToolIdentity = {
   >;
 };
 
+/**
+ * Synchronous key-value storage that outlives the process, such as a Durable
+ * Object's `ctx.storage.kv`.
+ */
+export type PiTracingState = {
+  get(key: string): unknown;
+  put(key: string, value: unknown): void;
+  delete(key: string): unknown;
+};
+
 /** A pi run, as the host's callbacks see it. */
 export type PiRun = {
   /** pi's ID of the conversation the run is in. */
@@ -285,6 +300,8 @@ export type TracerOptions = PiTracingContent & {
   readonly runtime?: NativeTracing;
   /** What a tool call is, when pi's name for its tool doesn't say. */
   readonly identifyTool?: (call: PiToolCall) => PiToolIdentity | undefined;
+  /** Where `identifyTool`'s answers are kept for a later process. */
+  readonly state?: PiTracingState;
 };
 
 type ContentKind = Exclude<keyof PiTracingContent, "content">;
@@ -1177,6 +1194,7 @@ export class Tracer {
         })
       );
       this.tools.set(spanId, tool);
+      this.restoreIdentity(tool);
     } else if (tool.aborted) {
       // Another phase of a call pi aborted: pi resumed it, so the abort was a
       // closing harness's, and this tracer outlived it (a harness reopened in
@@ -1197,7 +1215,33 @@ export class Tracer {
     this.nameTool(tool, call.name);
   }
 
-  /** Asks the host what a call is, once in each process that runs it. */
+  /** The identity an earlier process kept for the call, if one did. */
+  private restoreIdentity(tool: ToolCall): void {
+    const { state } = this.options;
+    if (!state) return;
+    this.guard("state", tool.run, () => {
+      const kept = state.get(IDENTITY_KEY + tool.span.spanId);
+      // SAFETY: only `identifyTool` below writes under this key.
+      if (typeof kept === "object" && kept !== null)
+        this.identify(tool, kept as PiToolIdentity);
+    });
+  }
+
+  private identify(tool: ToolCall, identity: PiToolIdentity): void {
+    tool.identity = identity;
+    if (identity.type !== undefined)
+      tool.span.set({ [ATTR.toolType]: identity.type });
+    for (const [key, value] of Object.entries(identity.attributes ?? {}))
+      if (!RESERVED_PREFIXES.some((prefix) => key.startsWith(prefix)))
+        tool.span.set({ [key]: value });
+    this.nameTool(tool);
+  }
+
+  /**
+   * Asks the host what a call is, unless an earlier process kept its answer:
+   * asked again, the host may no longer know, and pi can end a call without
+   * running the hooks that would ask.
+   */
   private identifyTool(tool: ToolCall, call: PiToolCall): void {
     if (tool.identity !== undefined) return;
     tool.identity = null;
@@ -1207,12 +1251,8 @@ export class Tracer {
       // A copy: pi runs the tool with these arguments.
       const identity = identifyTool(structuredClone(call));
       if (!identity) return;
-      tool.identity = identity;
-      if (identity.type !== undefined)
-        tool.span.set({ [ATTR.toolType]: identity.type });
-      for (const [key, value] of Object.entries(identity.attributes ?? {}))
-        if (!RESERVED_PREFIXES.some((prefix) => key.startsWith(prefix)))
-          tool.span.set({ [key]: value });
+      this.identify(tool, identity);
+      this.options.state?.put(IDENTITY_KEY + tool.span.spanId, identity);
     });
   }
 
@@ -1249,12 +1289,14 @@ export class Tracer {
    * one. A name too long for a span name (`spanName`) gives way to the host's
    * short name, then pi's, and last leaves the span `execute_tool`.
    */
-  nameTool(tool: ToolCall, piName: string): void {
+  nameTool(tool: ToolCall, piName = tool.piName): void {
     tool.piName = piName;
     const { name = piName, shortName } = tool.identity ?? {};
+    if (name === undefined) return;
     tool.span.set({ [ATTR.toolName]: name });
     tool.span.name =
       [name, shortName, piName]
+        .filter((candidate) => candidate !== undefined)
         .map((candidate) => spanName("execute_tool", candidate))
         .find((full) => full !== "execute_tool") ?? "execute_tool";
     this.guard("anchor", tool.run, () =>
@@ -1280,6 +1322,10 @@ export class Tracer {
       const oldest = this.endedTools.values().next();
       if (!oldest.done) this.endedTools.delete(oldest.value);
     }
+    if (tool.identity)
+      this.guard("state", tool.run, () =>
+        this.options.state?.delete(IDENTITY_KEY + tool.span.spanId)
+      );
     if (tool.aborted) tool.span.fail("aborted");
     // The arguments and result, fitted into the span budget with the rest.
     tool.span.end(

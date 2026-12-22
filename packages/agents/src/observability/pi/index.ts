@@ -41,6 +41,7 @@ import {
   type PiToolCall,
   type PiToolIdentity,
   type PiTracingContent,
+  type PiTracingState,
   Tracer,
   tracerOf
 } from "./tracer";
@@ -59,6 +60,7 @@ export type {
   PiToolCall,
   PiToolIdentity,
   PiTracingContent,
+  PiTracingState,
   Recording
 } from "./tracer";
 
@@ -101,11 +103,20 @@ export type PiTracingOptions = PiTracingContent & {
   ) => Readonly<Record<string, string | number | boolean | undefined>>;
   /**
    * What a tool call is, when pi's name for its tool doesn't say: a tool that
-   * runs one of several operations, for example. Asked once per call in each
-   * process that runs it. The answer is recorded whatever the content
-   * settings are, so return names, never content.
+   * runs one of several operations, for example. Asked once per call, and
+   * again in a process that resumes the call, unless `state` kept the answer.
+   * The answer is recorded whatever the content settings are, so return
+   * names, never content.
    */
   readonly identifyTool?: (call: PiToolCall) => PiToolIdentity | undefined;
+  /**
+   * Where `identifyTool`'s answer is kept until the call's span is written,
+   * so a call that a restart interrupts keeps it: a Durable Object's
+   * `ctx.storage.kv`. Nothing else is stored. Without it, a call pi ends
+   * after a restart without running its hooks has pi's name for its tool, or
+   * none. `PiHarness` sets it to its object's storage.
+   */
+  readonly state?: PiTracingState;
   /**
    * Tracing's own warnings (`export_failed`, `spans_dropped`,
    * `tracing_failed`), with IDs, counts, statuses and an error code, never
@@ -310,7 +321,8 @@ export function piTracing(options: PiTracingOptions): PiTracing {
     toolCalls: options.toolCalls,
     errors: options.errors,
     runtime: nativeTracing,
-    identifyTool: options.identifyTool
+    identifyTool: options.identifyTool,
+    state: options.state
   });
   const extension = tracer.extension();
   const tracing: PiTracing = {

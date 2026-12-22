@@ -3652,6 +3652,7 @@
     "PiTracing",
     "PiTracingContent",
     "PiTracingOptions",
+    "PiTracingState",
     "Recording",
     "TracingWarning",
     "TracingWarningName",
