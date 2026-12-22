@@ -411,7 +411,7 @@ When your agent sends emails and expects replies, use secure reply routing to pr
 
 ### Setup
 
-1. Store the signing key as a secret. Declare it with `EMAIL_SECRET: bindings.secret()` in `cloudflare.config.ts` and set its value; do not put it in a `bindings.text()` value or commit it to source control:
+1. Store the signing key as a secret. Declare it with `EMAIL_SECRET: bindings.secret()` in `cloudflare.config.ts` and set its value (a new Worker's first deploy supplies it with `--secrets-file`, see [Production Secrets](./configuration.md#production-secrets); the command below changes it on an existing Worker); do not put it in a `bindings.text()` value or commit it to source control:
 
 ```bash
 pnpm exec cf workers secrets update EMAIL_SECRET --worker <WORKER_NAME>

@@ -38,11 +38,7 @@ npm start
 Before you send real email, review `cloudflare.config.ts`:
 
 1. Update `EMAIL_FROM` (a `bindings.text()` value) to your verified sender address
-2. Optional: add `EMAIL_SECRET` if you want signed reply routing:
-
-```bash
-npx cf workers secrets update EMAIL_SECRET --worker agents-email-agent
-```
+2. Optional: add an `EMAIL_SECRET` secret if you want signed reply routing (for a deployed Worker, see [Deploying for real email](#deploying-for-real-email))
 
 The `send_email` binding is configured with `remote: true`, so `npm start` can call the real Email Service API from local development.
 
@@ -122,6 +118,11 @@ That request creates a mock `ForwardableEmailMessage` and runs it through the sa
 2. Verify the sender address used by `EMAIL_FROM`
 3. Deploy this Worker with `npm run deploy`
 4. Add an Email Service routing rule that sends `EMAIL_FROM` to this Worker
+5. Optional, for signed reply routing: now that the Worker exists, set the secret:
+
+```bash
+npx cf workers secrets update EMAIL_SECRET --worker agents-email-agent
+```
 
 ## Related docs
 

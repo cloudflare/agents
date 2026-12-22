@@ -58,10 +58,12 @@ The default worker name is `agents-deploy-churn`, so with subdomain
 
 The first deploy of a new Worker is refused unless it supplies the
 `ANTHROPIC_API_KEY` secret. Before running anything below that deploys, do this
-once from `examples/deploy-churn`:
+once from `examples/deploy-churn`. The default runs use a mock model, so the
+example file's placeholder key works unless you use the Anthropic provider
+(`--provider anthropic`, or `provider=anthropic` on the probe route):
 
 ```bash
-cp .dev.vars.example .dev.vars   # then fill in ANTHROPIC_API_KEY
+cp .dev.vars.example .dev.vars   # for the Anthropic provider, fill in a real key
 npx cf deploy --secrets-file .dev.vars
 ```
 

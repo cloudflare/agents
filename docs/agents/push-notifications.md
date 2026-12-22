@@ -41,7 +41,7 @@ VAPID_PRIVATE_KEY=abc1...
 VAPID_SUBJECT=mailto:you@example.com
 ```
 
-Declare them with `bindings.secret()` in `cloudflare.config.ts` (see [Configuration](#configuration)). For production, use `cf workers secrets update`:
+Declare them with `bindings.secret()` in `cloudflare.config.ts` (see [Configuration](#configuration)). For production, the first deploy of a new Worker supplies them with `npx cf deploy --secrets-file .env` (see [Production Secrets](./configuration.md#production-secrets)). To change them afterwards, use `cf workers secrets update`:
 
 ```bash
 npx cf workers secrets update VAPID_PUBLIC_KEY --worker push-notifications

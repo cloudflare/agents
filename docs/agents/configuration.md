@@ -366,7 +366,15 @@ const env = {
 };
 ```
 
-Set its value with `cf workers secrets`:
+A new Worker does not exist yet to set a secret on, so its first deploy has to supply the values from a file (`.env` or JSON):
+
+```bash
+npx cf deploy --secrets-file .env
+```
+
+Every key in the file is uploaded as a secret, whether or not it is declared. In a `.env` file, `$VAR` and `${VAR}` are expanded from your environment, so write a literal dollar sign as `\$`.
+
+Once the Worker exists, add or change secrets with `cf workers secrets`:
 
 ```bash
 # Add a secret
@@ -646,10 +654,12 @@ npx cf deploy --mode staging
 # Deploy to production
 npx cf deploy --mode production
 
-# Set secrets per environment (each mode is its own Worker)
+# Change secrets per environment (each mode is its own Worker)
 npx cf workers secrets update OPENAI_API_KEY --worker my-agent-staging
 npx cf workers secrets update OPENAI_API_KEY --worker my-agent-production
 ```
+
+Each mode is its own Worker, so if it declares secrets, its first deploy needs `--secrets-file` as well. See [Production Secrets](#production-secrets).
 
 Without `--mode`, Vite projects use `development` for `cf dev` and `production` for `cf deploy`. Pass the same `--mode` to every command that should see the same configuration.
 

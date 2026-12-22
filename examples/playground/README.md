@@ -139,6 +139,7 @@ if you don't plan to use the email demos, so pass the file:
 npx cf deploy --secrets-file .env
 ```
 
+Every key in the file is uploaded as a secret, whether or not the app declares it.
 In this file `$VAR` and `${VAR}` are expanded from your environment, so write a
 literal dollar sign as `\$`. Later deploys only need `npm run deploy`. To change
 the secret afterwards:

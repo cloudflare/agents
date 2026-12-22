@@ -73,7 +73,7 @@ Each pattern is implemented as a Durable Object, providing persistence, real-tim
 
 ## Deployment
 
-The application is designed to be deployed to Cloudflare Workers:
+The application is designed to be deployed to Cloudflare Workers.
 
 The first deploy of a new Worker is refused unless it supplies the secrets, so
 pass your `.env` file:
