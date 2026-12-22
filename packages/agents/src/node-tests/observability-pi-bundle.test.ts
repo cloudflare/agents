@@ -46,6 +46,6 @@ describe("agents/observability/pi bundle", () => {
       "node:async_hooks"
     ]);
     // Fail if the entry point grows past where it is by much.
-    expect(bytes).toBeLessThan(40_000);
+    expect(bytes).toBeLessThan(41_500);
   });
 });

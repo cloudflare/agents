@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { errorTypeOf } from "./tool-span";
 
 /** Attribute values accepted by custom spans. */
 export type TraceAttributeValue =
@@ -370,7 +371,8 @@ class ManagedSpan implements AgentSpan {
       // message is never recorded.
       setAttributes(this.span, {
         "error.type":
-          cause instanceof Error ? cause.name || "Error" : typeof cause
+          errorTypeOf(cause) ??
+          (cause instanceof Error ? cause.name || "Error" : typeof cause)
       });
       setErrorStatus(this.span);
     }

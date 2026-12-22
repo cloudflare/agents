@@ -10,6 +10,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { nativeTracing } from "../tracing/cloudflare";
 import type { NativeSpan, NativeTracing } from "../tracing/native";
+import { errorTypeOf } from "../tracing/tool-span";
 import {
   bindSpanToInvocation,
   registerInvocationFlush,
@@ -563,6 +564,8 @@ function errorMessage(cause: unknown): string | undefined {
 }
 
 function errorName(cause: unknown): string {
+  const type = errorTypeOf(cause);
+  if (type !== undefined) return type;
   if (cause instanceof Error) return cause.name || "Error";
   return typeof cause;
 }
