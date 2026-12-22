@@ -14,7 +14,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * the page with `?user=<unique>` so the Assistant DO is fresh —
  * no helper-rows / chat-history / pending-alarm state from a
  * previous test bleeds in. Tests can run repeatedly without
- * `rm -rf .wrangler/state`.
+ * `rm -rf .cloudflare/state`.
  *
  * Originally this also worked around a `partyserver` 0.5.3 bug
  * where alarms inside helper facets lost `ctx.id.name` when they

@@ -1,7 +1,8 @@
 {
   "extends": "agents/tsconfig",
   "compilerOptions": {
-    "types": ["@cloudflare/workers-types", "vite/client"]
+    "types": ["@cloudflare/workers-types", "vite/client"],
+    "module": "esnext"
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "env.d.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", ".cloudflare/types"]
 }
