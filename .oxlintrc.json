@@ -125,6 +125,11 @@
               {
                 "group": ["agents/**"],
                 "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "group": ["workers-ai-provider/**"],
+                "allowTypeImports": true,
+                "message": "A harness under packages/agents/src/harness/ must not eagerly import workers-ai-provider: the application picks and imports its own AI SDK provider (design/rfc-harness-model-provider-boundary.md). A type-only import is fine."
               }
             ]
           }
@@ -165,7 +170,7 @@
                 "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
               },
               {
-                "group": ["ai/**", "@ai-sdk/**"],
+                "group": ["ai/**", "@ai-sdk/**", "workers-ai-provider/**"],
                 "message": "packages/agents/src/models/pi-ai/ (agents/models/pi-ai) must not import the AI SDK (ai, @ai-sdk/*, workers-ai-provider): Pi takes native pi-ai models, and AI SDK models belong in agents/models/ai-sdk (design/rfc-harness-model-provider-boundary.md)."
               }
             ]
