@@ -4192,7 +4192,7 @@ export function chatTurnDefinition(
               const seq = seqs ? seqs[at] : record(out);
               seen.push(out);
               checkAnswered();
-              // A continuation's chunks name the message they go into (D70).
+              // A continuation's chunks name the message they go into.
               send({
                 body: JSON.stringify(forTabs(out)),
                 done: false,

@@ -31,7 +31,7 @@ async function sendAndSettle(
 }
 
 describe("AIChatAgent chat protocol dispatch", () => {
-  it("leaves only non-protocol messages to onMessage (D141)", async () => {
+  it("leaves only non-protocol messages to onMessage", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
     const probe = await sendAndSettle(ws, room, {
@@ -44,7 +44,7 @@ describe("AIChatAgent chat protocol dispatch", () => {
     ws.close();
   });
 
-  it("reports a chat request with no messages array and runs no turn (D140)", async () => {
+  it("reports a chat request with no messages array and runs no turn", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
     const events: Array<{ payload: { requestId?: string; stage?: string } }> =
@@ -83,7 +83,7 @@ describe("AIChatAgent chat protocol dispatch", () => {
     ws.close();
   });
 
-  it("replays a rejected request's terminal to a tab that resumes by its id (D140)", async () => {
+  it("replays a rejected request's terminal to a tab that resumes by its id", async () => {
     const room = crypto.randomUUID();
     const { ws: first } = await connectChatWS(
       `/agents/test-chat-agent/${room}`

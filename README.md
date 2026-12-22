@@ -165,7 +165,6 @@ npm start
 - [`docs/`](docs) directory in this repo (synced upstream)
 - [Anthropic Patterns guide](guides/anthropic-patterns) — sequential, routing, parallel, orchestrator, evaluator
 - [Human-in-the-Loop guide](guides/human-in-the-loop) — approval workflows with pause/resume
-- [`design/`](design) — architecture and design decision records (chat API, sub-agents, agent tools, workspace, voice, browser tools, retries, and more)
 
 ## Repository Structure
 
@@ -183,7 +182,6 @@ npm start
 | [`guides/`](guides)                                   | In-depth pattern tutorials                               |
 | [`docs/`](docs)                                       | Markdown docs synced to developers.cloudflare.com        |
 | [`site/`](site)                                       | Deployed websites (agents.cloudflare.com, AI playground) |
-| [`design/`](design)                                   | Architecture and design decision records                 |
 | [`scripts/`](scripts)                                 | Repo-wide tooling                                        |
 
 ## Development

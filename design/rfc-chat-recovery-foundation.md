@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 Status: accepted — foundation implemented (Phases 0–5 merged); post-v1 extensions tracked below
 
 # RFC: Shared chat recovery foundation
@@ -6,20 +8,13 @@ Related:
 
 - [chat-shared-layer.md](./chat-shared-layer.md)
 - [rfc-chat-recovery-work-budget.md](./rfc-chat-recovery-work-budget.md)
-- [rfc-ai-chat-maintenance.md](./rfc-ai-chat-maintenance.md)
-- [think-vs-aichat.md](./think-vs-aichat.md)
 
 ## Current state & next steps (resume point)
 
 > Quick orientation for a fresh working session. The authoritative detail lives in
-> the **Progress log** (newest first) and the Phase 5 section; this block is the
-> map, not the territory. Last updated after commit `d0c9585b` (Layer-5 live
-> deploy/chaos suites landed + nightly wiring).
->
-> _Archival note: the Progress log has been moved to a sibling file —
-> [rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md)
-> — now that the `chat-recovery-foundation` branch is finalized, so this RFC
-> freezes as a point-in-time record._
+> the Phase 5 section; this block is the map, not the territory. Last updated
+> after commit `d0c9585b` (Layer-5 live deploy/chaos suites landed + nightly
+> wiring).
 
 **Where we are.** The shared recovery foundation (Phases 0–5) is implemented and
 merged on the `chat-recovery-foundation` branch. The recovery engine, resume
@@ -80,16 +75,14 @@ substrate → keep per-package) and the ai-chat-as-subset end-state.
   follow-up convergence then flipped `AIChatAgent`'s terminalize to
   **broadcast-first** (matching `Think`), removing the last divergent give-up
   ordering — both hosts now broadcast the banner before the durable writes
-  (`@cloudflare/ai-chat` patch changeset). See the two newest Progress-log
-  entries.
+  (`@cloudflare/ai-chat` patch changeset).
 - `799d2a04` — **real Workers AI provider run** (open
   item #1, closed): the `experimental/tanstack-recovery` harness now streams a
   real `@cf/moonshotai/kimi-k2.7-code` reply via `@tanstack/ai` `chat()` +
   `@cloudflare/tanstack-ai`'s `createWorkersAiChat`, behind a per-turn `provider`
   switch and a `RUN_WORKERS_AI_E2E`-gated e2e (faux stays the CI default). The
   codec/handshake/engine seams were unchanged — recovery genuinely CONTINUES from
-  the survived partial against a non-deterministic stream. See the newest
-  Progress-log entry.
+  the survived partial against a non-deterministic stream.
 - `c6f596c4` — progress-bump **timing** convergence (the deferred Tier-2
   correctness item): both hosts now credit the no-progress counter through one
   shared rule `shouldCreditStreamProgress` (milestone-always + throttled
@@ -108,7 +101,7 @@ substrate → keep per-package) and the ai-chat-as-subset end-state.
 1. **Orphan-persist consolidation — LANDED** (all four steps; kept here for the
    4-step verdict record). Subsumes the former "finding #4 — hand the
    decoded partial through" and "start-id alignment onto the codec" items; see the
-   _Orphan-persist 4-step verdict_ design note and the Progress-log entries.
+   _Orphan-persist 4-step verdict_ design note.
    A step-by-step investigation of both `_persistOrphanedStream` bodies found that
    3 of its 4 steps are unifiable and only one is genuinely storage-coupled:
    - **(a) chunks → parts** — **LANDED.** ai-chat's `_persistOrphanedStream` now
@@ -116,8 +109,7 @@ substrate → keep per-package) and the ai-chat-as-subset end-state.
      `applyChunkToParts` loop + inline `start`/`finish`/`message-metadata`. Scoped
      to reconstruction only (provably behavior-identical); the full
      seed-then-replace was **not** adopted because it would change ai-chat's
-     tool-result-merge semantics — so (b)/(c)/(d) below were kept verbatim. See the
-     newest Progress-log entry.
+     tool-result-merge semantics — so (b)/(c)/(d) below were kept verbatim.
    - **(b) target-id resolution** — **LANDED** as a named seam. ai-chat now has a
      `_resolveOrphanTargetId(streamId, reconstructedId, fallbackId)` method — the one
      legitimately per-package step (a flat array can't express the parent/child a
@@ -153,7 +145,7 @@ substrate → keep per-package) and the ai-chat-as-subset end-state.
        one engine body — the substrate split (flat vs tree) and ai-chat's deliberate
        client-tool-result preservation correctly keep the two `_persistOrphanedStream`
        bodies separate. No changeset: pure internal refactor, no public API / observable
-       behavior change. See the newest Progress-log entry.\_
+       behavior change.\_
 2. **Phase 6 e2e audit + Phase 7 docs/release notes** — **largely done.** Phase 6
    orphan-persist e2e audit complete (see the Phase-6 audit subsection: coverage map
    - green ai-chat SIGKILL re-runs, one accepted gap). `chat-shared-layer.md` now has
@@ -163,10 +155,7 @@ substrate → keep per-package) and the ai-chat-as-subset end-state.
      wired into nightly CI, and the optional Layer-5 live deploy/chaos suites have
      **landed** (opt-in; see the Layer 5 section). **Remaining:** finalize/sweep
      changesets at release time (the `reconcileOrphanPartial` export changeset is in;
-     the broader behavior-change changesets already exist). The inline Progress log
-     has been archived to a sibling file, so the RFC freezes as a point-in-time
-     record —
-     [rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md).
+     the broader behavior-change changesets already exist).
 
 **Explicitly deferred / post-v1.** `AutoContinuationController` (the ~260-line
 duplicated auto-continuation barrier) and the low-risk **adapter-spine helpers
@@ -299,8 +288,7 @@ and eventually lifting `resumable-stream` into a general durable-stream substrat
 **Working conventions.** Validate with `pnpm run check` (113 projects) before
 considering anything done; host-suite tests via each package's
 `vitest.config.ts`; `packages/` API/behavior changes need a changeset; commit per
-coherent step and add a Progress-log entry (newest first) for anything
-substantive. Do **not** edit `node_modules/`/`dist/`; no `any`; ES modules only.
+coherent step. Do **not** edit `node_modules/`/`dist/`; no `any`; ES modules only.
 
 ## The problem
 
@@ -423,7 +411,7 @@ Important differences today include:
 - `Think` defaults `chatRecovery` to `true`; `AIChatAgent` defaults it to
   `false`.
 - `Think` replays recovering state on connect; `AIChatAgent` did not — converged
-  in slice 2d (`AIChatAgent` now replays it too; see the progress log).
+  in slice 2d (`AIChatAgent` now replays it too).
 - `Think` has stronger recovery callback error handling.
 - `Think` has durable submission recovery and must complete, skip, or park
   submissions correctly.
@@ -828,11 +816,10 @@ storage, but is a single pluggable-storage agent actually _impossible_? **No —
 flat message list is a degenerate (linear) Session tree**, so a neutral store
 interface (`upsertById`, `getLatestLeaf`, `append(parentId?)`) is conceivable and
 would make even step (b) above a shared implementation. The reason to **not** do
-it is risk/reward and product direction, not architecture: the storage model is
-the most load-bearing, already-shipped surface in each host (ai-chat's flat
+it is risk/reward, not architecture: the storage model is the most
+load-bearing, already-shipped surface in each host (ai-chat's flat
 `cf_ai_chat_agent_messages` + v4→v5 migration vs Think's Session tree + hydration
-budget), the payoff is non-user-facing, and the roadmap is for `Think` to subsume
-`AIChatAgent` rather than to unify their substrates underneath a shared interface.
+budget), and the payoff is non-user-facing.
 Forcing a shared store interface now would constrain independent evolution of both
 formats for little gain. Recorded so the "can't" is understood as "shouldn't (yet)."
 
@@ -971,8 +958,7 @@ the action:
 Played out, convergence makes **ai-chat's recovery behavior a strict subset of
 Think's** — same shared engine, same wire/content contract, same converged
 behaviors — with Think adding only the _product substrate_ on top (submissions,
-Session tree, codemode HITL, scheduled-task/workflow entry points). The roadmap is
-for Think to eventually subsume ai-chat, so we deliberately push behavior toward a
+Session tree, codemode HITL, scheduled-task/workflow entry points). We deliberately push behavior toward a
 single shared implementation while letting the substrate stay divergent. This is
 **not** a plan to unify the storage models: a flat list is a degenerate Session
 tree and a neutral store interface is _feasible_, but doing it is a risk/reward and
@@ -989,7 +975,7 @@ under "Persist-orphan boundary").
   to a dedup). Sequence behavior convergence by risk, and let a changeset + tests
   gate each one.
 - **"Better" is occasionally a judgment call.** Where it is, record the reasoning
-  in a Behavior decision / Progress-log entry (as with broadcast-first) rather than
+  in a Behavior decision (as with broadcast-first) rather than
   converging silently, so the call is reviewable.
 
 #### When to use `OrphanPersistStore` vs converge onto `SessionProvider`
@@ -1157,10 +1143,7 @@ This is a correctness improvement for `AIChatAgent`.
 
 **DONE** (auto-continuation convergence slice) — `AIChatAgent` now runs the
 event-driven, no-timeout, stream-gated barrier described below; the 60s
-force-continue and the in-turn poll are gone. See the Progress log entry for the
-as-built mapping (barrier-out-of-turn, double-fire guard, SSE-loop finalize
-hook, deferred/coalesce reconciliation, and the idle/stable continuation
-awareness that this convergence required). Orchestration stays package-local; a
+force-continue and the in-turn poll are gone. Orchestration stays package-local; a
 future slice may lift the shared algorithm into `agents/chat`.
 
 When a turn ends with parallel client tool calls still outstanding, the agent must
@@ -1690,8 +1673,7 @@ net-new coverage, not a duplicate).
   reconstruction + the settled-tool persist gate (`partialHasSettledToolResults`) end-to-end.
   _(Done — the harness now reconstructs AG-UI `TOOL_CALL_\*`chunks into tool parts and proves
   the gate keeps a settled-tool partial under`{ persist: false }` while dropping a text-only
-  one; see the progress log. The real-Workers-AI provider run is now ALSO done — see the
-  newest progress-log entry — so no open codec axis remains.)\_
+  one. The real-Workers-AI provider run is now ALSO done — so no open codec axis remains.)\_
 
 **Build route (decided).** Two routes were considered:
 
@@ -1722,7 +1704,7 @@ net-new coverage, not a duplicate).
    AG-UI) is a much larger separate effort and is essentially what the engine-direct harness
    already prototypes. **Conclusion: drop Route 2 as a recovery-validation deliverable;** the
    only remaining untested codec axis is the **real Workers AI provider** run (non-deterministic
-   stream, below) — which is now **done** (see the newest progress-log entry): the faux model is
+   stream, below) — which is now **done**: the faux model is
    swapped, per turn, for `@tanstack/ai` `chat()` over `@cloudflare/tanstack-ai`'s
    `createWorkersAiChat`, and recovery continues against the live stream with no seam change.
 
@@ -1773,7 +1755,7 @@ handshake's resuming/none/response vocabulary behind injectable `ResumeHandshake
 warranted yet. It would let foreign clients drop the bridge but touches published
 `packages/agents` → changeset. Revisit only if a second foreign client appears or the bridge
 grows. The one genuinely still-open axis was a **real Workers AI provider** run (the documented
-one-line swap) — now **done** (newest progress-log entry); the swap was model-only, exactly as
+one-line swap) — now **done**; the swap was model-only, exactly as
 predicted, leaving the handshake/codec/engine seams untouched. **Route 2** (front `AIChatAgent`
 with a TanStack client) has been
 **deprioritized** — Route 1 already proved the handshake is transport-agnostic, leaving only a
@@ -1783,8 +1765,7 @@ path** (once text-only here, like pi) is now **closed** — the harness reconstr
 `TOOL_CALL_*` chunks into its own **AG-UI-native** tool parts (the follow-up `RecoveryPartial`
 refactor removed the earlier AI-SDK `MessagePart` fabrication and made the engine seam
 agnostic by type), computes `hasSettledToolResults` itself, and proves the engine's settled-tool
-gate keeps that partial under `{ persist: false }` while dropping a text-only one (see the two
-newest progress-log entries).
+gate keeps that partial under `{ persist: false }` while dropping a text-only one.
 
 **Repo dependency note.** `@tanstack/ai-client` / `@tanstack/ai-react` (which expose the
 `SubscribeConnectionAdapter` / `ChatClient` / `useChat` surface this harness needs) require
@@ -1805,9 +1786,7 @@ a load-bearing design decision for Slice 4d-2 and the pi adapter.
 _product substrates_, not recovery primitives. Submissions exist to give external
 RPC callers (webhooks, scheduled tasks, workflow `step.prompt`) a durable
 `accepted` boundary with idempotency; `AIChatAgent` — a flat-table protocol adapter
-(see [think-vs-aichat.md](./think-vs-aichat.md)) — has none of those entry points,
-and the documented roadmap is for `Think` to eventually subsume `AIChatAgent`, not
-for `AIChatAgent` to grow `Think`'s machinery. Recovery merely _leverages_ whichever
+— has none of those entry points. Recovery merely _leverages_ whichever
 substrate a host has.
 
 Therefore the engine treats substrate-coupled behavior as an **absent capability**,
@@ -2110,7 +2089,7 @@ shipped). This was NOT a dedup: it was a substantial `AIChatAgent` rearchitectur
 reconciling ai-chat's `_continuation` coalesce/deferred machinery, and teaching the
 idle/stable checks about an armed-but-unfired continuation). Slice 4f contributed the
 shared leaf (`_hasIncompleteToolBatch`, verified byte-identical) that the convergence
-consumes — see the behavior decision and the Progress log entry for the full
+consumes — see the behavior decision for the full
 as-built scope.
 
 ### Sequencing
@@ -2471,7 +2450,7 @@ guard against shipping a subtly broken recovery path.
 2. **Update the plan.** Immediately reflect what changed in this document —
    tick the relevant phase checklist, record new findings, and note any scope
    or interface change. The plan is kept live; it always describes reality, not
-   the original intent. The "Progress log" below is the running record.
+   the original intent.
 3. **Deep-review the change.** Before moving on, audit the change for edge cases
    and things we might have missed: cutover/round-trip safety, hibernation and
    wake ordering, budget/idempotency invariants, terminal-before-seal, settled
@@ -2486,13 +2465,6 @@ guard against shipping a subtly broken recovery path.
 4. **Commit.** Commit the work with a detailed message that states what changed,
    why, what was reviewed, and what is deliberately deferred. One commit per
    coherent step keeps the history bisectable across a risky refactor.
-
-### Progress log
-
-The running Progress log has been archived to a sibling file now that the
-`chat-recovery-foundation` branch is finalized:
-**[rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md)**
-(newest first). This RFC is frozen as a point-in-time decision record.
 
 ### Phase 7: documentation and release notes
 
