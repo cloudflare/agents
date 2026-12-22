@@ -18,13 +18,13 @@ tools:
   - provider.api.read
 effects:
   - kind: branch.create
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - kind: commit.create
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - kind: pull_request.open
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - kind: pull_request.open_draft
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - pull_request.label.add
   - pull_request.comment.create
   - pull_request.update
@@ -353,8 +353,8 @@ back.>
 
 ---
 
-Opened by Gardener's `opencode-upgrade` task. Commits pushed by Gardener don't start CI: close and reopen this
-pull request, or push to it, to run it. Review comments are handled by Gardener's `pr-review-fix`
+Opened by Gardener's `opencode-upgrade` task. CI on commits pushed by Gardener waits for a maintainer to
+approve it (**Approve workflows to run**). Review comments are handled by Gardener's `pr-review-fix`
 task.
 ```
 

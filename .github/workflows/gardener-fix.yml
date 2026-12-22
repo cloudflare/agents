@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/fix/TASK.md
 # Task: fix
-# Bundle: sha256:48c22871ffddae8409ad6fb5695ab1a11658796ee9798f16f76b9040a763fe55
+# Bundle: sha256:9f62f126c4a0af1038c18d39dcf80d1623f282d07cd87eae7c9e031a45510abc
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Fix"
@@ -30,6 +30,9 @@ jobs:
         (github.event_name == 'issues' && github.event.action == 'labeled' && contains(github.event.issue.labels.*.name, 'gardener-fix') && github.event.label.name == 'gardener-fix')
         || github.event_name == 'workflow_dispatch'
       }}
+    concurrency:
+      group: gardener-fix-${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || github.event.inputs.pull_request || github.run_id }}
+      cancel-in-progress: false
     permissions:
       actions: write
       checks: read
@@ -45,8 +48,9 @@ jobs:
       task-id: "fix"
       task-name: "Fix"
       task-source: ".gardener/tasks/fix/TASK.md"
-      task-bundle-hash: 48c22871ffddae8409ad6fb5695ab1a11658796ee9798f16f76b9040a763fe55
+      task-bundle-hash: 9f62f126c4a0af1038c18d39dcf80d1623f282d07cd87eae7c9e031a45510abc
       plan-timeout-minutes: 55
+      pull-request-head: ${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || github.event.inputs.pull_request || '' }}
       reactions: >-
         ${{
         (github.event_name == 'issues' && github.event.action == 'labeled')

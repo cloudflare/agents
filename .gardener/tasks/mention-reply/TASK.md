@@ -83,10 +83,27 @@ Your reply:
 
 **Code changes.** Keep them small and focused on the request.
 
-1. Read `AGENTS.md`, and the nested `AGENTS.md` for the area you change (for example
-   `packages/agents/AGENTS.md`). Follow their conventions.
+1. Read the root `AGENTS.md` and follow its conventions.
 2. Read the relevant files, then edit them in the checkout using `repository.exec`.
-3. Check your change before committing it, the way CI does:
+3. A change to the source of a published package (in `packages/` or `voice-providers/`)
+   needs a changeset that names the package; `check` in step 4 fails without one. When users will notice the
+   change, add
+   `.changeset/<short-name>.md` in the same commit:
+
+   ```markdown
+   ---
+   "agents": patch
+   ---
+
+   One line on what changed for users. See [Page title](https://developers.cloudflare.com/agents/...).
+   ```
+
+   Keep it to that single line, as `AGENTS.md` asks, and link the relevant documentation page
+   when there is one. Use the package's real name from its `package.json` and the right bump.
+   When they will not (a refactor, a comment), add an empty changeset with
+   `pnpm exec changeset --empty` instead, run through `npx` once you have installed as in step 4
+   (this runner has no pnpm). Examples, guides and docs need none.
+4. Check your change, changeset included, before committing it, the way CI does:
    - This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a fresh
      shell, so run every Node command through
      `npx -y -p node@24 -p pnpm@<version> -- <command>`, where `<version>` is the pnpm version in
@@ -103,20 +120,6 @@ Your reply:
      repository's test suite.
    If a check fails, fix it or say so in your reply and the pull request body. If a check cannot
    run here, say which, rather than claiming it passed.
-4. Changes under `packages/` that fix a bug or change the public API need a changeset. Add
-   `.changeset/<short-name>.md` in the same commit:
-
-   ```markdown
-   ---
-   "agents": patch
-   ---
-
-   One line on what changed for users. See [Page title](https://developers.cloudflare.com/agents/...).
-   ```
-
-   Keep it to that single line, as `AGENTS.md` asks, and link the relevant documentation page
-   when there is one. Use the package's real name from its `package.json` and the right bump.
-   Examples, guides and docs need none.
 5. Create the branch `gardener/<short-name>` with `branch.create`, from the commit the run
    started at.
 6. Commit your edits to it with `commit.create` and a short message.
