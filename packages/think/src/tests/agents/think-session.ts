@@ -3264,6 +3264,15 @@ export class ThinkTestAgent extends Think {
     return this._turnIdentityLog;
   }
 
+  async getResponseMessagesForTest(): Promise<
+    Array<{ status: string; message: UIMessage }>
+  > {
+    return this._responseLog.map((response) => ({
+      status: response.status,
+      message: response.message
+    }));
+  }
+
   async getResponseRequestIdsForTest(): Promise<string[]> {
     return this._responseLog.map((response) => response.requestId);
   }

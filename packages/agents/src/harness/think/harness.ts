@@ -7075,6 +7075,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ? { started: live.started ?? new Set() }
           : undefined
       );
+      // A stopped attempt stored its reply and dropped its stream: the id
+      // it recorded names the reply.
+      if (!message && record.status === "aborted") {
+        const kept = this.#tasks.peek(record.runId)?.metadata?.[
+          KEPT_REPLY_KEY
+        ] as { messageId?: unknown } | undefined;
+        if (typeof kept?.messageId === "string") {
+          message = await this.#storedReply(session, kept.messageId);
+        }
+      }
       // A cancelled run has no result to carry the reply it left: its
       // inspection reads it from here.
       if (message && record.status === "aborted") {
