@@ -1,3 +1,4 @@
+import { evictDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -35,6 +36,30 @@ describe("PiHarness tracing", () => {
       expect(run.attributes["gen_ai.input.messages"]).toBeUndefined();
     }
     expect(spans.filter((s) => s.name.startsWith("chat"))).toHaveLength(2);
+    expect(await stub.tracingKeys()).toEqual([]);
+  });
+
+  it("keeps what identifyTool said of a call the object restarted during", async () => {
+    const stub = env.PI_TRACING_TEST.getByName(crypto.randomUUID());
+    await stub.park();
+    expect(await stub.tracingKeys()).toHaveLength(1);
+    await evictDurableObject(stub);
+
+    // The new instance's identifyTool knows nothing of the call.
+    await stub.abort();
+    let tool = undefined;
+    for (let i = 0; i < 50 && !tool; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      tool = (await stub.spans()).find((s) =>
+        s.name.startsWith("execute_tool")
+      );
+    }
+    expect(tool?.name).toBe("execute_tool lot.park");
+    expect(tool?.attributes).toMatchObject({
+      "gen_ai.tool.name": "lot.park",
+      "gen_ai.tool.type": "extension",
+      "error.type": "aborted"
+    });
     expect(await stub.tracingKeys()).toEqual([]);
   });
 
