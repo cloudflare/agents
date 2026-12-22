@@ -1,25 +1,28 @@
 /**
  * A change to the code of a published package comes with a changeset: when a
- * file under `packages/<name>/src/` that is neither a test nor Markdown
- * differs from the base, a changeset added
- * since the base (`.changeset/*.md`) must name the package. An empty
+ * file under `packages/<name>/src/` or `voice-providers/<name>/src/` that is
+ * neither a test nor Markdown differs from the base, a changeset added since
+ * the base (`.changeset/*.md`) must name the package. An empty
  * changeset (front matter with no packages, `pnpm exec changeset --empty`)
  * says the change needs no release note and covers every package.
  *
- * The base is the merge base of `HEAD` with `origin/main`, or `HEAD` when
- * there is no `origin/main` (a shallow CI checkout); uncommitted and
- * untracked files count as changed. A published package is one under
- * `packages/` whose package.json is not `"private": true`.
+ * The base is the merge base of `HEAD` with `origin/main`, or with the
+ * maintenance branch a CI run's pull request targets (`release/**`): that
+ * branch has already released changes, and dropped their changesets, since it
+ * left main. It is `HEAD` when that branch is not there (a shallow CI
+ * checkout). Uncommitted and untracked files count as changed. A published
+ * package is one in those two folders whose package.json is not
+ * `"private": true`.
  *
  * An in-memory tree (the self-test) has no git history: every file in it
  * counts as changed and every changeset in it as added.
  */
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import type { Check, Context, Violation } from "../types.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
-const SOURCE = /^packages\/([^/]+)\/src\//;
+const SOURCE = /^((?:packages|voice-providers)\/[^/]+)\/src\//;
 const RELEASE = /^\s*(?:"([^"]+)"|'([^']+)'|([^\s"':]+))\s*:/;
 
 /**
@@ -64,13 +67,19 @@ function changes(ctx: Context): {
       base: "an empty tree (no git history)"
     };
   }
+  // Only a release branch: a stacked pull request targets another pull
+  // request's branch, and its changeset may be in that one.
+  const target = process.env.GITHUB_BASE_REF ?? "";
+  const branch = target.startsWith("release/")
+    ? `origin/${target}`
+    : "origin/main";
   const mergeBase =
-    git("rev-parse", "--verify", "--quiet", "origin/main") &&
-    git("merge-base", "HEAD", "origin/main")?.trim();
+    git("rev-parse", "--verify", "--quiet", branch) &&
+    git("merge-base", "HEAD", branch)?.trim();
   const base = mergeBase || "HEAD";
   const described = mergeBase
-    ? `origin/main (merge base ${mergeBase.slice(0, 9)})`
-    : "HEAD, because there is no origin/main or no merge base with it";
+    ? `${branch} (merge base ${mergeBase.slice(0, 9)})`
+    : `HEAD, because there is no ${branch} or no merge base with it`;
   const untracked = paths(
     git("ls-files", "--others", "--exclude-standard", "-z")
   );
@@ -112,13 +121,16 @@ function namedPackages(text: string): Set<string> | "empty" | undefined {
 
 function run(ctx: Context): Violation[] {
   const published = new Map<string, string>();
-  for (const file of ctx.files("packages/*/package.json")) {
+  for (const file of ctx.files(
+    "packages/*/package.json",
+    "voice-providers/*/package.json"
+  )) {
     const manifest = JSON.parse(ctx.read(file)) as {
       name?: unknown;
       private?: unknown;
     };
     if (typeof manifest.name === "string" && manifest.private !== true) {
-      published.set(file.split("/")[1], manifest.name);
+      published.set(posix.dirname(file), manifest.name);
     }
   }
 
@@ -146,7 +158,7 @@ function run(ctx: Context): Violation[] {
     const others = files.length > 1 ? ` and ${files.length - 1} more` : "";
     violations.push({
       file: files[0],
-      message: `This file${others} of the published package ${name} changed, but no changeset added since the base names "${name}": run "pnpm exec changeset" and describe the change in one line, or, if users see no change, add an empty changeset with "pnpm exec changeset --empty". Compared with ${base}; if origin/main is behind, run "git fetch origin main" and check again.`
+      message: `This file${others} of the published package ${name} changed, but no changeset added since the base names "${name}": run "pnpm exec changeset" and describe the change in one line, or, if users see no change, add an empty changeset with "pnpm exec changeset --empty". Compared with ${base}; if that branch is behind, run "git fetch origin" and check again.`
     });
   }
   return violations;
