@@ -50,7 +50,7 @@ curl -N "$BASE/api/corpus?ids=cf-docs,arxiv-pdf"
 
 Everything here hits real sites. Pages change, sites rate-limit or challenge bots, and a Worker's egress can get different answers than your laptop (bot protection, geo redirects, shared-IP rate limits on `api.github.com`). Each corpus entry has a `confidence` (high, medium, low): a failing `low` entry is information about the web, not necessarily a bug in the tool.
 
-The **Allow private hosts** setting lets `web_fetch` reach `localhost` and private IPs. In `vite dev`, the Worker runs locally, so this reaches your machine; deployed, it can't. The corpus always runs with the defaults (private hosts refused).
+The **Allow private hosts** setting lets `web_fetch` reach `localhost` and private IPs. In `cf dev`, the Worker runs locally, so this reaches your machine; deployed, it can't. The corpus always runs with the defaults (private hosts refused).
 
 ## Adding corpus entries
 

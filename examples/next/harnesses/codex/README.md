@@ -98,7 +98,7 @@ same model to summarise. The budget and the compaction policy are
 Tasks, Streams, and SQLite paths run without Workers AI.
 
 ```sh
-pnpm run stress:dev            # wrangler dev on :8790, inspector on :9250
+pnpm run stress:dev            # cf dev --mode stress on :8790, inspector on :9250
 pnpm run stress                # or: pnpm run stress deep big-tools concurrent
 pnpm run heap snapshot         # V8 heap usage and top holders over CDP
 ```

@@ -51,7 +51,6 @@ and records what actually happens.
 
 ```bash
 npx cf auth login        # the worker deploys to <name>.<your-subdomain>.workers.dev
-npx wrangler login       # only for `npm run tail`, which still runs `wrangler tail`
 ```
 
 The default worker name is `agents-deploy-churn`, so with subdomain
