@@ -202,3 +202,16 @@ The routes have no authentication, to keep the example short. They drive an
 agent that runs commands and spends model credit: put your own auth in front
 of them before deploying anywhere public. The container can reach the
 Internet (setup needs it); the credentials still never enter it.
+
+The first deploy of a new Worker is refused unless it supplies the
+`AI_GATEWAY_TOKEN` secret, so pass your `.env` file:
+
+```sh
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `pnpm run deploy`. To change the token afterwards:
+
+```sh
+npx cf workers secrets update AI_GATEWAY_TOKEN --worker next-container-harness
+```

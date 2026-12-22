@@ -95,10 +95,18 @@ src/
 
 ## Deploy
 
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass the `.env` file from the quick start:
+
 ```bash
 npx cf r2 buckets create --name elevenlabs-audio
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `npm run deploy`. To change the API key afterwards:
+
+```bash
 npx cf workers secrets update ELEVENLABS_API_KEY --worker elevenlabs-starter
-npm run deploy
 ```
 
 ## Links

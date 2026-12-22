@@ -56,6 +56,21 @@ npx cf auth login        # the worker deploys to <name>.<your-subdomain>.workers
 The default worker name is `agents-deploy-churn`, so with subdomain
 `threepointone` it deploys to `https://agents-deploy-churn.threepointone.workers.dev`.
 
+The first deploy of a new Worker is refused unless it supplies the
+`ANTHROPIC_API_KEY` secret. Before running anything below that deploys, do this
+once from `examples/deploy-churn`:
+
+```bash
+cp .dev.vars.example .dev.vars   # then fill in ANTHROPIC_API_KEY
+npx cf deploy --secrets-file .dev.vars
+```
+
+To change the key afterwards:
+
+```bash
+npx cf workers secrets update ANTHROPIC_API_KEY --worker agents-deploy-churn
+```
+
 ## Run the scripted repro
 
 From `examples/deploy-churn`:

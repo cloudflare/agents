@@ -75,8 +75,18 @@ Each pattern is implemented as a Durable Object, providing persistence, real-tim
 
 The application is designed to be deployed to Cloudflare Workers:
 
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass your `.env` file:
+
 ```bash
-npm run deploy
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `npm run deploy`. To change a secret afterwards:
+
+```bash
+npx cf workers secrets update OPENAI_API_KEY --worker anthropic-agent-patterns
+npx cf workers secrets update AI_GATEWAY_TOKEN --worker anthropic-agent-patterns
 ```
 
 ## Implementation Details

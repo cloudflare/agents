@@ -25,13 +25,7 @@ TELNYX_API_KEY=...
 TELNYX_CREDENTIAL_CONNECTION_ID=...
 ```
 
-For deployed Workers, store both values as secrets:
-
-```bash
-cd examples/telnyx-voice-agent
-npx cf workers secrets update TELNYX_API_KEY --worker telnyx-voice-agent
-npx cf workers secrets update TELNYX_CREDENTIAL_CONNECTION_ID --worker telnyx-voice-agent
-```
+A deployed Worker needs both values as secrets; see [Deploy](#deploy).
 
 ## Run locally
 
@@ -46,8 +40,19 @@ Keep the browser tab open for the duration of the call; closing it closes the li
 
 ## Deploy
 
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass your `.env` file, which stores both values:
+
 ```bash
-npm run deploy -w @cloudflare/agents-telnyx-voice-agent
+cd examples/telnyx-voice-agent
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `npm run deploy`. To change a secret afterwards:
+
+```bash
+npx cf workers secrets update TELNYX_API_KEY --worker telnyx-voice-agent
+npx cf workers secrets update TELNYX_CREDENTIAL_CONNECTION_ID --worker telnyx-voice-agent
 ```
 
 This example intentionally allows unauthenticated token creation for local demos.

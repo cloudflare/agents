@@ -83,18 +83,19 @@ This example also uses Workers AI. With the remote binding in
 
 ## Deploy
 
-Store secrets:
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass the `.env` file you filled in above:
+
+```bash
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `npm run deploy`. To change a secret afterwards:
 
 ```bash
 npx cf workers secrets update TELEGRAM_BOT_TOKEN --worker chat-sdk-messenger
 npx cf workers secrets update TELEGRAM_WEBHOOK_SECRET_TOKEN --worker chat-sdk-messenger
 npx cf workers secrets update TELEGRAM_BOT_USERNAME --worker chat-sdk-messenger
-```
-
-Deploy:
-
-```bash
-npm run deploy
 ```
 
 Open the deployed Worker root URL to inspect the admin dashboard, then click
