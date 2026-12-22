@@ -1,10 +1,11 @@
-import { exec } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fg from "fast-glob";
 import os from "node:os";
 import path from "node:path";
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const maxRetries = 3;
 
 const filter = process.argv[2];
@@ -27,7 +28,7 @@ await Promise.all(
   Array.from({ length: Math.max(os.cpus().length, 2) }, async () => {
     for (let file = typesQueue.shift(); file; file = typesQueue.shift()) {
       try {
-        await execAsync(`${cf} workers types --no-include-runtime`, {
+        await execFileAsync(cf, ["workers", "types", "--no-include-runtime"], {
           cwd: path.dirname(file),
           env: { ...process.env, CF_SEND_TELEMETRY: "false" }
         });
