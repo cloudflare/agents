@@ -10,8 +10,6 @@ hardening and the follow-up table remain open.
 
 Related:
 
-- [`rfc-think-multi-session.md`](./rfc-think-multi-session.md) — proposes a `Chats` base class + per-chat DOs; depends on this primitive.
-- `rfc-ai-chat-maintenance.md` (landing in [#1353](https://github.com/cloudflare/agents/pull/1353)) — `AIChatAgent` maintenance stance; independent.
 - **Spike** — [`packages/agents/src/tests/agents/spike-sub-agent-routing.ts`](../packages/agents/src/tests/agents/spike-sub-agent-routing.ts) and its [test](../packages/agents/src/tests/spike-sub-agent-routing.test.ts). Confirmed: WS upgrade propagates through a two-hop `fetch()` chain (Worker → parent DO → facet Fetcher), and after upgrade the parent is out of the hot path. HTTP is symmetric. Stateless per-call bridge works for cross-DO typed RPC (documented in step 3 of the plan).
 
 ## Summary
@@ -571,7 +569,6 @@ Zero for existing consumers:
 
 Downstream consumers:
 
-- **[`rfc-think-multi-session.md`](./rfc-think-multi-session.md)** — already updated to build on the now-landed primitive. `Chats.getChat(id)` returns `await this.subAgent(...)`, client uses nested `useAgent({ sub: [...] })`. The `Chats` base class itself still needs to be implemented (tracked in that RFC).
 - **`examples/multi-ai-chat`** (lives on [#1353](https://github.com/cloudflare/agents/pull/1353)) — rebased onto this primitive in that PR's migration. The example server collapses from hand-rolled namespace RPC + `/agents/inbox/...` routing to native `onBeforeSubAgent` gating + `sub:` on the client.
 - **Docs page `docs/sub-agent-routing.md`** — the user-facing write-up with end-to-end examples. Follow-up PR after this lands.
 

@@ -2,13 +2,8 @@
 
 Status: accepted
 
-Replaces the facet-backed chat topology proposed in
-[`rfc-think-multi-session.md`](./rfc-think-multi-session.md).
-
 Related:
 
-- [`rfc-ai-chat-maintenance.md`](./rfc-ai-chat-maintenance.md) records that
-  `AIChatAgent` and `Think` are both supported chat bases.
 - [`sub-agent-routing.md`](./sub-agent-routing.md) describes the current
   facet-backed routing mechanics.
 - [`examples/next/routing`](../examples/next/routing) demonstrates the basic

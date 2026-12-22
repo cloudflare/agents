@@ -181,8 +181,7 @@ for a 100-chunk turn — pinned by the write-accounting test).
 - **Keep the store chat-only.** Blocks plain DOs and non-chat producers,
   and leaves the Tasks replay contract pointing at an ad-hoc store.
   Rejected.
-- **Build on an external log** (see
-  [durable-streams-comparison.md](./durable-streams-comparison.md)).
+- **Build on an external log**.
   Changes the trust and latency model and adds an infrastructure
   dependency; the DO-local SQLite chunk log is proven by chat at
   production scale. An external sink could be an adapter later.

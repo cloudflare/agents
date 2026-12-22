@@ -8,7 +8,6 @@ Related:
 - [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md) — the lower-layer recovery extraction this RFC must coordinate with
 - [think.md](./think.md) — Think design doc
 - [sessions.md](./sessions.md) — Session tree, compaction, FTS
-- [think-vs-aichat.md](./think-vs-aichat.md) — boundary with AIChatAgent
 - Strategy plan: `think_api_strategy` (the parent plan this RFC implements)
 
 ## Status and dependencies (read first)
@@ -142,7 +141,7 @@ turn.
 - Channels, notices, `deliverNotice()`, rich `action()`, or voice. Those are
   separate RFCs. This RFC only adds a `channel` passthrough field so the channel
   RFC has a seam to attach to.
-- Multi-session routing changes (see `rfc-think-multi-session.md`).
+- Multi-session routing changes.
 - Any change to `AIChatAgent` beyond documenting the `persistMessages` vs
   `addMessages` distinction.
 
@@ -682,7 +681,7 @@ Layered, in the spirit of the recovery RFC's approach:
   every `wait` produced a message.
 - **Target session.** `runTurn` and `addMessages` operate on the agent's active
   session, identical to the existing methods. Multi-session routing
-  (`rfc-think-multi-session.md`) is unchanged and out of scope.
+  is unchanged and out of scope.
 - **`addMessages` is not turn-queue-or-generation bound.** A concurrent
   `CHAT_CLEAR` can remove just-added messages; a mid-turn `addMessages` can
   branch (documented above). It is a transcript write, not a turn.

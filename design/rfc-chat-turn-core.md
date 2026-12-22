@@ -9,7 +9,6 @@ Related:
 - [chat-shared-layer.md](./chat-shared-layer.md) describes what `agents/chat` shares today.
 - [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md) has the extraction map this RFC continues. Its "Tier 2, streaming response loop" and "the Turns effort" are Phases 3 and 4 here.
 - [rfc-think-turns.md](./rfc-think-turns.md) defines `TurnSpec` and `_admitTurn`, the starting shape for Phase 2.
-- [think-vs-aichat.md](./think-vs-aichat.md) compares the two classes.
 
 ## The problem
 

@@ -103,13 +103,12 @@ rename-and-unify, not rebuild.
 - Rebuilding the messenger runtime (`ThinkMessengerRuntime`, `chat-sdk.ts`).
   Channels are a generalization layer over it, not a replacement.
 - Voice transport details (binary audio, STT/TTS, barge-in). This RFC only
-  defines the **voice channel seam**; [the Voice spike](./rfc-think-voice.md)
-  fills it.
+  defines the **voice channel seam**.
 - Defining the `ReplyAttachment` union — that is owned by the
   [Actions RFC](./rfc-think-actions.md). This RFC only _consumes_ attachments.
 - Changing recovery policy/budgets (recovery RFC) or turn admission internals
   (Turns RFC). This RFC plugs into both.
-- Multi-session routing (`rfc-think-multi-session.md`).
+- Multi-session routing.
 
 ## The proposal
 
@@ -565,8 +564,7 @@ Resolved in v1 (shipped defaults):
   method; `AIChatAgent` stays the low-level adapter (parent plan,
   Recommendation 5).
 - **Voice as a literal channel → yes (seam only).** Voice ships as
-  `kind: "voice"` with a `transport: "voice"` ingress seam; the audio transport
-  is the [Voice spike](./rfc-think-voice.md)'s job, but voice is expressible as a
+  `kind: "voice"` with a `transport: "voice"` ingress seam; voice is expressible as a
   channel today (`deliverNotice({ channel: "voice" })`, `DeliveryKind`/
   `turnEnded` are real).
 - **`DeliveryKind` extensibility → start closed.** Shipped as the closed
@@ -596,7 +594,6 @@ deferrals, not regressions. Status: `[ ]` not started, `[x]` done.
 
 | #   | Item                                                                                                                               | Status | Home                                                                                   |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- |
-| 1   | Recovery-progress breadcrumb — note that per-channel policy depends on `metadata.channel` so the recovery convergence preserves it | `[x]`  | [rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md) |
 | 2   | Out-of-turn messenger notices via `chat.thread(id)` (works for all adapters; no per-adapter `fetchThread` needed)                  | `[x]`  | this doc (below) + `messengers/chat-sdk.ts`                                            |
 | 3   | `DeliveryKind` on the delivery wire (`post()` contract)                                                                            | `[ ]`  | this doc (below)                                                                       |
 | 4   | Sub-agent channels (inherit vs own registry; notice routing to originating channel)                                                | `[ ]`  | this doc (below)                                                                       |

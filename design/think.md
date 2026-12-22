@@ -216,8 +216,6 @@ Think and `AIChatAgent` share Sessions, Streams, reconciliation, concurrency str
 - `AIChatAgent` converts legacy message shapes (`autoTransformMessages`) and accepts client transcript sync. Think expects current UI messages and is server-authoritative.
 - Think adds workspace tools, extensions, actions, channels, messengers, submissions, scheduled tasks, workflows, and `chat()` RPC.
 
-See [think-vs-aichat.md](./think-vs-aichat.md).
-
 ## Key decisions
 
 ### A base class instead of a mixin
@@ -285,10 +283,9 @@ Think's design — skills, extensions, tree-structured sessions, compaction, and
 
 ## History
 
-- [think-roadmap.md](./think-roadmap.md) — the original five-phase implementation plan (historical)
 - [chat-shared-layer.md](./chat-shared-layer.md) — primitives Think shares with `AIChatAgent`
 - [sessions.md](./sessions.md) and [rfc-sessions.md](./rfc-sessions.md) — Sessions as a Lifecycle capability
 - [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md) — shared recovery engine
-- [rfc-think-multi-session.md](./rfc-think-multi-session.md) (rejected) and [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md) (accepted) — multi-chat topology
+- [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md) (accepted) — multi-chat topology
 - [loopback.md](./loopback.md) — extension host bridge
 - [workspace.md](./workspace.md) — the deprecated Shell Workspace that Think used before `@cloudflare/computer`, kept for data migration
