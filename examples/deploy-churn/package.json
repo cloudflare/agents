@@ -1,6 +1,6 @@
 {
   "name": "@cloudflare/agents-deploy-churn-example",
-  "description": "Reliability harness: drive a durable chat turn while firing repeated real wrangler deploys mid-turn to observe recovery behavior",
+  "description": "Reliability harness: drive a durable chat turn while firing repeated real cf deploys mid-turn to observe recovery behavior",
   "private": true,
   "type": "module",
   "version": "0.0.0",
