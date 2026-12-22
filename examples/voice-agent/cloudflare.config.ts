@@ -19,7 +19,9 @@ const worker = defineWorker({
   }
 });
 
-export default defineConfig({
+// cf passes a .env key to the Worker only if it is declared here, but requires
+// every declared secret on deploy, so declare these optional ones only in dev.
+export default defineConfig((ctx) => ({
   worker: {
     ...worker,
     env: {
@@ -31,7 +33,14 @@ export default defineConfig({
         dev: {
           remote: true
         }
+      }),
+      ...(ctx.mode === "development" && {
+        ASSEMBLYAI_API_KEY: bindings.secret(),
+        TELNYX_API_KEY: bindings.secret(),
+        ELEVENLABS_API_KEY: bindings.secret(),
+        CLOUDFLARE_REALTIME_SFU_APP_ID: bindings.secret(),
+        CLOUDFLARE_REALTIME_SFU_API_TOKEN: bindings.secret()
       })
     }
   }
-});
+}));
