@@ -1,5 +1,7 @@
 import type { CallToolResult, Tool } from "@modelcontextprotocol/client";
 import { z } from "zod";
+import { MCP_TOOL_ERROR } from "../../observability/mcp-tool-call";
+import { setErrorType } from "../../observability/tracing/tool-span";
 import { type MCPClientConnection, MCPConnectionState } from "./connection";
 
 /** One MCP tool converted for the AI SDK. */
@@ -167,7 +169,9 @@ export class MCPAIToolConverter {
                     textContent?.type === "text" && textContent.text
                       ? textContent.text
                       : "Tool call failed";
-                  throw new Error(message);
+                  const error = new Error(message);
+                  setErrorType(error, MCP_TOOL_ERROR);
+                  throw error;
                 }
                 return result;
               },
