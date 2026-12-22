@@ -12,14 +12,9 @@ Related:
 ## Current state & next steps (resume point)
 
 > Quick orientation for a fresh working session. The authoritative detail lives in
-> the **Progress log** (newest first) and the Phase 5 section; this block is the
-> map, not the territory. Last updated after commit `d0c9585b` (Layer-5 live
-> deploy/chaos suites landed + nightly wiring).
->
-> _Archival note: the Progress log has been moved to a sibling file —
-> [rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md)
-> — now that the `chat-recovery-foundation` branch is finalized, so this RFC
-> freezes as a point-in-time record._
+> the Phase 5 section; this block is the map, not the territory. Last updated
+> after commit `d0c9585b` (Layer-5 live deploy/chaos suites landed + nightly
+> wiring).
 
 **Where we are.** The shared recovery foundation (Phases 0–5) is implemented and
 merged on the `chat-recovery-foundation` branch. The recovery engine, resume
@@ -160,10 +155,7 @@ substrate → keep per-package) and the ai-chat-as-subset end-state.
      wired into nightly CI, and the optional Layer-5 live deploy/chaos suites have
      **landed** (opt-in; see the Layer 5 section). **Remaining:** finalize/sweep
      changesets at release time (the `reconcileOrphanPartial` export changeset is in;
-     the broader behavior-change changesets already exist). The inline Progress log
-     has been archived to a sibling file, so the RFC freezes as a point-in-time
-     record —
-     [rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md).
+     the broader behavior-change changesets already exist).
 
 **Explicitly deferred / post-v1.** `AutoContinuationController` (the ~260-line
 duplicated auto-continuation barrier) and the low-risk **adapter-spine helpers
@@ -824,11 +816,10 @@ storage, but is a single pluggable-storage agent actually _impossible_? **No —
 flat message list is a degenerate (linear) Session tree**, so a neutral store
 interface (`upsertById`, `getLatestLeaf`, `append(parentId?)`) is conceivable and
 would make even step (b) above a shared implementation. The reason to **not** do
-it is risk/reward and product direction, not architecture: the storage model is
-the most load-bearing, already-shipped surface in each host (ai-chat's flat
+it is risk/reward, not architecture: the storage model is the most
+load-bearing, already-shipped surface in each host (ai-chat's flat
 `cf_ai_chat_agent_messages` + v4→v5 migration vs Think's Session tree + hydration
-budget), the payoff is non-user-facing, and the roadmap is for `Think` to subsume
-`AIChatAgent` rather than to unify their substrates underneath a shared interface.
+budget), and the payoff is non-user-facing.
 Forcing a shared store interface now would constrain independent evolution of both
 formats for little gain. Recorded so the "can't" is understood as "shouldn't (yet)."
 
@@ -2474,13 +2465,6 @@ guard against shipping a subtly broken recovery path.
 4. **Commit.** Commit the work with a detailed message that states what changed,
    why, what was reviewed, and what is deliberately deferred. One commit per
    coherent step keeps the history bisectable across a risky refactor.
-
-### Progress log
-
-The running Progress log has been archived to a sibling file now that the
-`chat-recovery-foundation` branch is finalized:
-**[rfc-chat-recovery-foundation-progress.md](./rfc-chat-recovery-foundation-progress.md)**
-(newest first). This RFC is frozen as a point-in-time decision record.
 
 ### Phase 7: documentation and release notes
 

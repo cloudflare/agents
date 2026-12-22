@@ -600,7 +600,7 @@ deferrals, not regressions. Status: `[ ]` not started, `[x]` done.
 | 3   | `DeliveryKind` on the delivery wire (`post()` contract)                                                           | `[ ]`  | this doc (below)                                                     |
 | 4   | Sub-agent channels (inherit vs own registry; notice routing to originating channel)                               | `[ ]`  | this doc (below)                                                     |
 | 5   | Attachment delivery ordering (trailing-message model)                                                             | `[ ]`  | this doc (below)                                                     |
-| 6   | Voice transport spike (now unblocked by the `kind:"voice"` seam)                                                  | `[ ]`  | [rfc-think-voice.md](./rfc-think-voice.md)                           |
+| 6   | Voice transport spike (now unblocked by the `kind:"voice"` seam)                                                  | `[ ]`  | —                                                                    |
 | —   | **Turns recovery-engine convergence** (the headline next effort)                                                  | `[ ]`  | [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md) |
 
 ### Channel follow-ups (detail)

@@ -549,9 +549,8 @@ The implementation is not complete without tests for:
 
 ### Keep chats as facets of the User agent
 
-This is the topology proposed by `rfc-think-multi-session.md`. It gives
-convenient parent identity and a registry, but couples placement, alarms,
-storage lifecycle, and every chat frame to one root object.
+Chats as facets of the User agent give convenient parent identity and a
+registry, but couple placement, alarms, storage lifecycle, and every chat frame to one root object.
 
 ### Keep all conversations as rows in the User agent
 

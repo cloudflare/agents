@@ -104,8 +104,7 @@ Lifecycle object.
 - **Chat recovery orphan-persist (c) tool-approval dedup:** no real-SIGKILL L4
   e2e by design. The behavior is covered at L1/2 and L3 via
   `reconcileOrphanPartial` unit coverage and `durable-chat-recovery.test.ts`;
-  the RFC progress log records the L4 gap as accepted because marginal value is
-  low and harness cost is high.
+  the L4 gap is accepted because marginal value is low and harness cost is high.
 
 ## Skipped & quarantined test debt
 
