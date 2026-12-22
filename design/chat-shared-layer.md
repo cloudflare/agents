@@ -151,7 +151,7 @@ class StreamAccumulator {
 
 ### reply-pump.ts, reply-source.ts and reply-stream.ts
 
-**`pumpReply(input, host)`** runs one reply: start its stream, build the message, store and send each chunk, stop on a stop, a stall or an error, route a stall or a transient error to recovery, store the reply, send the terminal frame after the transcript, run the response hook. Both hosts call it for every reply. [chat-turn-core.md](./chat-turn-core.md) has the order of work and the decisions (D118 to D139).
+**`pumpReply(input, host)`** runs one reply: start its stream, build the message, store and send each chunk, stop on a stop, a stall or an error, route a stall or a transient error to recovery, store the reply, send the terminal frame after the transcript, run the response hook. Both hosts call it for every reply.
 
 A host passes a `ReplyPumpHost`: `send` (a frame to sockets), `store` (the reply, with the cutover), `route` (recovery), `classify` and `describeError`, `settled` (the response hook), and the chunk steps only one host has. A caller that wants the chunks too (`Think.chat()`) passes a `ReplySink`.
 
@@ -188,7 +188,7 @@ Stop, clear and idle:
 - `reset()` tears all of it down in one synchronous step for a chat clear.
 - `waitForIdle()` and `waitUntilStable()` define idle and stable: no turn, no submit in flight, no tool result being applied, no continuation about to fire.
 
-The host passes a `ChatTurnsHost`: the transcript, whether a reply is streaming, the reply being streamed, the names of the tools a client runs, whether a resumable stream is active, `keepAliveWhile`, an id generator, and `fireContinuation`. What a turn does (the model call, streaming and persisting the reply) is still host code, in one turn body per host for every server-started turn (`AIChatAgent._runServerTurnReply`, `Think._runModelTurn`). [chat-turn-core.md](./chat-turn-core.md) has the differences that were settled on the way and what is still host code.
+The host passes a `ChatTurnsHost`: the transcript, whether a reply is streaming, the reply being streamed, the names of the tools a client runs, whether a resumable stream is active, `keepAliveWhile`, an id generator, and `fireContinuation`. What a turn does (the model call, streaming and persisting the reply) is still host code, in one turn body per host for every server-started turn (`AIChatAgent._runServerTurnReply`, `Think._runModelTurn`).
 
 Both hosts keep their old private field names (`_turnQueue`, `_continuation`, `_abortRegistry` / `_aborts`, and so on) as aliases of the core's parts.
 
@@ -286,8 +286,7 @@ Durable chat recovery is an invariant in both hosts: every chat entry path runs 
 In (c) a stored tool part wins over the rebuilt one when it has got at least as far (a result beats an approval, an approval beats a call): a stream has no producer once it is orphaned, so a tool result or an approval that arrived since was written to the stored message, never to the stream. A result the stream itself carries for a call the message held before (a continuation's) is further on, and the rebuilt part stays.
 
 Continuation attempts run as steps of a chat-turn Task run: the run of the
-turn being recovered, or one started only for the attempt
-([chat-turn-core.md](./chat-turn-core.md), "Where an attempt runs"). A run
+turn being recovered, or one started only for the attempt. A run
 started for a first schedule joins by incident identity; a stable-state
 retry that its attempt's run cannot keep gets a separate run; delays are
 `step.sleep`. The
@@ -448,5 +447,5 @@ The machine handles accumulator creation (including continuation context walking
 - Recovery continuations moved onto Tasks as chained `__cf_internal_chat_recovery` runs (#2194), and from there into chat-turn runs; that definition now only finishes runs an earlier version enqueued.
 - Sessions moved into a Lifecycle capability (`agents/sessions`, #2196). Both hosts persist through it, so row-size truncation left the message path and `enforceRowSizeLimit` now guards only non-session tables.
 - `ResumableStream` rebuilt over the Streams Lifecycle capability (`agents/streams`, #2173).
-- `ChatTurns` (`agents/chat/chat-turns.ts`) took over the turn coordination both hosts duplicated: the fields around `TurnQueue`, clear, cancel, the tool-result continuation decision, and the idle and stable waits. See [rfc-chat-turn-core.md](./rfc-chat-turn-core.md).
-- The rest of the turn loop's coordination moved into `agents/chat`: server-started turns (`server-turn.ts`), the auto-continuation turn (`continuation-turn.ts`), the recovery attempt and the live-interruption route (`recovery-attempt.ts`, `recovery-route.ts`), the turn fiber and the failure report (`turn-fiber.ts`, `turn-failure.ts`), agent-tool child runs (`agent-tool-runs.ts`), the before-turn repair (`before-turn.ts`) and the stored request context (`request-context.ts`). See [chat-turn-core.md](./chat-turn-core.md) for each difference between the hosts and what was chosen.
+- `ChatTurns` (`agents/chat/chat-turns.ts`) took over the turn coordination both hosts duplicated: the fields around `TurnQueue`, clear, cancel, the tool-result continuation decision, and the idle and stable waits.
+- The rest of the turn loop's coordination moved into `agents/chat`: server-started turns (`server-turn.ts`), the auto-continuation turn (`continuation-turn.ts`), the recovery attempt and the live-interruption route (`recovery-attempt.ts`, `recovery-route.ts`), the turn fiber and the failure report (`turn-fiber.ts`, `turn-failure.ts`), agent-tool child runs (`agent-tool-runs.ts`), the before-turn repair (`before-turn.ts`) and the stored request context (`request-context.ts`).
