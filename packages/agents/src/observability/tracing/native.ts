@@ -52,7 +52,12 @@ export type NativeSpan = {
   setStatus?(status: NativeSpanStatus): unknown;
   /** Added in the 2026-10-26 runtime release. */
   updateName?(name: string): unknown;
+  /** Links the span to another, in this trace or another. */
+  addLink?(link: NativeSpanLink): unknown;
 };
+
+/** A link from a native span to another span. */
+export type NativeSpanLink = { readonly context: NativeSpanContext };
 
 /** Native tracing: async-context span activation. */
 export type NativeTracing = {

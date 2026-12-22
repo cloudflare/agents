@@ -27,12 +27,14 @@ import type {
   RegistrySnapshot
 } from "@earendil-works/pi-durable";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
+import { nativeTracing } from "../tracing/cloudflare";
 import {
   Exporter,
   type OTLPSink,
   type TracingWarning,
   warnToConsole
-} from "./otlp";
+} from "../otlp/otlp";
+import { SCOPE } from "./scope";
 import { teeTelemetry } from "./tee";
 import { type PiRun, type PiTracingContent, Tracer, tracerOf } from "./tracer";
 
@@ -44,7 +46,7 @@ export {
   type OTLPTraceRequest,
   type TracingWarning,
   type TracingWarningName
-} from "./otlp";
+} from "../otlp/otlp";
 export type { PiRun, PiToolCall, PiTracingContent, Recording } from "./tracer";
 
 /** `piTracing()`'s options. Only `exporter` is required. */
@@ -268,7 +270,12 @@ export function piTracing(options: PiTracingOptions): PiTracing {
       // The host's logger threw: nothing is left to tell.
     }
   };
-  const exporter = new Exporter({ sink: options.exporter, warn });
+  const exporter = new Exporter({
+    sink: options.exporter,
+    warn,
+    serviceName: "pi",
+    scope: SCOPE
+  });
   const tracer = new Tracer({
     exporter,
     warn,
@@ -281,7 +288,8 @@ export function piTracing(options: PiTracingOptions): PiTracing {
     systemInstructions: options.systemInstructions,
     tools: options.tools,
     toolCalls: options.toolCalls,
-    errors: options.errors
+    errors: options.errors,
+    runtime: nativeTracing
   });
   const extension = tracer.extension();
   const tracing: PiTracing = {

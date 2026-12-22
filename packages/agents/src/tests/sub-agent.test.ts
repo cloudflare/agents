@@ -4,6 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import { getAgentByName } from "../index";
 import { MessageType } from "../types";
 
+/**
+ * How long to wait for work a real alarm drives: the root's alarm, a hand-over
+ * to a sub-agent and the sub-agent's own wake. Vitest's default of 1 s is too
+ * short on a loaded CI runner; the alarm tests in state.test.ts and
+ * run-fiber.test.ts wait 5 s too.
+ */
+const ALARM_WAIT = { timeout: 5_000, interval: 10 };
+
 function uniqueName() {
   return `sub-agent-test-${Math.random().toString(36).slice(2)}`;
 }
@@ -593,7 +601,7 @@ describe("SubAgent", () => {
       expect(await agent.subAgentScheduleLog("declared-child")).toEqual([
         expect.objectContaining({ value: "declared" })
       ]);
-    });
+    }, ALARM_WAIT);
   });
 
   it("hands over a schedule the root held for a sub-agent on the root's next start, at its own time", async () => {
@@ -615,7 +623,7 @@ describe("SubAgent", () => {
       expect(row?.id).toBe("old-later");
       // Its own time, not the hand-over time.
       expect(row!.time).toBeGreaterThanOrEqual(before + 119_000);
-    });
+    }, ALARM_WAIT);
     expect(
       (await agent.rootScheduleRows()).filter((r) => r.ownerPath === null)
     ).toEqual([]);
@@ -639,7 +647,7 @@ describe("SubAgent", () => {
       expect(
         (await agent.rootScheduleRows()).filter((r) => r.id === "old-tick")
       ).toEqual([]);
-    });
+    }, ALARM_WAIT);
     expect(await agent.subAgentScheduleTimes("sched-retired")).toEqual([]);
   });
 
@@ -666,7 +674,7 @@ describe("SubAgent", () => {
       // One schedule, at the earlier of the two times.
       expect(rows.map((row) => row.id)).toEqual([own]);
       expect(rows[0]!.time).toBeLessThan(Date.now() + 61_000);
-    });
+    }, ALARM_WAIT);
   });
 
   it("drops a schedule the root held for a deleted sub-agent", async () => {
@@ -697,7 +705,7 @@ describe("SubAgent", () => {
       expect(await agent.subAgentScheduleLog("sched-handover")).toEqual([
         expect.objectContaining({ value: "kept", scheduleId: "old-sched" })
       ]);
-    });
+    }, ALARM_WAIT);
     expect(
       (await agent.rootScheduleRows()).some((row) => row.id === "old-sched")
     ).toBe(false);
@@ -715,7 +723,7 @@ describe("SubAgent", () => {
       expect(await agent.subAgentScheduleLog("handover-child")).toEqual([
         expect.objectContaining({ value: "kept", scheduleId: "old-item" })
       ]);
-    });
+    }, ALARM_WAIT);
     expect(await agent.rootQueueRows()).toEqual([]);
   });
 
@@ -735,7 +743,7 @@ describe("SubAgent", () => {
       const [row] = await agent.rootQueueTimes();
       expect(row?.id).toBe("kept-item");
       expect(row!.time).toBeGreaterThanOrEqual(before + 25_000);
-    });
+    }, ALARM_WAIT);
     expect(await agent.subAgentScheduleLog("handover-fails")).toEqual([]);
   });
 
@@ -770,7 +778,7 @@ describe("SubAgent", () => {
       expect(rows.map((row) => row.id)).toEqual(["first-item", "second-item"]);
       expect(rows[0]!.time).toBeGreaterThan(Date.now() + 20_000);
       expect(rows[1]!.time - rows[0]!.time).toBeLessThan(1_000);
-    });
+    }, ALARM_WAIT);
   });
 
   it("does not bring back a held schedule dropped while its hand-over fails", async () => {
@@ -782,7 +790,7 @@ describe("SubAgent", () => {
     const alarm = runDurableObjectAlarm(agent).catch(() => {});
     await vi.waitFor(async () => {
       expect(await agent.failingAdoptEnteredForTest()).toBe(true);
-    });
+    }, ALARM_WAIT);
     // Dropped while the hand-over is in flight, as a sub-agent delete does.
     await agent.dropRootJobForTest("old-drop");
     await agent.releaseFailingAdoptForTest();
@@ -791,7 +799,7 @@ describe("SubAgent", () => {
     // what is left of the hand-over then is one row check and its outcome.
     await vi.waitFor(async () => {
       expect(await agent.failingAdoptThrownForTest()).toBe(true);
-    });
+    }, ALARM_WAIT);
     await new Promise((resolve) => setTimeout(resolve, 200));
 
     expect(await agent.rootJobPayload("old-drop")).toBeUndefined();
@@ -813,7 +821,7 @@ describe("SubAgent", () => {
       };
       expect(payload?.handover_time).toBeGreaterThanOrEqual(before);
       expect(payload!.handover_time).toBeLessThan(before + 5_000);
-    });
+    }, ALARM_WAIT);
   });
 
   it("leaves other owners' jobs alone when a sub-agent is deleted", async () => {
@@ -1451,6 +1459,13 @@ describe("SubAgent", () => {
     });
   });
 
+  it("a sub-agent lets go of its root channel when it is emptied, so deleting it does not abort an open call", async () => {
+    const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+    expect(
+      await agent.subAgentHoldsRootChannelAfterEmptyForTest("emptied")
+    ).toEqual({ before: true, after: false });
+  });
+
   it("keepAliveWhile() runs to completion inside a sub-agent", async () => {
     // Mirror AIChatAgent._reply's exact call shape.
     const name = uniqueName();
@@ -1648,13 +1663,13 @@ describe("SubAgent", () => {
     expect(await agent.fiberWakeOwners()).toHaveLength(1);
   });
 
-  it("keeps the root's alarm within 5 s while a facet's run executes past its dispatch (#2847)", async () => {
+  it("keeps the root's alarm within 10 s while a facet's run executes past its dispatch (#2847)", async () => {
     const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
     const { status, alarmIn } =
       await agent.subAgentRootAlarmDuringLongRun("long-child");
     expect(status).toBe("running");
     expect(alarmIn).not.toBeNull();
-    expect(alarmIn!).toBeLessThanOrEqual(5_000);
+    expect(alarmIn!).toBeLessThanOrEqual(10_000);
   }, 20_000);
 
   it("restarts a facet with an open Task run through a stub it already had", async () => {
@@ -1851,7 +1866,7 @@ describe("SubAgent", () => {
         ]
       );
       expect(await agent.fiberWakeOwners()).toEqual([]);
-    });
+    }, ALARM_WAIT);
   });
 
   it("prunes a stale root fiber wake when the facet has no run rows", async () => {

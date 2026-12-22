@@ -46,6 +46,7 @@ import { TEST_TIMING } from "./timing";
 import { fauxModels, TEST_SETTINGS } from "./faux";
 import {
   PiHarness,
+  type PiAbortResult,
   type PiOnAbort,
   type PiOperationResult,
   type PiReceipt,
@@ -784,8 +785,28 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
     await this.harness.dispose();
   }
 
-  async abort(operationId?: string): Promise<boolean> {
-    return this.harness.abort({ operationId });
+  /**
+   * The harness's abort, with each withdrawn input as its text, so the
+   * stub's return type stays shallow enough for TypeScript.
+   */
+  async abort(operationId?: string): Promise<
+    | boolean
+    | {
+        withdrawn: Array<
+          Omit<PiAbortResult["withdrawn"][number], "input" | "entry"> & {
+            input: string;
+          }
+        >;
+      }
+  > {
+    const result = await this.harness.abort({ operationId });
+    if (typeof result === "boolean") return result;
+    return {
+      withdrawn: result.withdrawn.map(({ entry: _entry, input, ...rest }) => ({
+        ...rest,
+        input: typeof input === "string" ? input : JSON.stringify(input)
+      }))
+    };
   }
 
   async createSession(): Promise<string> {

@@ -7,6 +7,7 @@ import type {
   Model
 } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
@@ -200,6 +201,15 @@ export function openaiModel(id: string): Model<Api> {
     .getModels()
     .find((entry) => entry.id === id);
   if (model === undefined) throw new Error(`No such OpenAI model: ${id}`);
+  return model;
+}
+
+/** The Google twin of {@link anthropicModel}: a Generate Content model. */
+export function googleModel(id: string): Model<Api> {
+  const model = googleProvider()
+    .getModels()
+    .find((entry) => entry.id === id);
+  if (model === undefined) throw new Error(`No such Google model: ${id}`);
   return model;
 }
 
@@ -722,6 +732,39 @@ export function anthropicToolEvents(): { event: string; data: unknown }[] {
       event: "message_delta"
     },
     { data: { type: "message_stop" }, event: "message_stop" }
+  ];
+}
+
+// ── Google Generate Content fixtures ─────────────────────────────────────────
+
+/**
+ * A streamed Generate Content answer in the shape Google's
+ * `:streamGenerateContent?alt=sse` sends: one candidate per event, the finish
+ * reason and usage on the last.
+ */
+export function geminiTextStream(): string[] {
+  return [
+    JSON.stringify({
+      candidates: [
+        { content: { parts: [{ text: "Hi" }], role: "model" }, index: 0 }
+      ],
+      responseId: "resp-g"
+    }),
+    JSON.stringify({
+      candidates: [
+        {
+          content: { parts: [{ text: " there" }], role: "model" },
+          finishReason: "STOP",
+          index: 0
+        }
+      ],
+      responseId: "resp-g",
+      usageMetadata: {
+        candidatesTokenCount: 2,
+        promptTokenCount: 4,
+        totalTokenCount: 6
+      }
+    })
   ];
 }
 

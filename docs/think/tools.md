@@ -196,7 +196,7 @@ beforeTurn(ctx: TurnContext) {
 
 `activeTools` limits which tools the model can call. `tools` adds extra tools for this turn only (merged on top of existing tools).
 
-> **Not advised.** Returning `tools` from `beforeTurn` is supported for backward compatibility, but keep the model's tools the same on every turn. Providers cache a prompt by its prefix, and the tool definitions are part of that prefix, so when the tool list changes between turns the next request misses the cache ([Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache), [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching)). To reach tools that change, give the model one fixed tool-search tool and have `beforeTurn` supply the catalog it searches, or let the model call the tools from code with [`exec` on a codemode backend](#calling-the-agents-tools-from-code).
+> **Not advised.** Returning `tools` from `beforeTurn` is supported for backward compatibility, but keep the model's tools the same on every turn. Providers cache a prompt by its prefix, and the tool definitions are part of that prefix, so when the tool list changes between turns the next request misses the cache ([Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache), [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching)). To reach tools that change, give the model one fixed tool-search tool and have `beforeTurn` supply the catalog it searches ([`examples/think-tool-search`](https://github.com/cloudflare/agents/tree/main/examples/think-tool-search) does this), or let the model call the tools from code with [`exec` on a codemode backend](#calling-the-agents-tools-from-code).
 
 ## MCP Tools
 
@@ -336,6 +336,8 @@ Either way, the text and reasoning the model wrote after the paused output (its 
 - `pendingExecutions()` — pending actions (with full args) for rendering approval UI.
 
 > **Render approval cards from `pendingExecutions()`, not the transcript.** The `pending` array in the paused tool output is a _truncated preview_ — args are bounded (~2 KB each) so they don't blow up model context, but the full args (up to 1 MB) are what actually execute on approve. A human approving a gated call must see the authoritative args, so fetch them via `pendingExecutions(executionId)` before enabling the Approve button. The `PausedExecutionCard` in the [assistant example](https://github.com/cloudflare/agents/tree/786d30e305baebc5fbf5ad5ed80461f88a728468/examples/assistant/src) shows the pattern.
+
+A [readonly connection](https://github.com/cloudflare/agents/blob/main/docs/agents/readonly-connections.md) cannot call `approveExecution()` or `rejectExecution()`: both throw `Error("Connection is readonly")` and the run stays paused. It can still call `pendingExecutions()`.
 
 See `design/think-execute-hitl.md` for the design.
 

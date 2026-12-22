@@ -290,9 +290,6 @@ export async function openTestAgent(options: TestAgentOptions) {
       agentName: "test-agent",
       conversationId: "chat-1",
       agentId: "agent-1",
-      // Content is off by default; most tests check it, so they ask for it.
-      // Set `content` to `undefined` for the default.
-      content: true,
       ...options,
       exporter
     });

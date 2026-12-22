@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stableSpanId } from "../otlp";
+import { stableSpanId } from "../../otlp/otlp";
 import {
   type ContentAttributes,
   escapedBytes,
@@ -10,9 +10,9 @@ import {
   semconvInput,
   type SpanContent,
   spanBytes,
-  type ToolDefinition,
-  toolNames
-} from "../content";
+  type ToolDefinition
+} from "../../otlp/content";
+import { toolNames } from "../content";
 
 /**
  * The budget these tests fit content into, smaller than `MAX_SPAN_BYTES` so that a few messages
@@ -458,6 +458,58 @@ describe("fitContent", () => {
     }
   });
 
+  it("counts the original JSON bytes of a discarded group in either direction", () => {
+    const group = [
+      call(1),
+      result(1, 30_000),
+      result(2, 30_000),
+      text("tool", 3, 90_000)
+    ];
+    for (const messages of [group, [text("user", 0, 4), ...group]]) {
+      const attrs = fitContent(span.name, span.attributes, {
+        input: semconvInput(messages)
+      });
+      expect(JSON.parse(attrs["gen_ai.input.messages"]!)).toEqual({
+        omitted: "content exceeds trace span limit",
+        bytes: new TextEncoder().encode(JSON.stringify(group)).length
+      });
+      expect(
+        attrs["cloudflare.agents.input.messages.omitted_count"]
+      ).toBeUndefined();
+    }
+  });
+
+  it("preserves output positions when a tool argument cannot be serialized", () => {
+    const invalid: SemconvMessage = {
+      role: "assistant",
+      parts: [{ type: "tool_call", id: "bad", name: "lookup", arguments: 1n }]
+    };
+    const valid = text("assistant", 1, 10);
+    const attrs = fitContent(span.name, {}, { output: [invalid, valid] });
+    expect(JSON.parse(attrs["gen_ai.output.messages"]!)).toEqual([null, valid]);
+  });
+
+  it("counts skipped messages without converting their content", () => {
+    const messages = Array.from({ length: 100 }, (_, i) =>
+      text(i % 2 ? "system" : "user", i, 1000)
+    );
+    let conversions = 0;
+    const fitted = fitContent(span.name, span.attributes, {
+      input: {
+        messages,
+        counts: (m) => m.role !== "system",
+        convert: (m) => {
+          conversions++;
+          return m.role === "system" ? undefined : m;
+        }
+      }
+    });
+    expect(conversions).toBeLessThan(messages.length);
+    expect(fitted["cloudflare.agents.input.messages.omitted_count"]).toBe(
+      50 - inputOf(fitted).length
+    );
+  });
+
   it("counts only the messages the host records in what's left out", () => {
     // Every other message is one the host doesn't record, as pi's system messages.
     const input = Array.from({ length: 40 }, (_, i) =>
@@ -503,6 +555,8 @@ describe("escapedBytes", () => {
   it("counts what JSON.stringify's escaped UTF-8 takes", () => {
     for (const text of [
       "plain",
+      "x".repeat(8191) + "😀" + "é".repeat(16384) + "\\\n",
+      "界".repeat(8191) + "\ud800",
       'quotes " and \\ backslashes',
       "controls \n\t\r\b\f \u0000 \u001f",
       "é ü 中文 😀",
@@ -521,6 +575,17 @@ describe("escapedBytes", () => {
 });
 
 describe("fitPayloads", () => {
+  it("counts skipped nested strings including escapes and lone surrogates", () => {
+    const args = {
+      query: ["😀".repeat(80_000), { value: '"\\\n\ud800'.repeat(8192) }]
+    };
+    const attrs = fitPayloads(span.name, {}, { arguments: args });
+    expect(JSON.parse(attrs["gen_ai.tool.call.arguments"]!)).toEqual({
+      omitted: "payload exceeds trace span limit",
+      bytes: new TextEncoder().encode(JSON.stringify(args)).length
+    });
+  });
+
   it("keeps both when they fit", () => {
     expect(
       fitPayloads(

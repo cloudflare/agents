@@ -73,6 +73,12 @@ import {
   type ReplyStreams
 } from "agents/chat";
 import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { memoryExporter, otlpTracing } from "agents/observability";
+import type {
+  ExportedSpan,
+  MemoryExporter,
+  TracingConfig
+} from "agents/observability";
 import { wrapAISDK } from "agents/observability/ai";
 
 /** The agent's parent side of agent tools (an internal module). */
@@ -123,8 +129,8 @@ const wrappedTestModel = {
   })
 };
 
-/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
-const wrappedTestSDK = wrapAISDK({
+/** The AI SDK as an app has it: `generateText` calls the model once. */
+const wrappedTestAI = {
   generateText: async (params: { model: unknown; prompt: string }) =>
     (params.model as typeof wrappedTestModel).doGenerate({
       prompt: params.prompt
@@ -152,7 +158,15 @@ const wrappedTestSDK = wrapAISDK({
           : model.doGenerate()
     };
   }
-});
+};
+
+/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
+const wrappedTestSDK = wrapAISDK(wrappedTestAI);
+
+/** The same, wired with the agent's tracing so the call joins the turn's span. */
+function wrappedTestSDKWith(tracing: TracingConfig) {
+  return wrapAISDK(wrappedTestAI, { tracing });
+}
 
 /**
  * A language model for the real `streamText`: it calls `getUserLocation`
@@ -659,6 +673,7 @@ function makeFailingSSEResponse(
 
 export type Env = {
   TestChatAgent: DurableObjectNamespace<TestChatAgent>;
+  ReadonlyChatRequestAgent: DurableObjectNamespace<ReadonlyChatRequestAgent>;
   CustomSanitizeAgent: DurableObjectNamespace<CustomSanitizeAgent>;
   AgentWithSuperCall: DurableObjectNamespace<AgentWithSuperCall>;
   AgentWithoutSuperCall: DurableObjectNamespace<AgentWithoutSuperCall>;
@@ -687,6 +702,8 @@ export type Env = {
   AIChatAgentToolParent: DurableObjectNamespace<AIChatAgentToolParent>;
   AIChatAgentToolChild: DurableObjectNamespace<AIChatAgentToolChild>;
   StuckAgentToolChild: DurableObjectNamespace<StuckAgentToolChild>;
+  ReadonlyTurnAgent: DurableObjectNamespace<ReadonlyTurnAgent>;
+  ToolHistoryAgent: DurableObjectNamespace<ToolHistoryAgent>;
 };
 
 /**
@@ -827,7 +844,176 @@ function ensureReleasedAgentToolTable(sql: SqlStorage): void {
   `);
 }
 
+/**
+ * A chat with viewers (`?role=viewer`, readonly) and the documented
+ * `onChatMessage`: `streamText` over `convertToModelMessages(this.messages)`
+ * with two server tools. `processPayment` asks for approval above 100;
+ * `lookup` runs at once. The scripted model calls
+ * `processPayment(500, "acme")` when the last user message asks it to
+ * pay, says "ok" to any other question, and "done" after a tool result.
+ * Each tool run is recorded. `holdRepliesForTest` keeps each reply's last
+ * chunk until `releaseRepliesForTest`, so a reply can be held streaming.
+ */
+export class ReadonlyChatRequestAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _prompts: unknown[] = [];
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+  private _held: Promise<void> | undefined;
+  private _release: (() => void) | undefined;
+
+  holdRepliesForTest(): void {
+    this._held = new Promise((resolve) => {
+      this._release = resolve;
+    });
+  }
+
+  releaseRepliesForTest(): void {
+    this._release?.();
+    this._held = undefined;
+  }
+
+  setMessageConcurrencyForTest(mode: "queue" | "latest" | "merge"): void {
+    this.messageConcurrency = mode;
+  }
+
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const prompts = this._prompts;
+    const held = this._held;
+    const text = (delta: string) => [
+      { type: "stream-start", warnings: [] },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta },
+      { type: "text-end", id: "t" },
+      { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage }
+    ];
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: {
+        prompt: Array<{ role: string; content: unknown }>;
+      }) {
+        prompts.push(options.prompt);
+        const last = options.prompt.at(-1);
+        const asksToPay =
+          last?.role === "user" && JSON.stringify(last.content).includes("pay");
+        const chunks =
+          last?.role === "tool"
+            ? text("done")
+            : asksToPay
+              ? [
+                  { type: "stream-start", warnings: [] },
+                  {
+                    type: "tool-call",
+                    toolCallId: `call_model_${prompts.length}`,
+                    toolName: "processPayment",
+                    input: JSON.stringify({
+                      amount: 500,
+                      recipient: "acme"
+                    })
+                  },
+                  {
+                    type: "finish",
+                    finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                    usage
+                  }
+                ]
+              : text("ok");
+        return {
+          stream: new ReadableStream({
+            async start(controller) {
+              for (const [i, chunk] of chunks.entries()) {
+                if (i === chunks.length - 1) await held;
+                controller.enqueue(chunk);
+              }
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        processPayment: tool({
+          inputSchema: jsonSchema<{ amount: number; recipient: string }>({
+            type: "object",
+            properties: {
+              amount: { type: "number" },
+              recipient: { type: "string" }
+            },
+            required: ["amount", "recipient"]
+          }),
+          needsApproval: async ({ amount }) => amount > 100,
+          execute: async ({ amount, recipient }) => {
+            this._runs.push(`processPayment:${amount}->${recipient}`);
+            return { paid: amount, to: recipient };
+          }
+        }),
+        lookup: tool({
+          inputSchema: jsonSchema<{ q: string }>({
+            type: "object",
+            properties: { q: { type: "string" } },
+            required: ["q"]
+          }),
+          execute: async ({ q }) => {
+            this._runs.push(`lookup:${q}`);
+            return { q };
+          }
+        })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  toolRunsForTest(): string[] {
+    return this._runs;
+  }
+
+  promptsForTest(): unknown[] {
+    return this._prompts;
+  }
+
+  getPersistedMessages(): Promise<ChatMessage[]> {
+    return persistedMessages(this);
+  }
+
+  setMaxPersistedMessages(max: number | null): void {
+    this.maxPersistedMessages = max ?? undefined;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
+}
+
 export class TestChatAgent extends AIChatAgent<Env> {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
   /** Messages the chat protocol left to the app's `onMessage`. */
   private _forwardedMessages: string[] = [];
 
@@ -2375,6 +2561,8 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   private readonly _recordingTracer = new RecordingTracer();
   /** The grouping span each `invoke_agent` span was opened under. */
   private readonly _operationsUnder: (string | undefined)[] = [];
+  /** Where the OTLP spans of the turns go, once enabled. */
+  private _otlpExporter: MemoryExporter | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -2411,7 +2599,28 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
 
   protected override _chatTracer() {
     this._operationsUnder.push(this._spanStack.at(-1));
-    return this._recordingTracer;
+    return this.tracing === undefined
+      ? this._recordingTracer
+      : super._chatTracer();
+  }
+
+  /** Route the turns' GenAI spans through an OTLP memory exporter. */
+  enableOtlpTracingForTest(): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = otlpTracing({ exporter, runtime: null });
+  }
+
+  /** The same, with a tracing configuration object rather than an instance. */
+  enableOtlpTracingConfigForTest(agentName?: string): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = { exporter, runtime: null, agentName };
+  }
+
+  /** The spans the OTLP memory exporter received. */
+  otlpSpansForTest(): ExportedSpan[] {
+    return this._otlpExporter?.spans() ?? [];
   }
 
   /** The chat's grouping spans, in the order they were opened. */
@@ -2722,7 +2931,11 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     // The app makes a model call through the wrapped AI SDK, as an app
     // that uses `wrapAISDK` does.
     if ((options?.body as { wrappedCall?: boolean } | undefined)?.wrappedCall) {
-      await wrappedTestSDK.generateText({
+      const sdk =
+        this.tracing === undefined
+          ? wrappedTestSDK
+          : wrappedTestSDKWith(this.tracing);
+      await sdk.generateText({
         model: wrappedTestModel,
         prompt: "Say hello"
       });
@@ -8830,6 +9043,78 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 }
 
+/** Who a `ReadonlyTurnAgent` turn ran for, and whether it could write state. */
+export type ReadonlyTurnSeen = { caller: string | null; setState: string };
+
+/**
+ * Viewers (`?role=viewer`) are readonly, and each member carries who it is
+ * in its connection state. A turn waits until the test lets it go, then
+ * tries to write state.
+ */
+export class ReadonlyTurnAgent extends AIChatAgent<
+  Env,
+  { lastActor: string | null }
+> {
+  initialState = { lastActor: null };
+
+  private _gates = new Map<string, TestGate>();
+  private _seen: Record<string, ReadonlyTurnSeen> = {};
+
+  shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  onConnect(connection: Connection, ctx: { request: Request }) {
+    const url = new URL(ctx.request.url);
+    connection.setState({
+      caller: `${url.searchParams.get("user")}:${url.searchParams.get("role")}`
+    });
+  }
+
+  private _gate(requestId: string): TestGate {
+    let gate = this._gates.get(requestId);
+    if (!gate) this._gates.set(requestId, (gate = new TestGate()));
+    return gate;
+  }
+
+  async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
+    const requestId = options?.requestId ?? "";
+    await this._gate(requestId).pass();
+    const state = getCurrentAgent().connection?.state as
+      | { caller: string }
+      | null
+      | undefined;
+    const caller = state?.caller ?? null;
+    let setState = "ok";
+    try {
+      this.setState({ lastActor: caller });
+    } catch (error) {
+      setState = `blocked: ${(error as Error).message}`;
+    }
+    this._seen[requestId] = { caller, setState };
+    return new Response("done");
+  }
+
+  turnReachedForTest(requestId: string): boolean {
+    return this._gates.get(requestId)?.reached ?? false;
+  }
+
+  releaseTurnForTest(requestId: string): void {
+    this._gate(requestId).release();
+  }
+
+  seenForTest(requestId: string): ReadonlyTurnSeen | undefined {
+    return this._seen[requestId];
+  }
+
+  connectionCountForTest(): number {
+    return [...this.getConnections()].length;
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -8852,3 +9137,157 @@ export default {
     // Bring this in when we write tests for the complete email handler flow
   }
 };
+
+/** One answer of `ToolHistoryAgent`'s model: text, or one tool call. */
+export type ToolHistoryStep =
+  | { text: string }
+  | { call: { toolName: string; toolCallId: string; target: string } };
+
+/**
+ * A chat whose model answers from a script (text by default), with two
+ * server tools the model calls only when the script says so: `runAction`
+ * runs as soon as it is called, and `guardedAction` asks for approval
+ * first. `askTab` is a client tool: the tab gives its result. A tool that
+ * runs without a scripted call was called by something other than the
+ * model.
+ */
+export class ToolHistoryAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _script: ToolHistoryStep[] = [];
+  private _prompts: string[] = [];
+  private _runGate: TestGate | null = null;
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const script = this._script;
+    const prompts = this._prompts;
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: { prompt: unknown }) {
+        prompts.push(JSON.stringify(options.prompt));
+        const step = script.shift() ?? { text: "ok" };
+        const chunks =
+          "text" in step
+            ? [
+                { type: "text-start", id: "t" },
+                { type: "text-delta", id: "t", delta: step.text },
+                { type: "text-end", id: "t" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage
+                }
+              ]
+            : [
+                {
+                  type: "tool-call",
+                  toolCallId: step.call.toolCallId,
+                  toolName: step.call.toolName,
+                  input: JSON.stringify({ target: step.call.target })
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                  usage
+                }
+              ];
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const input = jsonSchema<{ target: string }>({
+      type: "object",
+      properties: { target: { type: "string" } },
+      required: ["target"]
+    });
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        runAction: tool({
+          inputSchema: input,
+          execute: async ({ target }) => {
+            await this._runGate?.pass();
+            this._runs.push(`runAction:${target}`);
+            return { done: target };
+          }
+        }),
+        guardedAction: tool({
+          inputSchema: input,
+          needsApproval: true,
+          execute: async ({ target }) => {
+            this._runs.push(`guardedAction:${target}`);
+            return { done: target };
+          }
+        }),
+        askTab: tool({ inputSchema: input })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  /** The model's next answers, in order; text "ok" once they run out. */
+  setScriptForTest(steps: ToolHistoryStep[]): void {
+    this._script.push(...steps);
+  }
+
+  /** What the model was given, one prompt (as JSON) per call. */
+  promptsForTest(): string[] {
+    return this._prompts;
+  }
+
+  /** Hold the next `runAction` run until released. */
+  holdRunActionForTest(): void {
+    this._runGate = new TestGate();
+  }
+
+  isRunActionHeldForTest(): boolean {
+    return this._runGate?.reached ?? false;
+  }
+
+  releaseRunActionForTest(): void {
+    this._runGate?.release();
+    this._runGate = null;
+  }
+
+  /** The server tools that ran, with their input. */
+  runsForTest(): string[] {
+    return this._runs;
+  }
+
+  /** The agent's own list of the chat (its window, if the chat is longer). */
+  messagesForTest(): ChatMessage[] {
+    return this.messages;
+  }
+
+  setMaxPersistedMessagesForTest(max: number): void {
+    this.maxPersistedMessages = max;
+  }
+
+  setHydrationByteBudgetForTest(bytes: number): void {
+    this.hydrationByteBudget = bytes;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
+}

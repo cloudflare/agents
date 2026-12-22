@@ -68,21 +68,15 @@ import type {
   TelemetryPropagation,
   TelemetrySpan
 } from "@earendil-works/pi-telemetry";
-import { spanName, normalizeProviderName } from "../genai/telemetry";
+import { spanName, normalizeProviderName } from "../genai/names";
+import type { NativeSpan, NativeTracing } from "../tracing/native";
+import { anchored } from "../otlp/anchor";
 import {
-  ATTR,
   fitContent,
   fitPayloads,
-  finishReason,
-  outputMessages,
-  semconvMessage,
   type SpanContent,
-  systemPrompt,
-  textOf,
-  type ToolDefinition,
-  toolNames,
-  usageAttributes
-} from "./content";
+  type ToolDefinition
+} from "../otlp/content";
 import {
   type Attributes,
   errorType,
@@ -93,7 +87,18 @@ import {
   type SpanRecord,
   stableSpanId,
   type TracingWarning
-} from "./otlp";
+} from "../otlp/otlp";
+import type { TracingContent } from "../otlp/recording";
+import {
+  ATTR,
+  finishReason,
+  outputMessages,
+  piInput,
+  systemPrompt,
+  textOf,
+  toolNames,
+  usageAttributes
+} from "./content";
 import { ourPart } from "./tee";
 
 /** The extension that reads content. Installing another of this name replaces it. */
@@ -206,40 +211,16 @@ function parseCarrier(
 
 // ------------------------------------------------------------ public types
 
-/**
- * One rung of the recording ladder: a boolean, or a function asked each time
- * a span records, so a setting can change at runtime.
- */
-export type Recording = boolean | (() => boolean);
+export type { Recording } from "../otlp/recording";
 
 /**
  * What content spans record. `content` turns every kind on or off at once,
  * and a kind set on its own overrides it: `{ content: true, errors: false }`
- * is everything but error text. Unset, content is off: it's recorded only
- * when asked for. IDs, names, models, usage, timings, statuses and the
+ * is everything but error text. Content is on by default.
+ * IDs, names, models, usage, timings, statuses and the
  * spans' structure are recorded whenever tracing is on.
  */
-export type PiTracingContent = {
-  /** Every kind below that isn't set on its own. */
-  readonly content?: Recording;
-  /** `gen_ai.input.messages` and `gen_ai.output.messages`. */
-  readonly messages?: Recording;
-  /** `gen_ai.system_instructions`. */
-  readonly systemInstructions?: Recording;
-  /**
-   * Tool definitions in full: descriptions and parameter schemas. Their
-   * `type` and `name` are recorded either way, as the conventions record
-   * them by default.
-   */
-  readonly tools?: Recording;
-  /** `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. */
-  readonly toolCalls?: Recording;
-  /**
-   * Error text in span statuses: providers' and tools' errors can quote what
-   * they were given. A failed span keeps its `error.type` either way.
-   */
-  readonly errors?: Recording;
-};
+export type PiTracingContent = TracingContent;
 
 /** The context pi gives its hooks. */
 type HookContext = Parameters<GenerationHooks["afterResponse"]>[2];
@@ -277,6 +258,11 @@ export type TracerOptions = PiTracingContent & {
     run: PiRun
   ) => Readonly<Record<string, string | number | boolean | undefined>>;
   readonly warn: (warning: TracingWarning) => void;
+  /**
+   * Workers tracing, for anchor spans (`anchored()`). Without it, or on
+   * a runtime without span links, agent spans have no anchors.
+   */
+  readonly runtime?: NativeTracing;
 };
 
 type ContentKind = Exclude<keyof PiTracingContent, "content">;
@@ -365,6 +351,8 @@ class ToolCall {
   result?: string;
   /** pi aborted the call: written when its run settles, since a closing harness aborts calls it resumes later. */
   aborted = false;
+  /** The anchor of the call's phase running in this process, renamed with the call's span. */
+  anchor?: NativeSpan;
   constructor(
     readonly run: Run,
     readonly span: SpanRecord
@@ -763,10 +751,7 @@ export class Tracer {
    * so a host can change it.
    */
   allows(kind: ContentKind): boolean {
-    // A kind set on its own overrides `content`. Neither set records
-    // nothing, as `wrapAISDK()` does: content only when asked for.
-    const setting = this.options[kind] ?? this.options.content;
-    if (setting === undefined) return false;
+    const setting = this.options[kind] ?? this.options.content ?? true;
     if (typeof setting === "boolean") return setting;
     try {
       return setting() === true;
@@ -1107,15 +1092,20 @@ export class Tracer {
       span.fail("pi_run_unanswered", this.text(answer?.errorMessage));
     // The run's input, answer and instructions, fitted into the span budget with the rest.
     const messages = this.allows("messages");
+    const toolCalls = messages && this.allows("toolCalls");
+    const errors = toolCalls && this.allows("errors");
     const instructions = this.allows("systemInstructions");
     span.end(
       messages || instructions
         ? fitContent(span.name, span.attributes, {
             input:
               messages && run.input
-                ? { messages: run.input, convert: semconvMessage }
+                ? piInput(run.input, toolCalls, errors)
                 : undefined,
-            output: messages && answer ? outputMessages(answer) : undefined,
+            output:
+              messages && answer
+                ? outputMessages(answer, toolCalls)
+                : undefined,
             instructions: instructions ? run.instructions : undefined
           })
         : {}
@@ -1189,6 +1179,9 @@ export class Tracer {
     tool.piName = piName;
     tool.span.set({ [ATTR.toolName]: piName });
     tool.span.name = spanName("execute_tool", piName);
+    this.guard("anchor", tool.run, () =>
+      tool.anchor?.updateName?.(tool.span.name)
+    );
   }
 
   endTool(tool: ToolCall, outcome: string): void {
@@ -1302,7 +1295,27 @@ export class Tracer {
     const phase = tool
       ? new ToolPhase(this, run, tool)
       : new Phase(this, run, parent.caller);
-    return call(callback, phase).finally(() =>
+    // A tool's phase runs the call: it's under the call's anchor. Any other
+    // phase does the run's work, such as its model requests: it's under the
+    // run's. A run outlives a process, so each phase has its own anchor.
+    const anchorTo = tool?.span ?? {
+      name: spanName("invoke_agent", this.agentNameOf(run)),
+      traceId: run.traceId,
+      spanId: run.spanId
+    };
+    const anchoring = anchored({
+      runtime: this.options.runtime,
+      agentSpan: anchorTo,
+      onError: (error) => this.failed("anchor", run, error),
+      body: (anchor) => {
+        if (!tool) return call(callback, phase);
+        tool.anchor = anchor;
+        return call(callback, phase).finally(() => {
+          if (tool.anchor === anchor) tool.anchor = undefined;
+        });
+      }
+    });
+    return anchoring.finally(() =>
       this.guard("phase", run, () => {
         run.phases--;
         // Requests no hook gave a response for. One pi-ai ended was
@@ -1377,7 +1390,14 @@ export class Tracer {
       poll
     );
     phase?.chats.push(chat);
-    const done = call(callback, chat);
+    const done = span
+      ? anchored({
+          runtime: this.options.runtime,
+          agentSpan: span,
+          onError: (error) => this.failed("anchor", run, error),
+          body: () => call(callback, chat)
+        })
+      : call(callback, chat);
     // pi-ai's request span ends when its callback settles.
     done.then(
       () => (chat.requestEnded = Date.now()),
@@ -1466,17 +1486,23 @@ export class Tracer {
     span.set(attributes);
     const { messages, instructions, tools } = chat.request;
     const withMessages = this.allows("messages");
+    // The same payload can occur on the tool span and in later model history.
+    const toolCalls = withMessages && this.allows("toolCalls");
+    const errors = toolCalls && this.allows("errors");
     // The messages are converted only as far as `fitContent` gets with them.
     const content: SpanContent<Message> = {
       input:
         withMessages && messages
-          ? { messages, convert: semconvMessage }
+          ? piInput(messages, toolCalls, errors)
           : undefined,
       instructions: this.allows("systemInstructions")
         ? instructions
         : undefined,
       tools: tools && (this.allows("tools") ? tools : toolNames(tools)),
-      output: withMessages && response ? outputMessages(response) : undefined
+      output:
+        withMessages && response
+          ? outputMessages(response, toolCalls)
+          : undefined
     };
     span.end(
       fitContent(span.name, span.attributes, content),
@@ -1700,9 +1726,13 @@ export class Tracer {
                 });
               const output = result.output ? textOf(result.output) : undefined;
               // Recorded when the span ends (`writeTool`), to fit with the arguments.
-              phase.tool.result = output;
-              if (result.isError)
-                phase.tool.span.fail("tool_error", this.text(output));
+              if (result.isError) {
+                const message = this.text(output);
+                phase.tool.result = message;
+                phase.tool.span.fail("tool_error", message);
+              } else {
+                phase.tool.result = output;
+              }
             })
         })
       ]

@@ -84,6 +84,7 @@ export function createTransport(settings: AISettings): Transport {
         throw toAISDKError(error);
       }
     },
-    url: inner.url
+    url: inner.url,
+    runStreams: inner.runStreams
   };
 }

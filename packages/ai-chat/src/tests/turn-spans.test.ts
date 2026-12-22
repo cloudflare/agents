@@ -100,6 +100,101 @@ describe("AIChatAgent turn spans", () => {
     );
   });
 
+  it("an agent with tracing set exports its turn's invoke_agent span through OTLP", async () => {
+    const { ws, agent, send, ended } = await room();
+    await agent.enableOtlpTracingForTest();
+    send("otlp");
+    await ended("otlp");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+
+    await expect
+      .poll(async () => (await agent.otlpSpansForTest()).length)
+      .toBeGreaterThan(0);
+    const spans = await agent.otlpSpansForTest();
+    const operations = spans.filter(
+      (span) => span.attributes["gen_ai.operation.name"] === "invoke_agent"
+    );
+    expect(operations).toHaveLength(1);
+    expect(operations[0]?.parentSpanId).toBeUndefined();
+    expect(operations[0]).toMatchObject({
+      name: "invoke_agent SlowStreamAgent",
+      resource: { "service.name": "agents" },
+      scope: "agents/observability/ai",
+      attributes: {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "SlowStreamAgent",
+        "cloudflare.agents.turn.request_id": "otlp"
+      }
+    });
+    expect(
+      operations[0]?.attributes["cloudflare.agents.span.truncated"]
+    ).toBeUndefined();
+  });
+
+  it("an agent with a tracing config object exports its turn's invoke_agent span through OTLP", async () => {
+    const { ws, agent, send, ended } = await room();
+    await agent.enableOtlpTracingConfigForTest();
+    send("otlp-config");
+    await ended("otlp-config");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+
+    await expect
+      .poll(async () => (await agent.otlpSpansForTest()).length)
+      .toBeGreaterThan(0);
+    const operations = (await agent.otlpSpansForTest()).filter(
+      (span) => span.attributes["gen_ai.operation.name"] === "invoke_agent"
+    );
+    expect(operations).toHaveLength(1);
+    expect(operations[0]?.attributes).toMatchObject({
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": "SlowStreamAgent",
+      "cloudflare.agents.turn.request_id": "otlp-config"
+    });
+  });
+
+  it("a wrapped call with the same tracing config joins the turn's invoke_agent in its trace", async () => {
+    const { ws, agent, send, ended } = await room();
+    await agent.enableOtlpTracingConfigForTest("support");
+    send("wrapped-config", { wrappedCall: true });
+    await ended("wrapped-config");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+
+    await expect
+      .poll(async () => (await agent.otlpSpansForTest()).length)
+      .toBeGreaterThan(0);
+    const spans = await agent.otlpSpansForTest();
+    const operations = spans.filter(
+      (span) => span.attributes["gen_ai.operation.name"] === "invoke_agent"
+    );
+    expect(operations).toHaveLength(1);
+    const [operation] = operations;
+    expect(operation?.name).toBe("invoke_agent support");
+    expect(operation?.attributes).toMatchObject({
+      "gen_ai.agent.name": "support",
+      "gen_ai.request.model": "test-model",
+      "gen_ai.usage.input_tokens": 4,
+      "gen_ai.usage.output_tokens": 2,
+      "cloudflare.agents.turn.request_id": "wrapped-config"
+    });
+    const chats = spans.filter(
+      (span) => span.attributes["gen_ai.operation.name"] === "chat"
+    );
+    expect(chats).toHaveLength(1);
+    expect(chats[0]?.parentSpanId).toBe(operation?.spanId);
+    expect(chats[0]?.traceId).toBe(operation?.traceId);
+    for (const key of [
+      "gen_ai.agent.name",
+      "gen_ai.agent.id",
+      "gen_ai.conversation.id"
+    ]) {
+      expect(operation?.attributes[key]).toBeTypeOf("string");
+      expect(chats[0]?.attributes[key]).toBe(operation?.attributes[key]);
+    }
+  });
+
   it("a wrapped AI SDK call the app makes joins the turn's invoke_agent: one span, with the call's model and usage", async () => {
     const { ws, agent, send, ended } = await room();
     send("wrapped", { wrappedCall: true });
@@ -303,7 +398,9 @@ describe("AIChatAgent turn spans", () => {
     }
   );
 
-  it("a tab that comes back under the same id while the reply is made is named by its open socket, never by the closed one", async () => {
+  // `_pk` is client-supplied, so a socket that comes back under the same id
+  // may be anyone's: the reply is made for the socket that asked.
+  it("a tab that comes back under the same id while the reply is made is not named, by its new socket or by the closed one", async () => {
     const name = crypto.randomUUID();
     const path = `/agents/slow-stream-agent/${name}?_pk=tab-one`;
     const { ws } = await connectChatWS(path);
@@ -352,10 +449,12 @@ describe("AIChatAgent turn spans", () => {
     back.ws.close(1000);
     const named = (await agent.connectionInStreamForTest()).slow ?? [];
     expect(named).toHaveLength(12);
-    // The tab at first and at the end (its new socket); never its closed
-    // socket; none at most while it was away.
+    // The tab at first, none once it has gone (its new socket included),
+    // and never its closed socket.
     expect(named[0]).toBe("tab-one");
-    expect(named.at(-1)).toBe("tab-one");
+    expect(named.at(-1)).toBe("none");
+    const gone = named.indexOf("none");
+    expect(new Set(named.slice(gone))).toEqual(new Set(["none"]));
     expect(named.filter((entry) => entry.includes("(closed)"))).toEqual([]);
   });
 

@@ -7,6 +7,23 @@ export { channels } from "./diagnostics";
 export { genericObservability } from "./emitter";
 export type { Observability, ObservabilityEvent } from "./emitter";
 export { experimental_registerOpenTelemetry } from "./otel";
+export {
+  memoryExporter,
+  type ExportedSpan,
+  type MemoryExporter,
+  type OTLPSink,
+  type OTLPTraceRequest,
+  type TracingWarning,
+  type TracingWarningName
+} from "./otlp/otlp";
+export {
+  otlpTracing,
+  type OTLPTracing,
+  type OTLPTracingOptions,
+  type Recording,
+  type TracingConfig,
+  type TracingContent
+} from "./otlp/tracing";
 
 /**
  * Channel keys whose diagnostics channel name differs from `agents:${key}`.

@@ -62,3 +62,19 @@ it("reports one runtime fatal error and ignores intentional close", async () => 
     errorLog.mockRestore();
   }
 });
+
+it("opens the Deepgram socket through fetch with an https URL", async () => {
+  const ws = new MockWebSocket();
+  const fetchMock = vi.fn(
+    async () => ({ webSocket: ws }) as unknown as Response
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  const session = new DeepgramSTT({ apiKey: "test-key" }).createSession();
+  await session.waitUntilReady?.();
+  session.close();
+
+  const url = new URL(String((fetchMock.mock.calls[0] as unknown[])[0]));
+  expect(url.protocol).toBe("https:");
+  expect(url.host).toBe("api.deepgram.com");
+});

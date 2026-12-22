@@ -58,6 +58,55 @@ describe("pi adapter", () => {
     expect(tool.replay).toBe("safe");
   });
 
+  it("names the URL as the call's subject, for code mode's nested calls", () => {
+    const tool = piWebFetchTool({ source: okSource });
+    expect(
+      tool.subject?.({ url: "https://example.com/doc", offset: 400 })
+    ).toEqual({ url: "https://example.com/doc" });
+  });
+
+  it("adds where a completed fetch was redirected to, from its outcome", () => {
+    const tool = piWebFetchTool({ source: okSource });
+    const landed = (finalUrl: string, redirects: string[]) => ({
+      structuredOutput: undefined,
+      details: {
+        ok: true as const,
+        output: { ...PAGE, finalUrl, redirects, offset: 0, nextOffset: null }
+      }
+    });
+    const subject = (url: string, outcome?: ReturnType<typeof landed>) =>
+      tool.subject?.({ url }, outcome);
+
+    expect(
+      subject(
+        "http://example.com/doc",
+        landed("https://example.com/doc", ["http://example.com/doc"])
+      )
+    ).toEqual({
+      url: "http://example.com/doc",
+      finalUrl: "https://example.com/doc"
+    });
+    // Not redirected, or no outcome (a failed or interrupted call): the URL.
+    expect(
+      subject("https://example.com/doc", landed("https://example.com/doc", []))
+    ).toEqual({ url: "https://example.com/doc" });
+    expect(subject("https://example.com/doc")).toEqual({
+      url: "https://example.com/doc"
+    });
+    // The source normalizes the URL it fetched; that alone is no redirect.
+    expect(
+      subject("https://EXAMPLE.com:443", landed("https://example.com/", []))
+    ).toEqual({ url: "https://EXAMPLE.com:443" });
+    // pi drops a subject over 1,024 characters whole, so keep the URL alone.
+    const long = `https://example.com/${"a".repeat(1100)}`;
+    expect(
+      subject(
+        "https://example.com/doc",
+        landed(long, ["https://example.com/doc"])
+      )
+    ).toEqual({ url: "https://example.com/doc" });
+  });
+
   it("returns the rendered window to the model and the output in details", async () => {
     const tool = piWebFetchTool({ source: okSource, pageChars: 35 });
     const result = await tool.execute(

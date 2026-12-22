@@ -22,6 +22,7 @@ export {
 } from "./session-store";
 export { skills } from "./skills";
 export type {
+  PiAbortResult,
   PiContinueOptions,
   PiOnAbort,
   PiOperationResult,
@@ -34,5 +35,6 @@ export type {
   PiSessionOptions,
   PiSubmitOptions,
   PiWhenBusy,
-  PiWhenIdle
+  PiWhenIdle,
+  PiWithdrawnInput
 } from "./types";

@@ -154,6 +154,34 @@ describe("joinedDeltas", () => {
     expect(await built(joined)).toEqual(await built(chunks));
   });
 
+  it("joins a run of one tool call's input deltas, and builds the same message", async () => {
+    const input = (toolCallId: string, inputTextDelta: string) =>
+      ({
+        type: "tool-input-delta",
+        toolCallId,
+        inputTextDelta
+      }) as UIMessageChunk;
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "tool-input-start", toolCallId: "c1", toolName: "w" },
+      input("c1", '{"a":'),
+      input("c1", '"b'),
+      input("c1", 'c"}'),
+      {
+        type: "tool-input-available",
+        toolCallId: "c1",
+        toolName: "w",
+        input: { a: "bc" }
+      },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    const joined = joinedDeltas(chunks);
+    expect(joined.filter((c) => c.type === "tool-input-delta")).toEqual([
+      input("c1", '{"a":"bc"}')
+    ]);
+    expect(await built(joined)).toEqual(await built(chunks));
+  });
+
   it("passes a list with no run through as it is", () => {
     const chunks = [
       { type: "start", messageId: "a1" },

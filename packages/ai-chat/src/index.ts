@@ -14,7 +14,7 @@ import {
   type FiberRecoveryContext,
   type WSMessage
 } from "agents";
-import type { ObservabilityEvent } from "agents/observability";
+import type { ObservabilityEvent, TracingConfig } from "agents/observability";
 
 import { MessageType, type OutgoingMessage } from "./types";
 import {
@@ -61,10 +61,15 @@ import {
 } from "agents/chat";
 import type { Streams } from "agents/streams";
 import { Sessions, type Session } from "agents/sessions";
-import { distrustHeld, heldTrustIn } from "agents/internal";
+import {
+  distrustHeld,
+  heldTrustIn,
+  onlyServerToolCalls
+} from "agents/internal";
 import {
   agentTracer,
   openAISDKOperation,
+  resolveTracing,
   turnTelemetryV6,
   type AgentTracer
 } from "agents/internal";
@@ -550,6 +555,14 @@ export class AIChatAgent<
    */
   waitForMcpConnections: boolean | { timeout: number } = { timeout: 10_000 };
 
+  /**
+   * GenAI spans of this agent's turns go through it; set it to
+   * `otlpTracing({ exporter: this.env.OTLP })`, or to the options
+   * (`{ exporter: this.env.OTLP }`). Left unset, spans go to Workers'
+   * native tracing. OTLP records content unless you set `content: false`.
+   */
+  tracing?: TracingConfig;
+
   /** This agent as the chat module's host: the app's hooks, called. */
   private readonly _turns: TurnHost = new TurnHost(this._forTurns());
 
@@ -578,7 +591,9 @@ export class AIChatAgent<
    * @internal What a turn's `invoke_agent` span is written with.
    */
   protected _chatTracer(): AgentTracer {
-    return agentTracer;
+    return this.tracing === undefined
+      ? agentTracer
+      : resolveTracing(this.tracing).tracer;
   }
 
   /** What the chat module is given: the agent's capabilities and its tabs. */
@@ -677,9 +692,9 @@ export class AIChatAgent<
           { tracer: this._chatTracer() },
           {
             experimental_telemetry: turnTelemetryV6(undefined, {
-              className: this.constructor.name,
-              agentId: this.name,
-              conversationId: this.name,
+              className: this.tracing?.agentName ?? this.constructor.name,
+              agentId: this.tracing?.agentId ?? this.name,
+              conversationId: this.tracing?.conversationId ?? this.name,
               turn: { ...turn, admission: "queue" }
             })
           }
@@ -982,6 +997,9 @@ export class AIChatAgent<
           return;
         }
         if (event?.type === "messages") {
+          // A readonly tab's transcript is not stored: ignored, as if not
+          // sent.
+          if (this.isConnectionReadonly(connection)) return;
           await this._messagesFromTab(
             connection,
             event.messages as UIMessage[]
@@ -1169,7 +1187,31 @@ export class AIChatAgent<
     const transformedMessages = autoTransformMessages(messages).filter(
       (message) => !queued.has(message.id)
     );
-    await this.persistMessages(transformedMessages, [connection.id]);
+    // Its messages answer the server's tool calls; they do not make them.
+    // The agent's list can be only the chat's newest part
+    // (`hydrationByteBudget`): a reply the tab sends from before it is
+    // looked up in storage, so the calls it holds are the stored ones.
+    const stored = this._stored();
+    const held = new Set(stored.map((message) => message.id));
+    const older = transformedMessages
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          !held.has(message.id) &&
+          message.parts.some((part) => "toolCallId" in part)
+      )
+      .map((message) => message.id);
+    const known: UIMessage[] = [];
+    for (let i = 0; i < older.length; i += 64) {
+      const found = await this.#session.internal_messagesById(
+        older.slice(i, i + 64)
+      );
+      known.push(...autoTransformMessages([...found.values()]));
+    }
+    await this.persistMessages(
+      onlyServerToolCalls(transformedMessages, [...known, ...stored]),
+      [connection.id]
+    );
   }
 
   /**

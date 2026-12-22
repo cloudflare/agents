@@ -13,19 +13,21 @@
  * The export contract is the `otlp` Workers binding's `ingest()`: anything
  * with that shape is a sink (`OTLPSink`).
  */
-import { TraceAttribute } from "../genai/attributes";
+import { ErrorType } from "../genai/span-keys";
+import { outsideAnchors } from "./anchor-scope";
+import { byteLength, jsonBytes, measureJSON } from "./sizing";
+export { byteLength } from "./sizing";
 /** An attribute's value: OTLP's scalars, or a list of strings. */
 export type AttributeValue = string | number | boolean | readonly string[];
 
 /** Attributes as the tracer builds them; `undefined` values are skipped. */
 export type Attributes = Record<string, AttributeValue | undefined>;
 
-/**
- * The instrumentation scope of every span. The version is the span shapes'
- * own, not the package's: bump it when they change, so queries can tell old
- * spans from new.
- */
-export const SCOPE = { name: "agents/observability/pi", version: "1" } as const;
+/** The instrumentation scope of a span: the name and version queries group by. */
+export type InstrumentationScope = {
+  readonly name: string;
+  readonly version?: string;
+};
 
 /** OpenTelemetry's span kinds, as OTLP numbers them. */
 export const SpanKind = { INTERNAL: 1, CLIENT: 3 } as const;
@@ -81,7 +83,7 @@ export type OTLPTraceRequest = {
   readonly resourceSpans: readonly {
     readonly resource: { readonly attributes: readonly OTLPKeyValue[] };
     readonly scopeSpans: readonly {
-      readonly scope: { readonly name: string; readonly version?: string };
+      readonly scope?: InstrumentationScope;
       readonly schemaUrl?: string;
       readonly spans: readonly OTLPSpan[];
     }[];
@@ -129,7 +131,6 @@ export function serializeRequest(request: OTLPTraceRequest): string {
 }
 
 const encoder = new TextEncoder();
-export const byteLength = (text: string) => encoder.encode(text).length;
 
 // ---------------------------------------------------------------------- ids
 
@@ -204,7 +205,7 @@ export class SpanRecord {
    * the backend's limit.
    */
   fail(type: string, message?: string): this {
-    this.set({ [TraceAttribute.General.ErrorType]: type });
+    this.set({ [ErrorType]: type });
     this.status = {
       code: StatusCode.ERROR,
       ...(message ? { message: message.slice(0, 500) } : {})
@@ -288,57 +289,15 @@ export function errorType(error: unknown): string {
 
 // ----------------------------------------------------------------- exporter
 
-/**
- * The largest request the `otlp` binding takes: 4 MiB. A
- * request whose JSON is over it is split before it's sent, since a batch's
- * estimate can fall short of it.
- */
+/** Hard limit for the full OTLP/JSON request, including its envelope. */
 export const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
-/**
- * Bytes per request, estimated from attribute sizes, with room under
- * `MAX_REQUEST_BYTES`: a span near `MAX_SPAN_BYTES` goes in a request of
- * its own.
- */
-const BATCH_BYTES = 3 * 1024 * 1024;
-
-/**
- * Bytes of spans held waiting to be sent, estimated as for a batch: eight
- * batches' worth. Past it, while exports stall or fail slowly, the oldest
- * spans are dropped.
- */
-export const MAX_PENDING_BYTES = 8 * BATCH_BYTES;
-
-/**
- * The longest one `ingest()` may take before its batch is dropped. One
- * request is in flight at a time, so this keeps a hung sink from stalling
- * every later export and `flush()`. The binding takes no signal, so this is
- * its only timeout.
- */
+// Target one MiB per batch. A larger span goes alone up to the binding limit.
+const BATCH_BYTES = 1024 * 1024;
+const MAX_CONCURRENT = 4;
+/** Payload bytes, including requests still held by the sink. Not a heap limit. */
+export const MAX_HELD_BYTES = 12 * 1024 * 1024;
 const INGEST_TIMEOUT_MS = 30_000;
-
-/** What a span costs in a request beyond its attributes: IDs, times, framing. */
-const SPAN_OVERHEAD_BYTES = 512;
-
-/** A span's bytes in a request, at most: UTF-8 takes up to 3 bytes a UTF-16 unit. */
-export const estimatedBytes = (span: OTLPSpan) =>
-  SPAN_OVERHEAD_BYTES +
-  span.name.length * 3 +
-  span.attributes.reduce(
-    (sum, { key, value }) => sum + key.length * 3 + valueBytes(value),
-    0
-  );
-
-/** An attribute value's bytes, at most. */
-const valueBytes = (value: OTLPAnyValue): number =>
-  "stringValue" in value
-    ? value.stringValue.length * 3
-    : "arrayValue" in value
-      ? value.arrayValue.values.reduce(
-          (sum, item) => sum + valueBytes(item),
-          24
-        )
-      : 24;
 
 /** The traces a batch belongs to, for correlating a failed export (a few). */
 const traceIdsOf = (batch: readonly OTLPSpan[]) =>
@@ -347,29 +306,31 @@ const traceIdsOf = (batch: readonly OTLPSpan[]) =>
 export type ExporterOptions = {
   readonly sink: OTLPSink;
   readonly warn: (warning: TracingWarning) => void;
+  /** The `service.name` resource attribute every span carries. */
+  readonly serviceName: string;
+  /** The instrumentation scope every span carries. Default: no scope. */
+  readonly scope?: InstrumentationScope;
   /** Tests only. */
   readonly timeoutMs?: number;
   /** Tests only. */
   readonly maxRequestBytes?: number;
 };
 
-/**
- * Queues ended spans and sends them in the background: one request in
- * flight at a time, and whatever queued meanwhile goes in the next, up to
- * `BATCH_BYTES`. A batch that fails (an error status, a throw, or the
- * timeout) is reported and dropped, never retried: tracing never fails or
- * slows the agent. The queue holds at most `MAX_PENDING_BYTES`: past it, the
- * oldest spans are dropped, counted and reported.
- */
+/** Batch spans ending together. Slow requests occupy only their own slot. */
 export class Exporter {
   private readonly resource: readonly OTLPKeyValue[];
-  private pending: { span: OTLPSpan; bytes: number }[] = [];
-  private pendingBytes = 0;
-  private sending?: Promise<void>;
+  private readonly envelopeBytes: number;
+  private readonly pending: { span: OTLPSpan; bytes: number }[] = [];
+  private held = 0;
+  private active = 0;
+  private inFlight = 0;
+  private scheduled?: Promise<void>;
+  private readonly sending = new Set<Promise<void>>();
 
   constructor(private readonly options: ExporterOptions) {
     // The `otlp` binding sets the Worker's name in its place.
-    this.resource = keyValues({ "service.name": "pi" });
+    this.resource = keyValues({ "service.name": options.serviceName });
+    this.envelopeBytes = byteLength(serializeRequest(this.request([])));
   }
 
   start(start: SpanStart): SpanRecord {
@@ -377,32 +338,80 @@ export class Exporter {
   }
 
   queue(span: OTLPSpan): void {
-    const bytes = estimatedBytes(span);
+    // Avoid scanning megabytes of text that cannot fit even if we evict
+    // every waiting span. UTF-8 needs at least one byte per UTF-16 unit.
+    const room = MAX_HELD_BYTES - this.active;
+    if (room < MAX_REQUEST_BYTES) {
+      let remaining = room;
+      for (const { value } of span.attributes) {
+        if ("stringValue" in value) remaining -= value.stringValue.length;
+        if (remaining < 0) {
+          this.reportDrops([span]);
+          return;
+        }
+      }
+    }
+    // Measure the JSON once without serializing whole batches. The binding
+    // consumes objects, not a second copy of the encoded payload.
+    const json = measureJSON(span, 8192);
+    if (json === undefined) {
+      this.reportFailure([span], new TypeError("Invalid span"));
+      return;
+    }
+    const bytes = jsonBytes(json);
+    if (
+      bytes + this.envelopeBytes >
+      (this.options.maxRequestBytes ?? MAX_REQUEST_BYTES)
+    ) {
+      this.reportFailure([span], new ExportError("too_large"));
+      return;
+    }
+    if (bytes > room) {
+      this.reportDrops([span]);
+      return;
+    }
     this.pending.push({ span, bytes });
-    this.pendingBytes += bytes;
+    this.held += bytes;
     const dropped: OTLPSpan[] = [];
-    while (this.pendingBytes > MAX_PENDING_BYTES && this.pending.length > 1) {
+    while (this.held > MAX_HELD_BYTES) {
       const oldest = this.pending.shift();
-      if (oldest === undefined) break;
-      this.pendingBytes -= oldest.bytes;
+      if (!oldest) break;
+      this.held -= oldest.bytes;
       dropped.push(oldest.span);
     }
-    if (dropped.length > 0) {
-      this.options.warn({
-        name: "spans_dropped",
-        fields: {
-          dropped: dropped.length,
-          pending: this.pending.length,
-          trace_ids: traceIdsOf(dropped)
-        }
-      });
+    if (dropped.length) this.reportDrops(dropped);
+    if (
+      !this.scheduled &&
+      (this.inFlight < MAX_CONCURRENT || !this.sending.size)
+    ) {
+      this.scheduled = outsideAnchors(() =>
+        Promise.resolve().then(() => {
+          this.scheduled = undefined;
+          this.drain();
+        })
+      );
     }
-    this.kick();
+  }
+
+  private reportDrops(dropped: OTLPSpan[]) {
+    this.options.warn({
+      name: "spans_dropped",
+      fields: {
+        dropped: dropped.length,
+        pending: this.pending.length,
+        trace_ids: traceIdsOf(dropped),
+        held_bytes: this.held,
+        active_bytes: this.active
+      }
+    });
   }
 
   /** Resolves once everything queued has been sent or dropped. */
   async flush(): Promise<void> {
-    while (this.sending) await this.sending;
+    while (this.scheduled || this.sending.size) {
+      if (this.scheduled) await this.scheduled;
+      else await Promise.all(this.sending);
+    }
   }
 
   /** The request for `spans`. */
@@ -411,72 +420,67 @@ export class Exporter {
       resourceSpans: [
         {
           resource: { attributes: this.resource },
-          scopeSpans: [{ scope: SCOPE, spans }]
+          scopeSpans: [
+            {
+              ...(this.options.scope ? { scope: this.options.scope } : {}),
+              spans
+            }
+          ]
         }
       ]
     };
   }
 
-  /** Start draining unless a drain is running. */
-  private kick(): void {
-    if (this.sending) return;
-    this.sending = this.drain().finally(() => {
-      this.sending = undefined;
-      // Spans queued after the drain saw an empty queue, before this ran.
-      if (this.pending.length > 0) this.kick();
-    });
-  }
-
-  private async drain(): Promise<void> {
-    // Let the spans a step ends together go in one request.
-    await Promise.resolve();
-    while (this.pending.length > 0) {
+  private drain(): void {
+    // ingest() cannot be aborted. If every slot timed out, drop the backlog
+    // rather than hang flush() or start unbounded replacement requests.
+    if (
+      this.inFlight === MAX_CONCURRENT &&
+      !this.sending.size &&
+      this.pending.length
+    ) {
+      this.held = this.active;
+      this.reportDrops(this.pending.splice(0).map((item) => item.span));
+    }
+    const limit = Math.min(
+      BATCH_BYTES,
+      this.options.maxRequestBytes ?? MAX_REQUEST_BYTES
+    );
+    while (this.pending.length && this.inFlight < MAX_CONCURRENT) {
       let bytes = 0;
       let count = 0;
       for (const item of this.pending) {
+        if (count && this.envelopeBytes + bytes + item.bytes + count > limit)
+          break;
         bytes += item.bytes;
-        if (count > 0 && bytes > BATCH_BYTES) break;
         count++;
       }
-      const batch = this.pending.splice(0, count);
-      this.pendingBytes -= batch.reduce((sum, item) => sum + item.bytes, 0);
-      await this.sendWithin(batch.map((item) => item.span));
+      const batch = this.pending.splice(0, count).map((item) => item.span);
+      this.active += bytes;
+      this.inFlight++;
+      const sending = this.send(this.request(batch), bytes)
+        .catch((error) => this.reportFailure(batch, error))
+        .finally(() => {
+          this.sending.delete(sending);
+          this.drain();
+        });
+      this.sending.add(sending);
     }
   }
 
-  /**
-   * Sends a batch, split in halves while its JSON is over the request limit;
-   * a span over it on its own is dropped. A part that fails is reported and
-   * dropped.
-   */
-  private async sendWithin(batch: OTLPSpan[]): Promise<void> {
-    const limit = this.options.maxRequestBytes ?? MAX_REQUEST_BYTES;
-    const request = this.request(batch);
-    const size = byteLength(serializeRequest(request));
-    if (size > limit && batch.length > 1) {
-      const half = Math.ceil(batch.length / 2);
-      await this.sendWithin(batch.slice(0, half));
-      await this.sendWithin(batch.slice(half));
-      return;
-    }
-    try {
-      if (size > limit) throw new ExportError("too_large");
-      await this.send(request);
-    } catch (error) {
-      // Never the sink's URL or the body of its answer.
-      this.options.warn({
-        name: "export_failed",
-        fields: {
-          batch_size: batch.length,
-          trace_ids: traceIdsOf(batch),
-          status: error instanceof ExportError ? error.status : undefined,
-          error_type: errorType(error)
-        }
-      });
-    }
+  private reportFailure(batch: OTLPSpan[], error: unknown) {
+    this.options.warn({
+      name: "export_failed",
+      fields: {
+        batch_size: batch.length,
+        trace_ids: traceIdsOf(batch),
+        status: error instanceof ExportError ? error.status : undefined,
+        error_type: errorType(error)
+      }
+    });
   }
 
-  private async send(request: OTLPTraceRequest): Promise<void> {
+  private async send(request: OTLPTraceRequest, bytes: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(
@@ -485,17 +489,21 @@ export class Exporter {
       );
     });
     try {
-      // A synchronous throw from the sink becomes a rejection here.
-      const ingest = Promise.resolve().then(() =>
-        this.options.sink.ingest(request)
-      );
-      // One that settles after the timeout has nobody waiting for it.
-      ingest.catch(() => {});
-      const response = await Promise.race([ingest, timeout]);
-      // Not awaited: a cancellation that never settles would hold every
-      // later export.
-      response.body?.cancel().catch(() => {});
-      if (!response.ok) throw new ExportError("http_error", response.status);
+      const ingest = Promise.resolve()
+        .then(() => this.options.sink.ingest(request))
+        .then((response) => {
+          response.body?.cancel().catch(() => {});
+          if (!response.ok)
+            throw new ExportError("http_error", response.status);
+        })
+        .finally(() => {
+          // Timeouts release flush(), not the actual binding request.
+          this.inFlight--;
+          this.held -= bytes;
+          this.active -= bytes;
+          if (this.pending.length) this.drain();
+        });
+      await Promise.race([ingest, timeout]);
     } finally {
       clearTimeout(timer);
     }
@@ -570,7 +578,7 @@ export function memoryExporter(): MemoryExporter {
               attributes: attributesOf(span.attributes),
               status: span.status,
               resource,
-              scope: scopeSpans.scope.name
+              scope: scopeSpans.scope?.name ?? ""
             }))
           );
         })

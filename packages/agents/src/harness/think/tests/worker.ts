@@ -1,6 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { Agent } from "../../../index";
-import { tool, type ModelMessage, type UIMessage } from "ai";
+import {
+  safeValidateUIMessages,
+  tool,
+  type ModelMessage,
+  type UIMessage
+} from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAI } from "../../../models/ai-sdk";
@@ -17,6 +22,11 @@ import { openHarnessStore, type JsonValue } from "../../store/store";
 import type { ClientToolSchema } from "../../../chat/client-tools";
 import { Streams } from "../../../streams/streams";
 import { RecordingTracer } from "../../../tests/observability/recording-tracer";
+import {
+  memoryExporter,
+  otlpTracing,
+  type ExportedSpan
+} from "../../../observability";
 import { submitTurn } from "../../../chat/chat-functions";
 import { CHAT_REQUEST_CONTEXT_KEY } from "../../../chat/chat-host";
 import { Tasks } from "../../../tasks/tasks";
@@ -223,6 +233,8 @@ function storageSql(storage: DurableObjectStorage) {
   };
 }
 
+const OTLP_TRACING_KEY = "test:otlp-tracing";
+
 /** Real Durable Object fixture: a ThinkHarness over a scripted model. */
 export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Every model call's prompt, in order, for this isolate. */
@@ -249,6 +261,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   readonly tasks = new Tasks();
   /** The spans this object's model calls and tool runs wrote. */
   readonly #tracer = new RecordingTracer();
+  readonly #sink = memoryExporter();
+  readonly #otlp = otlpTracing({ runtime: null, exporter: this.#sink });
   #storeTracePayloads = false;
   readonly harness = new ThinkHarness({
     tasks: this.tasks,
@@ -290,7 +304,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       }),
       storeMessages: this.#storeTracePayloads,
       storeTools: this.#storeTracePayloads,
-      tracer: this.#tracer
+      tracer: this.ctx.storage.kv.get<boolean>(OTLP_TRACING_KEY)
+        ? this.#otlp.tracer
+        : this.#tracer
     }),
     recovery: this.#recovery,
     // What this host says of a call asked for approval: its own id.
@@ -950,7 +966,10 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           };
         }
         // A hook that waits on I/O, given the operation's signal.
-        if (this.ctx.storage.kv.get<boolean>(WAIT_ON_SIGNAL_KEY)) {
+        const wait = this.ctx.storage.kv.get<boolean | number>(
+          WAIT_ON_SIGNAL_KEY
+        );
+        if (wait === true || wait === calls) {
           this.ctx.storage.kv.put(SIGNAL_SEEN_KEY, "waiting");
           await new Promise<void>((_, reject) => {
             signal.addEventListener(
@@ -1885,6 +1904,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return typeof part?.output === "string" ? part.output.length : -1;
   }
 
+  /** Whether the AI SDK accepts the stored transcript after a JSON round trip. */
+  async messagesValidate(): Promise<boolean> {
+    const messages = JSON.parse(
+      JSON.stringify(await this.harness.session().messages())
+    );
+    return (await safeValidateUIMessages({ messages })).success;
+  }
+
   // ── RPC for the tests ────────────────────────────────────────────────────
 
   /** Continue the session's last reply; its model then calls multiply. */
@@ -2622,6 +2649,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** From now on, spans keep the model's and the tools' payloads. */
   storeTracePayloads(): void {
     this.#storeTracePayloads = true;
+  }
+
+  /** From now on, and after a restart, spans go to OTLP tracing. */
+  useOTLPTracing(): void {
+    this.ctx.storage.kv.put(OTLP_TRACING_KEY, true);
+  }
+
+  async otlpSpans(): Promise<ExportedSpan[]> {
+    await this.#otlp.flush();
+    return this.#sink.spans();
   }
 
   /** Every span written so far (JSON): its operation and its attributes. */
@@ -3757,7 +3794,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
   }
 
-  waitOnSignalInBeforeTurn(wait = true): void {
+  /** Pass a call number to block only that beforeTurn invocation. */
+  waitOnSignalInBeforeTurn(wait: boolean | number = true): void {
     this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, wait);
   }
 

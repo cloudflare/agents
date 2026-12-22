@@ -492,7 +492,24 @@ describe("PiHarness on pi-durable", () => {
     await stub.gateStarted(1);
     const kept = await stub.submit("one", { onAbort: "keep" });
     const withdrawn = await stub.submit("two");
-    await stub.abort();
+    const steered = await stub.submit("four", { whenBusy: "steer" });
+    // The abort answers what it withdrew, to hand back to the senders.
+    expect(await stub.abort()).toEqual({
+      withdrawn: [
+        {
+          session: "1",
+          operationId: withdrawn.operationId,
+          input: "two",
+          whenBusy: "followUp"
+        },
+        {
+          session: "1",
+          operationId: steered.operationId,
+          input: "four",
+          whenBusy: "steer"
+        }
+      ]
+    });
 
     expect((await stub.wait(running.operationId)).status).toBe("unanswered");
     expect(await stub.wait(withdrawn.operationId)).toMatchObject({
@@ -1077,7 +1094,7 @@ describe("PiHarness with parked tool calls", () => {
     await quiet(stub);
     await evictDurableObject(stub);
     stub = fresh(name);
-    expect(await stub.abort()).toBe(true);
+    expect(await stub.abort()).toEqual({ withdrawn: [] });
     expect(await stub.wait(op.operationId)).toMatchObject({
       status: "unanswered",
       reason: "aborted"
@@ -1143,7 +1160,7 @@ describe("PiHarness with parked tool calls", () => {
     const op = await stub.submit("subagent:gate");
     await parked(stub);
     await stub.gateStarted(1);
-    expect(await stub.abort()).toBe(true);
+    expect(await stub.abort()).toEqual({ withdrawn: [] });
     expect(await stub.wait(op.operationId)).toMatchObject({
       status: "unanswered",
       reason: "aborted"

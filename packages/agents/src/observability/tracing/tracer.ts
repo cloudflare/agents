@@ -1,10 +1,26 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /** Attribute values accepted by custom spans. */
-export type TraceAttributeValue = string | number | boolean | undefined;
+export type TraceAttributeValue =
+  | string
+  | number
+  | boolean
+  | readonly string[]
+  | undefined;
+
+/** Attribute values a native span writer accepts. */
+export type TraceAttributeScalar = string | number | boolean;
 
 /** Initial or finish attributes attached to a span. */
 export type TraceAttributes = Readonly<Record<string, TraceAttributeValue>>;
+
+/** What a tracer can carry, so builders can fit their attributes to it. */
+export type TracerLimits = {
+  /** Whether list-valued attributes may be written as lists (OTLP); otherwise they are JSON strings. */
+  readonly lists: boolean;
+  /** Largest serialized content attribute the tracer accepts, in bytes. */
+  readonly maxAttributeBytes: number;
+};
 
 /** A value that may complete synchronously or through a promise-like result. */
 export type MaybePromise<T> = T | PromiseLike<T>;
@@ -12,7 +28,7 @@ export type MaybePromise<T> = T | PromiseLike<T>;
 /** Minimal runtime span surface used by tracers. */
 export type SpanWriter = {
   readonly isTraced: boolean;
-  setAttribute(key: string, value: TraceAttributeValue): void;
+  setAttribute(key: string, value: TraceAttributeScalar): void;
   end(): void;
   /**
    * Sets the span status. Workers added `Span.setStatus()` in the 2026-10-26
@@ -38,6 +54,11 @@ export type SpanLifetime = {
 
 /** AgentTracer seam used by integrations. */
 export type AgentTracer = {
+  /**
+   * What this tracer can carry. Absent means the native custom-span limits:
+   * scalars only (lists as JSON strings) and 28 KiB per content attribute.
+   */
+  readonly limits?: TracerLimits;
   /**
    * Runs `run` inside an active span whose lifetime the tracer owns: the span
    * finishes when `run` returns (or its promise resolves) and fails when `run`
@@ -81,7 +102,7 @@ export type AgentSpan = {
   /**
    * Ends the span as not-successful. Genuine failures record `error.type`;
    * recognized cancellations (an `AbortError`) record `canceled` instead so aborts
-   * are not counted as errors. The cause message is never recorded. Idempotent.
+   * are not counted as errors. OTLP status text is opt-in. Idempotent.
    */
   fail(cause: unknown): void;
 };
@@ -89,6 +110,8 @@ export type AgentSpan = {
 type InvocationScope = {
   /** Bounded spans still open. Emptied when the invocation ends. */
   readonly open: Set<ManagedSpan>;
+  /** OTLP tracers that ended a span in this invocation, flushed once when it ends. */
+  readonly flushes: Set<() => Promise<void>>;
   /** Whether the invocation this scope represents has already ended. */
   ended: boolean;
 };
@@ -100,6 +123,11 @@ export type InvocationScopeOptions = {
    * runs on past that handler and must not be cut off with it.
    */
   readonly detached?: boolean;
+  /**
+   * @internal Hands a pending tracing flush to the host, typically the
+   * agent's `ctx.waitUntil`, when the invocation ends.
+   */
+  readonly waitUntil?: (promise: Promise<void>) => void;
 };
 
 /**
@@ -107,6 +135,22 @@ export type InvocationScopeOptions = {
  * when that scope ends; see {@link withInvocationScope}.
  */
 const invocationScope = new AsyncLocalStorage<InvocationScope>();
+
+/** The limits of the tracer whose span is active, when it declared any. */
+const activeTracerLimits = new AsyncLocalStorage<TracerLimits | undefined>();
+
+/** The active tracer's limits, or undefined for the native defaults. */
+export function currentTracerLimits(): TracerLimits | undefined {
+  return activeTracerLimits.getStore();
+}
+
+/** Runs `run` with `limits` visible to content builders in its context. */
+export function withTracerLimits<T>(
+  limits: TracerLimits | undefined,
+  run: () => T
+): T {
+  return limits === undefined ? run() : activeTracerLimits.run(limits, run);
+}
 
 /**
  * Runs `body` as one traced invocation.
@@ -134,7 +178,11 @@ export function withInvocationScope<T>(
     return body();
   }
 
-  const scope: InvocationScope = { ended: false, open: new Set() };
+  const scope: InvocationScope = {
+    ended: false,
+    open: new Set(),
+    flushes: new Set()
+  };
   const endInvocation = () => {
     scope.ended = true;
     for (const span of scope.open) {
@@ -148,6 +196,24 @@ export function withInvocationScope<T>(
       }
     }
     scope.open.clear();
+    const flushes = [...scope.flushes];
+    scope.flushes.clear();
+    const waitUntil = options?.waitUntil;
+    if (waitUntil === undefined) return;
+    for (const flush of flushes) {
+      let pending: Promise<void>;
+      try {
+        pending = Promise.resolve(flush()).catch(() => {});
+      } catch {
+        // A flush that throws synchronously is not the handler's failure.
+        continue;
+      }
+      try {
+        waitUntil(pending);
+      } catch {
+        // A host that refuses the promise must not fail the invocation.
+      }
+    }
   };
 
   return invocationScope.run(scope, () => {
@@ -337,6 +403,19 @@ class ManagedSpan implements AgentSpan {
 }
 
 /**
+ * INTERNAL: registers a tracing's flush to run when the current invocation
+ * ends. Called when an OTLP span ends inside an invocation scope; does nothing
+ * outside one or after it has already ended. A span that ends after its
+ * invocation is still sent: the exporter starts a request as soon as a span
+ * is queued, without this invocation's `waitUntil`.
+ */
+export function registerInvocationFlush(flush: () => Promise<void>): void {
+  const scope = invocationScope.getStore();
+  if (scope === undefined || scope.ended) return;
+  scope.flushes.add(flush);
+}
+
+/**
  * Registers a span for closure at the end of the current invocation, and
  * reports whether that invocation has already ended.
  *
@@ -359,6 +438,21 @@ function bindToInvocation(span: ManagedSpan): boolean {
 
   scope.open.add(span);
   return false;
+}
+
+/**
+ * INTERNAL: bounds a span opened outside a tracer, such as with native tracing,
+ * as {@link SpanLifetime.boundToInvocation} bounds a tracer's: it's truncated
+ * when the current invocation ends, or at once if that has already happened.
+ * Returns a close that's safe to call after truncation.
+ */
+export function bindSpanToInvocation(writer: SpanWriter): () => void {
+  const span = new ManagedSpan(writer);
+  if (bindToInvocation(span)) {
+    span.truncate();
+  }
+
+  return () => span.close();
 }
 
 /**
@@ -394,9 +488,13 @@ function setAttributes(span: SpanWriter, attributes: TraceAttributes): void {
   // application's original error with a telemetry one.
   try {
     for (const [key, value] of Object.entries(attributes)) {
-      if (value !== undefined) {
-        span.setAttribute(key, value);
-      }
+      if (value === undefined) continue;
+      // Native writers take scalars only: a list attribute keeps its JSON
+      // string form, byte-identical to what native spans always recorded.
+      span.setAttribute(
+        key,
+        typeof value === "object" ? JSON.stringify(value) : value
+      );
     }
   } catch {
     // Drop the attributes; the span still closes.

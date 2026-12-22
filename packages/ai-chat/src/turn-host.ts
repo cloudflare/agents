@@ -5,9 +5,10 @@
  */
 import type { UIMessage } from "ai";
 import {
+  chatOriginIn,
+  originContext,
   runInAISDKOperation,
-  type AISDKOperationTrace,
-  whileConnected
+  type AISDKOperationTrace
 } from "agents/internal";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
@@ -304,18 +305,19 @@ export class TurnHost {
           }
         }
         // `getCurrentAgent()` in `onChatMessage` and its tools names the tab
-        // that sent the request (or answered the call), when it is here.
-        const originId = (
-          this.agent.tasks.peek(call.requestId)?.metadata as
-            | { chat?: { origin?: string } }
-            | undefined
-        )?.chat?.origin;
-        let originConnection: Connection | undefined;
-        if (originId !== undefined) {
-          for (const connection of this.agent.getConnections()) {
-            if (connection.id === originId) originConnection = connection;
-          }
-        }
+        // that sent the request (or answered the call) while its socket is
+        // open, and never another socket that has its id. A readonly tab's
+        // turn stays readonly after the tab has gone.
+        const asker = originContext(
+          this.agent.self,
+          chatOriginIn(this.agent.tasks.peek(call.requestId)?.metadata),
+          () => this.agent.getConnections()
+        ) ?? {
+          agent: this.agent.self,
+          connection: undefined,
+          request: undefined,
+          email: undefined
+        };
         // `this.stash(data)` in the app's turn goes to the turn's run (the
         // chat module runs `respond` inside the turn's stash).
         const ask = () =>
@@ -375,20 +377,7 @@ export class TurnHost {
         let response: Awaited<ReturnType<typeof ask>>;
         try {
           response = await runInAISDKOperation(trace, () =>
-            agentContext.run(
-              // The tab that asked, while it is still connected: a tool
-              // that runs after it has gone is given no connection.
-              whileConnected(
-                {
-                  agent: this.agent.self,
-                  connection: originConnection,
-                  request: undefined,
-                  email: undefined
-                },
-                () => this.agent.getConnections()
-              ) as never,
-              ask
-            )
+            agentContext.run(asker, ask)
           );
         } catch (error) {
           trace.fail(error);

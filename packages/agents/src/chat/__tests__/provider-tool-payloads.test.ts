@@ -6,6 +6,12 @@ import {
 
 const long = "x".repeat(2000);
 
+function isWellFormed(text: string): boolean {
+  return !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(
+    text
+  );
+}
+
 describe("truncateProviderToolPayloads", () => {
   it("leaves parts the provider did not execute alone", () => {
     const part = { type: "tool-search", input: { q: long } };
@@ -72,5 +78,17 @@ describe("truncateProviderToolPayloads", () => {
       input: long
     });
     expect(truncateProviderToolPayloads(once)).toEqual(once);
+  });
+});
+
+describe("truncateProviderToolPayloads surrogate pairs", () => {
+  it("does not end on a lone high surrogate", () => {
+    const { output } = truncateProviderToolPayloads({
+      providerExecuted: true,
+      toolName: "code_execution",
+      output: "ab" + "😀".repeat(400)
+    }) as { output: string };
+    expect(isWellFormed(output)).toBe(true);
+    expect(output.length).toBeLessThanOrEqual(PROVIDER_TOOL_MAX_STRING_LENGTH);
   });
 });

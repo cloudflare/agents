@@ -209,7 +209,7 @@ export async function codeMcpServer(
         const result = await executor.execute(code, [
           { name: "codemode", fns }
         ]);
-        if (result.error) {
+        if (result.error !== undefined) {
           return {
             content: [
               { type: "text" as const, text: `Error: ${result.error}` }
@@ -479,7 +479,7 @@ async () => {
           createOpenApiSandboxCode(code, spec, false),
           []
         );
-        if (result.error) {
+        if (result.error !== undefined) {
           return {
             content: [
               { type: "text" as const, text: `Error: ${result.error}` }
@@ -538,7 +538,7 @@ async () => {
             }
           ]
         );
-        if (result.error) {
+        if (result.error !== undefined) {
           return {
             content: [
               { type: "text" as const, text: `Error: ${result.error}` }
