@@ -117,7 +117,7 @@ maintainer is working on it: don't open a new pull request; comment there with o
 
 ## 3. Learn what we use
 
-Start from our imports: `git grep -n '@earendil-works/' -- packages/agents/src examples experimental`
+Start from our imports: `git grep -n '@earendil-works/' -- packages/agents/src examples nightly`
 lists every imported symbol and subpath. Then read every non-test file that uses pi, several per
 command: `packages/agents/src/harness/pi`, `src/models/pi-ai` (including `models/` and `wires/`), the `pi.ts` tool adapters under `src/browser` and `src/web`, and `src/experimental/channels/web/tui` (`pi-tui`).
 Note every imported symbol, subpath, type, option, event name, message shape, storage format,
