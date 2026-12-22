@@ -20,10 +20,6 @@ Most examples should be full-stack (frontend + backend). Focused server-only MCP
 - [x] `x402/` — added React+Kumo frontend with "Fetch & Pay" UI
 - [x] `x402-mcp/` — added React+Kumo frontend with tool forms and payment modal
 
-## Vite plugin fix
-
-- [ ] `cross-domain/` — add `@cloudflare/vite-plugin` to existing `vite.config.ts` (currently uses `@vitejs/plugin-react` only)
-
 ## Type declarations
 
 - [x] `x402/` — renamed `worker-configuration.d.ts` to `env.d.ts`, regenerated
