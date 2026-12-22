@@ -6,8 +6,8 @@
   "name": "@cloudflare/agents-cross-domain",
   "private": true,
   "scripts": {
-    "start": "concurrently \"vite dev\" \"wrangler dev\" --kill-others",
-    "deploy": "vite build && wrangler deploy"
+    "start": "concurrently \"vite dev --config vite.client.config.ts\" \"cf dev --port 8787\" --kill-others",
+    "deploy": "cf deploy"
   },
   "type": "module",
   "version": "0.0.0",
@@ -22,9 +22,9 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "cf": "1.3.0",
     "concurrently": "^10.0.3",
     "typescript": "^6.0.3",
-    "vite": "^8.1.7",
-    "wrangler": "^4.176.2"
+    "vite": "^8.1.7"
   }
 }
