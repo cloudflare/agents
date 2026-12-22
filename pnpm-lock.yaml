@@ -1220,9 +1220,6 @@ importers:
       vite:
         specifier: ^8.1.7
         version: 8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-      wrangler:
-        specifier: ^4.176.2
-        version: 4.176.2(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/dynamic-tools:
     dependencies:
@@ -2210,9 +2207,6 @@ importers:
       vite:
         specifier: ^8.1.7
         version: 8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-      wrangler:
-        specifier: ^4.176.2
-        version: 4.176.2(@types/node@26.4.0)(vitest@4.1.11)
       ws:
         specifier: ^8.23.0
         version: 8.23.0
