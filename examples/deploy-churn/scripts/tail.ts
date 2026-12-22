@@ -60,8 +60,10 @@ function handleLine(line: string): void {
   const event = parsed as Record<string, unknown>;
 
   // Each Workers Logs event is one log line or exception. A log line that is
-  // JSON arrives parsed in `source`; otherwise the text is in
-  // `$metadata.message`. Surface our structured lines and any errors.
+  // JSON arrives parsed in `source`; a plain-text line arrives as
+  // `source: { level, message }`. The `$metadata.message` check is a fallback.
+  // Exceptions should carry `$metadata.error`, which no live tail has shown
+  // yet.
   const metadata = (event.$metadata ?? {}) as {
     message?: unknown;
     error?: unknown;

@@ -19,6 +19,8 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
+      // Set in .env for local development (see .env.example).
+      OPENAI_API_KEY: bindings.secret(),
       MyAgent: bindings.durableObject({
         worker,
         exportName: "MyAgent"

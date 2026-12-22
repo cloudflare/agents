@@ -25,6 +25,7 @@ export default defineConfig({
     env: {
       // Set in .env for local development (see .env.example).
       TELNYX_API_KEY: bindings.secret(),
+      TELNYX_CREDENTIAL_CONNECTION_ID: bindings.secret(),
       MyVoiceAgent: bindings.durableObject({
         worker,
         exportName: "MyVoiceAgent"

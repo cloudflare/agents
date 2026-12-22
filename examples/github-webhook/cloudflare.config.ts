@@ -19,6 +19,8 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
+      // Set in .env for local development (see .env.example).
+      GITHUB_WEBHOOK_SECRET: bindings.secret(),
       RepoAgent: bindings.durableObject({
         worker,
         exportName: "RepoAgent"

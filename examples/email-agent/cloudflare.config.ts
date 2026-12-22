@@ -23,6 +23,8 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
+      // Set in .env for local development (see .env.example).
+      EMAIL_SECRET: bindings.secret(),
       EMAIL_FROM: bindings.text("mailbox-7f3a@example.com"),
       EMAIL: bindings.sendEmail({
         dev: {
