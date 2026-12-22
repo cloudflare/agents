@@ -144,7 +144,9 @@ export default {
       "docs/agents/e.md": "# E\n\nYou would've seen it; we should've said.\n",
       "docs/agents/f.md": "# F\n\nDonʼt do that.\n",
       "docs/agents/g.md":
-        "---\ntitle: G\n---\n\n# G\n\nIt couldn't be simpler.\n"
+        "---\ntitle: G\n---\n\n# G\n\nIt couldn't be simpler.\n",
+      "docs/agents/h.md": "# H\n\n> ```js\n> export default {};\n> ```\n",
+      "docs/agents/i.md": "# I\n\n<!--\nhidden\n-->\n\nIt isn't hidden.\n"
     },
     good: {
       "docs/agents/a.md":
@@ -155,6 +157,8 @@ export default {
       "docs/agents/c.md":
         "---\ntitle: Don't panic\ndescription: |\n  ```js\n  it's fine\n  ```\n---\n\n# C\n\nDo not panic.\n",
       "design/x.md": "It's a design record.\n",
+      "docs/agents/d.md":
+        "# D\n\n<!--\nDon't publish this note.\n```\n-->\n\nDo not panic.\n\n> ```ts\n> // Don't log this.\n> ```\n",
       // JavaScript on purpose, exempt by name.
       "docs/think/index.md":
         "# Think\n\n```javascript\nexport default async function run() {}\n```\n"

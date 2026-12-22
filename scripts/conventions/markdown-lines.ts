@@ -39,7 +39,8 @@ export interface MarkdownLines {
   links: Link[];
 }
 
-const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
+// A fence may sit inside a blockquote: `> ```ts`.
+const FENCE = /^(?:\s*>)*\s*(`{3,}|~{3,})\s*([^\s`]*)/;
 const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 const HTML_COMMENT = /<!--[\s\S]*?-->/g;
 const INLINE_LINK = /\]\(\s*<?([^)\s>]+)>?/g;
@@ -55,9 +56,17 @@ export function readMarkdown(text: string): MarkdownLines {
   };
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   let open: { char: string; length: number } | undefined;
+  // Inside an HTML comment that began on an earlier line.
+  let comment = false;
   for (let index = 0; index < lines.length; index++) {
     const line = index + 1;
-    const raw = lines[index];
+    let raw = lines[index];
+    if (comment) {
+      const end = raw.indexOf("-->");
+      if (end === -1) continue;
+      comment = false;
+      raw = raw.slice(end + 3);
+    }
     const fence = FENCE.exec(raw);
     if (open) {
       if (
@@ -75,7 +84,13 @@ export function readMarkdown(text: string): MarkdownLines {
       result.fences.push({ line, language: fence[2].toLowerCase() });
       continue;
     }
-    const prose = raw.replace(HTML_COMMENT, "").replace(INLINE_CODE, "");
+    let prose = raw.replace(HTML_COMMENT, "");
+    const start = prose.indexOf("<!--");
+    if (start !== -1) {
+      comment = true;
+      prose = prose.slice(0, start);
+    }
+    prose = prose.replace(INLINE_CODE, "");
     result.prose.push({ line, text: prose });
     const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(prose);
     if (heading) {
