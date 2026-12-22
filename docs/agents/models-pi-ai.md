@@ -285,6 +285,14 @@ Either way no vendor credential leaves your Worker, and the model's `api`, `prov
 `id` are never rewritten, so thinking signatures, Gemini's thought signatures and encrypted
 reasoning items replay on the next turn.
 
+A tool call another model made has no Gemini thought signature, and Gemini 3 and later refuse a
+turn that sends one back without it. So when a turn moves onto such a Gemini model (a fallback
+chain's next leg, say), the first call of each of those steps carries Google's documented
+placeholder signature instead. The model counts as Gemini 3 or later when pi-ai's
+`compat.requiresToolCallId` says so; pi-ai's Google catalog sets it on every Gemini model. A
+model object you build yourself without it is judged by its id, so set it to `true` for a Gemini 3
+or later id that names no version, such as `gemini-helium`.
+
 The `api` markers in that table are the only ones this package routes, and the table is the
 whole list: `cloudflare-ai`, `anthropic-messages`, `openai-responses`, `openai-completions`,
 `google-generative-ai`. Check your model's `api` before you pass it — several pi registries
@@ -414,7 +422,7 @@ listed in the same diagnostic.
 
 ## Requirements
 
-This subpath needs `@earendil-works/pi-ai` 1.9 or 1.10 (`~1.9.0 || ~1.10.0`), an optional peer of `agents`. `agents`
+This subpath needs `@earendil-works/pi-ai` 1.11 (`~1.11.0`), an optional peer of `agents`. `agents`
 takes no vendor package as a dependency, optional or otherwise. An unlisted `@cf/` id resolves with default metadata (a
 128k context window, 8192 output tokens, zero cost); pass overrides when you know better.
 

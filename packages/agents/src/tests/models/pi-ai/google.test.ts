@@ -1305,4 +1305,43 @@ describe("pi-ai: Gemini continues a turn another model's tool calls are in", () 
       );
     }
   );
+
+  it.each(["gemini-helium", "gemini-robotics-er-2-preview"] as const)(
+    "sends the placeholder to %s, Gemini 3 or later by pi-ai's catalog flags though its id names no version",
+    async (id) => {
+      const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+      const ai = createAI({ binding: asAi(binding), id: "gw" });
+      const model = getBuiltinModel("google", id) as Model<Api>;
+      expect(model.id).toBe(id);
+      await collectEvents(ai.stream(ai(model), afterClaude));
+      const call = binding.native[0];
+      expect(field(call?.query, "contents.1.parts.0.thoughtSignature")).toBe(
+        PLACEHOLDER
+      );
+    }
+  );
+
+  it("sends the placeholder to a hand-built Gemini 3 model with no flags, by its id", async () => {
+    const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+    const ai = createAI({ binding: asAi(binding), id: "gw" });
+    const { compat: _flags, ...model } = getBuiltinModel(
+      "google",
+      "gemini-4-neon"
+    ) as Model<Api>;
+    await collectEvents(ai.stream(ai(model as Model<Api>), afterClaude));
+    expect(
+      field(binding.native[0]?.query, "contents.1.parts.0.thoughtSignature")
+    ).toBe(PLACEHOLDER);
+  });
+
+  it("sends a Gemini model its catalog flags call pre-Gemini 3 no placeholder", async () => {
+    const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+    const ai = createAI({ binding: asAi(binding), id: "gw" });
+    const model = {
+      ...(getBuiltinModel("google", "gemini-4-neon") as Model<Api>),
+      compat: { requiresToolCallId: false }
+    } as Model<Api>;
+    await collectEvents(ai.stream(ai(model), afterClaude));
+    expect(JSON.stringify(binding.native[0]?.query)).not.toContain(PLACEHOLDER);
+  });
 });

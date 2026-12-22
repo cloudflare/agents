@@ -157,7 +157,7 @@ describe("pi-ai: catalog models on /run", () => {
   it("sends pi's default betas to /run, and none when the caller nulls the header", async () => {
     const binding = fakeBinding(() => sseEventResponse(anthropicTextEvents()));
     const ai = createAI({ binding: asAi(binding) });
-    const model = ai("anthropic/claude-sonnet-4.5");
+    const model = ai("anthropic/claude-haiku-4.5");
     await collectEvents(
       ai.streamSimple(model, userContext("hi"), { reasoning: "medium" })
     );
@@ -298,7 +298,7 @@ describe("pi-ai: the endpoint follows the vendor's own base URL", () => {
       ai.stream(ai(anthropicModel("claude-haiku-4-5")), userContext("hi"))
     );
     await collectEvents(
-      ai.stream(ai(openaiModel("gpt-5-mini")), userContext("hi"))
+      ai.stream(ai(openaiModel("gpt-5.4-mini")), userContext("hi"))
     );
     expect(binding.native.map((call) => call.endpoint)).toEqual([
       "v1/messages",
@@ -403,7 +403,7 @@ describe("pi-ai: onResponse sees every response, failures included", () => {
   const wires = [
     ["Anthropic Messages", anthropicModel("claude-haiku-4-5")],
     ["chat completions", groqModel("openai/gpt-oss-20b")],
-    ["Responses", openaiModel("gpt-5-mini")],
+    ["Responses", openaiModel("gpt-5.4-mini")],
     ["Generate Content", googleModel("gemini-4-neon")]
   ] as const;
 
@@ -483,7 +483,7 @@ describe("pi-ai: onResponse sees every response, failures included", () => {
   // itself, as the other two do: pi-ai's Google implementation does not.
   for (const [wire, model] of [
     ["chat completions", groqModel("openai/gpt-oss-20b")],
-    ["Responses", openaiModel("gpt-5-mini")],
+    ["Responses", openaiModel("gpt-5.4-mini")],
     ["Generate Content", googleModel("gemini-4-neon")],
     ["catalog /run", "openai/gpt-5.4"],
     ["catalog /run for Gemini", "google/gemini-4-neon"]

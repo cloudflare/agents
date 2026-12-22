@@ -296,7 +296,10 @@ export class PiSessionSockets {
           ...(message.operationId ? { operationId: message.operationId } : {})
         });
       case "abort":
-        return await handle.abort();
+        // The result lists the queued inputs it withdrew; this client does
+        // not put them back into the message box.
+        await handle.abort();
+        return true;
       case "reset":
         await handle.reset(message.handoff);
         return null;

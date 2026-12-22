@@ -12,6 +12,7 @@ import {
   type EntryRecord,
   type Harness,
   type HarnessOptions,
+  type InputEntry,
   type ModelRef,
   type Page,
   type SettledSubmissionRecord,
@@ -38,6 +39,7 @@ import {
 import type { PiTracing, PiTracingOptions } from "../../observability/pi/index";
 import { openPiSessionStore } from "./session-store";
 import type {
+  PiAbortResult,
   PiContinueOptions,
   PiOperationResult,
   PiPendingOperation,
@@ -47,7 +49,8 @@ import type {
   PiSessionId,
   PiSessionInfo,
   PiSessionOptions,
-  PiSubmitOptions
+  PiSubmitOptions,
+  PiWithdrawnInput
 } from "./types";
 
 const BG = BACKGROUND_CONTEXT;
@@ -483,10 +486,22 @@ export class PiHarness extends LifecycleCapability {
     return this.session(options.session).continue(options);
   }
 
-  /** Stop one operation, or everything running in a session. */
+  /**
+   * Stop everything running in a session, or with `operationId`, one
+   * operation. See `PiSession.abort`.
+   */
+  abort(
+    options?: PiSessionOptions & { readonly operationId?: undefined }
+  ): Promise<PiAbortResult>;
+  abort(
+    options: PiSessionOptions & { readonly operationId: string }
+  ): Promise<boolean>;
+  abort(
+    options: PiSessionOptions & { readonly operationId?: string }
+  ): Promise<PiAbortResult | boolean>;
   abort(
     options: PiSessionOptions & { readonly operationId?: string } = {}
-  ): Promise<boolean> {
+  ): Promise<PiAbortResult | boolean> {
     return this.session(options.session).abort(options.operationId);
   }
 
@@ -678,9 +693,30 @@ export class PiHarness extends LifecycleCapability {
    * inputs. Stopping a parked call runs its `cancel()`, which is work, so
    * the wake is scheduled first.
    */
-  async abortConversation(session: PiSessionId): Promise<void> {
+  async abortConversation(session: PiSessionId): Promise<PiAbortResult> {
+    const { storage } = await this.#open();
     const conversation = await this.conversation(session);
-    await this.#admit(() => conversation.abort(BG));
+    const { withdrawn } = await this.#admit(() => conversation.abort(BG));
+    return {
+      withdrawn: await Promise.all(
+        withdrawn.map(async (item): Promise<PiWithdrawnInput> => {
+          // The operation id is the submission's request id.
+          const record = await storage.submission(item.id, BG);
+          return {
+            session: String(item.conversationId),
+            ...(record?.requestId === undefined
+              ? {}
+              : { operationId: record.requestId }),
+            // Stored as JSON; pi submitted it as this input.
+            input: item.content as UserInput,
+            whenBusy: item.mode,
+            ...(item.entry === undefined
+              ? {}
+              : { entry: item.entry as InputEntry })
+          };
+        })
+      )
+    };
   }
 
   /**
@@ -1128,16 +1164,20 @@ export class PiSession {
   }
 
   /**
-   * Withdraw one queued operation (or abort the run it joined), or, with no
-   * id, abort the session: pi withdraws queued inputs, apart from those
-   * submitted with `onAbort: "keep"`, and aborts the running work.
+   * With no id, abort the session: pi withdraws its queued inputs, apart
+   * from those submitted with `onAbort: "keep"`, aborts the running work,
+   * and resolves once the session is idle, with the inputs it withdrew.
+   * With an id, withdraw that queued operation (or abort the run it
+   * joined), resolving `false` when it had already settled.
    */
-  async abort(operationId?: string): Promise<boolean> {
+  abort(): Promise<PiAbortResult>;
+  abort(operationId: string): Promise<boolean>;
+  abort(operationId?: string): Promise<PiAbortResult | boolean>;
+  async abort(operationId?: string): Promise<PiAbortResult | boolean> {
     if (operationId !== undefined) {
       return this.#harness.withdraw(this.id, operationId);
     }
-    await this.#harness.abortConversation(this.id);
-    return true;
+    return this.#harness.abortConversation(this.id);
   }
 
   /** Start a new context, optionally from a handoff note. */
