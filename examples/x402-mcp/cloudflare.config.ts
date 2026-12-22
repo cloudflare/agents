@@ -26,6 +26,9 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
+      // Set in .env for local development (see .env.example).
+      MCP_ADDRESS: bindings.secret(),
+      CLIENT_TEST_PK: bindings.secret(),
       PayMCP: bindings.durableObject({
         worker,
         exportName: "PayMCP"

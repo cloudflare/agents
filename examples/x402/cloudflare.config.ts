@@ -23,6 +23,9 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
+      // Set in .env for local development (see .env.example).
+      SERVER_ADDRESS: bindings.secret(),
+      CLIENT_TEST_PK: bindings.secret(),
       PAY_AGENT: bindings.durableObject({
         worker,
         exportName: "PayAgent"

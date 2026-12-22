@@ -4,5 +4,5 @@
     "types": ["@cloudflare/workers-types", "vite/client"],
     "module": "esnext"
   },
-  "include": ["src", "env.d.ts", "vite.config.ts", ".cloudflare/types"]
+  "include": ["src", "vite.config.ts", ".cloudflare/types"]
 }
