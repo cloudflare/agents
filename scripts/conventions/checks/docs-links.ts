@@ -23,8 +23,7 @@ function run(ctx: Context): Violation[] {
       if (repository) {
         const path = posix.normalize(repository[1]).replace(/\/$/, "");
         if (path === folder || path.startsWith(`${folder}/`)) {
-          const relative =
-            posix.relative(posix.dirname(file), path) || posix.basename(path);
+          const relative = posix.relative(posix.dirname(file), path) || ".";
           const anchor = target.includes("#")
             ? target.slice(target.indexOf("#"))
             : "";

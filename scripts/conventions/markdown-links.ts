@@ -70,3 +70,31 @@ export function markdownLinks(text: string): Link[] {
   }
   return links;
 }
+
+/**
+ * The code in a Markdown file, line by line: each line of a code fence, and
+ * each inline code span outside one.
+ */
+export function markdownCode(text: string): { line: number; code: string }[] {
+  const found: { line: number; code: string }[] = [];
+  let open: { char: string; length: number } | undefined;
+  text.split(/\r?\n/).forEach((raw, index) => {
+    const line = index + 1;
+    const fence = FENCE.exec(raw);
+    if (open) {
+      const closes =
+        fence?.[1][0] === open.char &&
+        fence[1].length >= open.length &&
+        fence[2] === "";
+      if (closes) open = undefined;
+      else found.push({ line, code: raw });
+    } else if (fence) {
+      open = { char: fence[1][0], length: fence[1].length };
+    } else {
+      for (const [span, ticks] of raw.matchAll(INLINE_CODE)) {
+        found.push({ line, code: span.slice(ticks.length, -ticks.length) });
+      }
+    }
+  });
+  return found;
+}
