@@ -20,8 +20,18 @@ function packageFolders(ctx: Context): Set<string> {
   const names = new Set<string>();
   for (const file of ctx.files("packages/*/package.json")) {
     try {
-      const { name } = ctx.readJsonc(file) as { name?: unknown };
-      if (typeof name === "string") names.add(name.replace(/^@[^/]+\//, ""));
+      const { name, files } = ctx.readJsonc(file) as {
+        name?: unknown;
+        files?: unknown;
+      };
+      // Only a package that publishes a docs folder ships these docs.
+      if (
+        typeof name === "string" &&
+        Array.isArray(files) &&
+        files.includes("docs")
+      ) {
+        names.add(name.replace(/^@[^/]+\//, ""));
+      }
     } catch {
       // A package.json that does not parse is not this check's concern.
     }
@@ -69,10 +79,13 @@ function run(ctx: Context): Violation[] {
       violations.push({
         file,
         key: "folder",
-        message: `Move this doc into docs/<package>/, the folder of the package it documents, named by the package's unscoped name (${[...packages].sort().join(", ")}): each package's build ships only its own docs folder.`
+        message: `Move this doc into docs/<package>/, the folder of the package it documents, named by the package's unscoped name (${[...packages].sort().join(", ")}): each package's build ships only its own docs folder, and only these packages publish one.`
       });
     }
-    if (parts.length < 3 || parts.at(-1) === "index.md") continue;
+    // The package's own index.md; an index.md further down is a page too.
+    if (parts.length < 3 || (parts.length === 3 && parts[2] === "index.md")) {
+      continue;
+    }
     const index = `docs/${parts[1]}/index.md`;
     if (!ctx.exists(index)) {
       violations.push({
@@ -94,23 +107,33 @@ function run(ctx: Context): Violation[] {
   return violations;
 }
 
+const AGENTS_PACKAGE = '{ "name": "agents", "files": ["dist", "docs"] }';
+const THINK_PACKAGE =
+  '{ "name": "@cloudflare/think", "files": ["dist", "docs"] }';
+
 export default {
   name: "docs-layout",
   rule: "Write a new doc in the directory owned by its package (docs/<unscoped package name>/), and add it to that package's index.md.",
   run,
   selfTest: {
     bad: {
-      "packages/agents/package.json": '{ "name": "agents" }',
-      "packages/think/package.json": '{ "name": "@cloudflare/think" }',
+      "packages/agents/package.json": AGENTS_PACKAGE,
+      "packages/think/package.json": THINK_PACKAGE,
       "docs/agents/index.md": "# Agents\n\n- [State](./state.md)\n",
       "docs/agents/state.md": "# State\n",
       "docs/agents/email.md": "# Email\n",
       "docs/experimental/webmcp.md": "# WebMCP\n",
-      "docs/stray.md": "# Stray\n"
+      "docs/stray.md": "# Stray\n",
+      // A section index below the package's index.md, not listed there.
+      "docs/agents/harnesses/index.md": "# Harnesses\n",
+      // A package that publishes no docs folder.
+      "packages/ai-chat/package.json":
+        '{ "name": "@cloudflare/ai-chat", "files": ["dist"] }',
+      "docs/ai-chat/index.md": "# AI Chat\n"
     },
     good: {
-      "packages/agents/package.json": '{ "name": "agents" }',
-      "packages/think/package.json": '{ "name": "@cloudflare/think" }',
+      "packages/agents/package.json": AGENTS_PACKAGE,
+      "packages/think/package.json": THINK_PACKAGE,
       "docs/index.md": "- [agents](./agents/index.md)\n",
       "docs/AGENTS.md": "# AGENTS.md\n",
       "docs/agents/index.md":
