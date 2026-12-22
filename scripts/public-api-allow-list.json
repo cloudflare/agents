@@ -3648,6 +3648,7 @@
     "OTLPTraceRequest",
     "PiRun",
     "PiToolCall",
+    "PiToolIdentity",
     "PiTracing",
     "PiTracingContent",
     "PiTracingOptions",

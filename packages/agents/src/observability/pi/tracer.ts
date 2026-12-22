@@ -99,6 +99,8 @@ import {
   toolNames,
   usageAttributes
 } from "./content";
+import { runInToolSpan } from "../tracing/tool-span";
+import type { AgentSpan, TraceAttributes } from "../tracing/tracer";
 import { ourPart } from "./tee";
 
 /** The extension that reads content. Installing another of this name replaces it. */
@@ -231,6 +233,24 @@ export type PiToolCall = {
   readonly arguments: JsonObject;
 };
 
+/**
+ * What a tool call is, when pi's name for its tool doesn't say: a tool that
+ * reaches another system's tools, or runs one of several operations. It's
+ * recorded whatever the content settings are, so names only, never content.
+ */
+export type PiToolIdentity = {
+  /** `gen_ai.tool.name`, and the span's name, in place of pi's name for the tool. */
+  readonly name?: string;
+  /** Names the span when `name` is too long to; `gen_ai.tool.name` stays `name`. */
+  readonly shortName?: string;
+  /** `gen_ai.tool.type`, in place of `function`. */
+  readonly type?: string;
+  /** More attributes. Keys under `gen_ai.` and `pi.` are tracing's own, and are skipped. */
+  readonly attributes?: Readonly<
+    Record<string, string | number | boolean | undefined>
+  >;
+};
+
 /** A pi run, as the host's callbacks see it. */
 export type PiRun = {
   /** pi's ID of the conversation the run is in. */
@@ -263,6 +283,8 @@ export type TracerOptions = PiTracingContent & {
    * a runtime without span links, agent spans have no anchors.
    */
   readonly runtime?: NativeTracing;
+  /** What a tool call is, when pi's name for its tool doesn't say. */
+  readonly identifyTool?: (call: PiToolCall) => PiToolIdentity | undefined;
 };
 
 type ContentKind = Exclude<keyof PiTracingContent, "content">;
@@ -345,6 +367,8 @@ class Run {
 /** One tool task: one execute_tool span, across the task's phases. */
 class ToolCall {
   call?: PiToolCall;
+  /** What the host says the call is (`identifyTool`); null once it said nothing. */
+  identity?: PiToolIdentity | null;
   /** The tool's name, as pi's telemetry gives it (`tool.name`). */
   piName?: string;
   /** The tool's output, as text: recorded when the span ends, to fit with everything else. */
@@ -1167,18 +1191,63 @@ export class Tracer {
    */
   callOf(tool: ToolCall, call: PiToolCall): void {
     tool.call = call;
+    this.identifyTool(tool, call);
     this.nameTool(tool, call.name);
+  }
+
+  /** Asks the host what a call is, once in each process that runs it. */
+  private identifyTool(tool: ToolCall, call: PiToolCall): void {
+    if (tool.identity !== undefined) return;
+    tool.identity = null;
+    this.guard("identifyTool", tool.run, () => {
+      const identity = this.options.identifyTool?.(call);
+      if (!identity) return;
+      tool.identity = identity;
+      if (identity.type !== undefined)
+        tool.span.set({ [ATTR.toolType]: identity.type });
+      for (const [key, value] of Object.entries(identity.attributes ?? {}))
+        if (!RESERVED_PREFIXES.some((prefix) => key.startsWith(prefix)))
+          tool.span.set({ [key]: value });
+    });
+  }
+
+  /**
+   * The call's span, for what the tool calls to describe itself on
+   * (`claimToolSpan`). It ends with the tool's task, not from here.
+   */
+  toolSpan(tool: ToolCall): AgentSpan {
+    const span: AgentSpan & {
+      writeAttributes(attributes: TraceAttributes): void;
+    } = {
+      isTraced: true,
+      finish: () => {},
+      fail: () => {},
+      writeAttributes: ({ [ATTR.toolType]: type, ...attributes }) =>
+        this.guard("attributes", tool.run, () =>
+          tool.span.set({
+            ...attributes,
+            // The host's answer, when it gave one, is the better one.
+            [ATTR.toolType]: tool.identity?.type ?? type
+          })
+        )
+    };
+    return span;
   }
 
   /**
    * Names the call's span for its tool, as pi names it again as each phase
-   * starts, the abort handler's included. A name too long for a span name
-   * (`spanName`) leaves the span `execute_tool`.
+   * starts, the abort handler's included: by the host's name when it gave
+   * one. A name too long for a span name (`spanName`) gives way to the host's
+   * short name, then pi's, and last leaves the span `execute_tool`.
    */
   nameTool(tool: ToolCall, piName: string): void {
     tool.piName = piName;
-    tool.span.set({ [ATTR.toolName]: piName });
-    tool.span.name = spanName("execute_tool", piName);
+    const { name = piName, shortName } = tool.identity ?? {};
+    tool.span.set({ [ATTR.toolName]: name });
+    tool.span.name =
+      [name, shortName, piName]
+        .map((candidate) => spanName("execute_tool", candidate))
+        .find((full) => full !== "execute_tool") ?? "execute_tool";
     this.guard("anchor", tool.run, () =>
       tool.anchor?.updateName?.(tool.span.name)
     );
@@ -1310,7 +1379,9 @@ export class Tracer {
       body: (anchor) => {
         if (!tool) return call(callback, phase);
         tool.anchor = anchor;
-        return call(callback, phase).finally(() => {
+        return runInToolSpan(this.toolSpan(tool), () =>
+          call(callback, phase)
+        ).finally(() => {
           if (tool.anchor === anchor) tool.anchor = undefined;
         });
       }

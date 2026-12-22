@@ -6,6 +6,7 @@ import { records } from "../../otlp/recording";
 import type { Recording } from "../../otlp/recording";
 import { toolInputAttributes, toolOutputAttributes } from "../content";
 import { readString } from "../read";
+import { runInToolSpan } from "../../tracing/tool-span";
 import type {
   AgentSpan,
   AgentTracer,
@@ -124,7 +125,9 @@ function wrapTool(
         // Captured inside the activation so generator bodies (which resume at
         // the consumer's next() call sites) can be re-entered into the tool
         // span's async context.
-        const inSpanContext = AsyncLocalStorage.snapshot() as ContextSnapshot;
+        const inSpanContext = runInToolSpan(toolSpan, () =>
+          AsyncLocalStorage.snapshot()
+        ) as ContextSnapshot;
         const toolCallId = extractToolCallId(args[1]);
         const approval = approvalResponseForOptions(args[1], toolCallId);
         if (
@@ -142,7 +145,7 @@ function wrapTool(
           );
           if (toolCallId !== undefined) approvedToolCalls?.delete(toolCallId);
         }
-        const result = originalExecute(...args);
+        const result = inSpanContext(() => originalExecute(...args));
 
         if (isPromiseLike(result)) {
           return Promise.resolve(result).then(
