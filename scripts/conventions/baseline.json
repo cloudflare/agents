@@ -177,7 +177,6 @@
     "examples/workflows/index.html#favicon-link"
   ],
   "example-readme": [
-    "examples/codemode-browser/README.md#script:build",
     "examples/codemode/README.md#script:build",
     "examples/next/harnesses/pi/README.md#script:test:harness:pi",
     "examples/next/lifecycle/README.md#start",

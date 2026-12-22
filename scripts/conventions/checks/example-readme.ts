@@ -14,7 +14,10 @@
  * language, `sh`, `bash`, `shell`, `console`, `zsh`). A command with a flag
  * before its subcommand runs in another package and is not checked: that
  * is how a README names another package's script (`pnpm -w run build` at
- * the repository root, `pnpm --filter agents run test`). `pnpm deploy` is
+ * the repository root, `pnpm --filter agents run test`). So does a
+ * package-selecting flag after it (`npm run build --workspace agents`,
+ * `pnpm run test --filter agents`), up to a `--` that passes the rest to
+ * the script, unless the flag names the app's own package. `pnpm deploy` is
  * pnpm's own command (it copies a workspace package to a folder), not the
  * deploy script, so it fails too.
  *
@@ -127,12 +130,32 @@ function codeSegments(text: string): { line: number; code: string }[] {
   return segments;
 }
 
+/** Flags that select a package: npm's workspaces, pnpm's filter and directory. */
+const PACKAGE_FLAG =
+  /^(-w|-F|-C|--workspaces?|--filter|--dir|--prefix)(?:=(.*))?$/;
+
+/**
+ * Whether a command's flags send it to a package other than `self`, up to a
+ * `--` that passes the rest to the script. `npm run start -w <self>` runs
+ * the app's own script.
+ */
+function runsElsewhere(flags: string[], self: string | undefined): boolean {
+  const end = flags.indexOf("--");
+  const own = end === -1 ? flags : flags.slice(0, end);
+  return own.some((token, index) => {
+    const flag = PACKAGE_FLAG.exec(token);
+    if (!flag) return false;
+    const value = flag[2] ?? own[index + 1];
+    return value === undefined || value !== self;
+  });
+}
+
 type Command =
   | { kind: "script"; tool: string; script: string; text: string }
   | { kind: "pnpm-deploy"; text: string };
 
 /** The script commands in a piece of shell code. */
-function commands(code: string): Command[] {
+function commands(code: string, self: string | undefined): Command[] {
   const found: Command[] = [];
   for (const piece of code.split(/&&|\|\||[;|\n]/)) {
     const tokens = piece.trim().split(/\s+/).filter(Boolean);
@@ -142,6 +165,7 @@ function commands(code: string): Command[] {
     const tool = tokens[at];
     const sub = tokens[at + 1];
     if (!sub || sub.startsWith("-")) continue;
+    if (runsElsewhere(tokens.slice(at + 2), self)) continue;
     const text = tokens.slice(at, at + 3).join(" ");
     if (sub === "run" || (tool === "npm" && sub === "run-script")) {
       const script = tokens[at + 2];
@@ -162,16 +186,28 @@ function commands(code: string): Command[] {
   return found;
 }
 
+function packageName(ctx: Context, dir: string): string | undefined {
+  try {
+    const { name } = JSON.parse(ctx.read(`${dir}/package.json`)) as {
+      name?: unknown;
+    };
+    return typeof name === "string" ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function run(ctx: Context): Violation[] {
   const violations: Violation[] = [];
   for (const app of exampleApps(ctx)) {
     const file = `${app.dir}/README.md`;
     if (!ctx.exists(file)) continue;
     const scripts = Object.keys(app.scripts);
+    const self = packageName(ctx, app.dir);
     const seen = new Set<string>();
     let starts = false;
     for (const { line, code } of codeSegments(ctx.read(file))) {
-      for (const command of commands(code)) {
+      for (const command of commands(code, self)) {
         if (command.kind === "pnpm-deploy") {
           if (seen.has("pnpm-deploy")) continue;
           seen.add("pnpm-deploy");
@@ -227,12 +263,19 @@ export default {
         scripts: { dev: "wrangler dev" }
       }),
       "examples/b/README.md": "# B\n\n```bash\npnpm install\n```\n",
+      // Its own package, selected by name, lacks the script.
+      "examples/e/package.json": JSON.stringify({
+        name: "e",
+        scripts: { start: "vite dev" }
+      }),
+      "examples/e/README.md":
+        "# E\n\n```sh\nnpm start --workspace=e && npm run dev -w e\n```\n",
       // A guide is checked too.
       "guides/c/package.json": JSON.stringify({
         scripts: { start: "vite dev" }
       }),
       "guides/c/README.md":
-        "# C\n\n```console\n$ npm start && pnpm types\n```\n"
+        "# C\n\n```console\n$ npm start && pnpm types && npm run lint -- --workspace x\n```\n"
     },
     good: {
       "examples/a/package.json": JSON.stringify({
@@ -253,7 +296,14 @@ export default {
       "examples/c/package.json": JSON.stringify({
         scripts: { test: "vitest" }
       }),
-      "examples/c/README.md": "# C\n\nRun `npm run test`.\n"
+      // Its own package, selected by name, still has to have the script.
+      "examples/d/package.json": JSON.stringify({
+        name: "d",
+        scripts: { start: "vite dev" }
+      }),
+      "examples/d/README.md": "# D\n\n```sh\nnpm run start -w d\n```\n",
+      "examples/c/README.md":
+        "# C\n\nRun `npm run test`. From the repository root, `npm run build --workspace agents`, `npm run build --workspace=@cloudflare/codemode` or `pnpm run build --filter agents`.\n"
     }
   }
 } satisfies Check;
