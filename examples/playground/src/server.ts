@@ -117,11 +117,7 @@ export default {
     });
   },
 
-  async fetch(
-    request: Request,
-    env: Env,
-    ctx: ExecutionContext
-  ): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
 
     // MCP server endpoint — handles both SSE and Streamable HTTP
