@@ -229,7 +229,7 @@ With pi-durable's code mode installed beside the tool (setup in [Browse the Web]
 { url, status, contentType, title?, content, offset, nextOffset, totalChars }
 ```
 
-`url` is the URL after redirects. `content` stays wrapped in the `<untrusted_web_content>` tags, so text a script hands back to the model is still marked as data. Pass `nextOffset` as `offset` to read on; it is `null` at the end. A failed fetch rejects with the model's text. The model's own result is the same text as before. The script's result lists each call it made by its `{ url }` (its `subject`), whole even where the call's arguments are cut for display. A fetch that completed after a redirect also gives `finalUrl`, where it landed.
+`url` is the URL after redirects. `content` stays wrapped in the `<untrusted_web_content>` tags, so text a script hands back to the model is still marked as data. Pass `nextOffset` as `offset` to read on; it is `null` at the end. A failed fetch rejects with the model's text. The model's own result is the same text as before. The script's result lists each call it made by its `{ url }` (its `subject`), whole even where the call's arguments are cut for display. A fetch that completed after a redirect also gives `finalUrl`, where it landed. Pi keeps a subject of up to 1,024 characters as JSON: a URL longer than about 1,000 characters gives the call no subject, and `finalUrl` is left out when it would go past that.
 
 With `web_search` installed too, one script can search and read the results in parallel:
 

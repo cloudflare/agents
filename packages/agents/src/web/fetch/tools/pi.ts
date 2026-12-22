@@ -116,9 +116,13 @@ function webFetchSubject(
   outcome: ToolOutcome<WebFetchToolDetails> | undefined
 ): { url: string; finalUrl?: string } {
   const details = outcome?.details;
-  const finalUrl = details?.ok === true ? details.output.finalUrl : undefined;
-  if (finalUrl === undefined || finalUrl === url) return { url };
-  const subject = { url, finalUrl };
+  // Only a fetch that followed a redirect: the source normalizes the URL
+  // (`https://example.com` lands on `https://example.com/`), so comparing
+  // the strings would report redirects that never happened.
+  if (details?.ok !== true || details.output.redirects.length === 0) {
+    return { url };
+  }
+  const subject = { url, finalUrl: details.output.finalUrl };
   return JSON.stringify(subject).length <= MAX_SUBJECT_CHARS
     ? subject
     : { url };
