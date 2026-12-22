@@ -99,14 +99,17 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig, with the `worker` value rather than its name, so
-// that env.ChatAgent is typed.
-const env = {
-  AI: bindings.ai(),
-  ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+// Bindings to this Worker's own classes reference `worker`, not its name, so
+// that they are typed.
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" })
+    }
+  }
+});
 ```
 
 ## Tools

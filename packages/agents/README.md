@@ -555,13 +555,16 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig, with the `worker` value rather than its name, so
-// that env.MyAgent is typed.
-const env = {
-  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+// Bindings to this Worker's own classes reference `worker`, not its name, so
+// that they are typed.
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 Projects still on `wrangler.jsonc` can convert with `npx cf migrate`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).

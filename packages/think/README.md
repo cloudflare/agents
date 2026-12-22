@@ -51,14 +51,17 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig, with the `worker` value rather than its name, so
-// that env.MyAgent is typed.
-const env = {
-  AI: bindings.ai(),
-  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
-};
-
-export default defineConfig({ worker: { ...worker, env } });
+// Bindings to this Worker's own classes reference `worker`, not its name, so
+// that they are typed.
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 Think handles the WebSocket chat protocol, message persistence, the agentic loop, message sanitization, stream resumption, client tool support, and workspace file tools. Connect from the browser with `useAgentChat` from `@cloudflare/think/react`.
@@ -341,7 +344,9 @@ Script execution requires a Worker Loader binding:
 
 ```typescript
 // cloudflare.config.ts
-const env = { LOADER: bindings.workerLoader() };
+export default defineConfig({
+  worker: { ...worker, env: { LOADER: bindings.workerLoader() } }
+});
 ```
 
 ## Exports
