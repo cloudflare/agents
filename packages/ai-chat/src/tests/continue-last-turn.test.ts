@@ -267,7 +267,7 @@ describe("continueLastTurn", () => {
       await agentStub.probeToolCallDurabilityForTest();
 
     // The first reasoning delta is stored at once, the second waits in the
-    // buffer (D121). The call brings it to storage.
+    // buffer. The call brings it to storage.
     expect(beforeCall).toBe(1);
     expect(afterCall).toBeGreaterThan(beforeCall);
   });

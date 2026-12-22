@@ -35,7 +35,7 @@ import { chunkMustBeStoredNow } from "./recovery-codec";
 import { streamChunksFinished } from "./repair-transcript";
 import { replyIsEmpty } from "./reply-empty";
 import { nanoid } from "nanoid";
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import { Streams, type StreamsSyncInternal } from "../streams/streams";
 import type { StreamRow } from "../streams/types";
 import { sendReplayBodies, sendReplayControl } from "./replay-frames";

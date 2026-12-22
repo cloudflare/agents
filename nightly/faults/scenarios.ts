@@ -1364,8 +1364,8 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     );
   },
 
-  // ── 5. D32, D21, connection-less continuation ──
-  async d32StopWaitingContinuation(cls: Cls) {
+  // ── 5. stops, resets, approvals ──
+  async stopWaitingContinuation(cls: Cls) {
     const { room, tab } = await setup(cls, {
       script: [
         {
@@ -1390,7 +1390,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await tab.done(id, 20000).catch(() => {});
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d32ResultAfterStop(cls: Cls) {
+  async resultAfterStop(cls: Cls) {
     const { room, tab } = await setup(cls, {
       script: [
         {
@@ -1413,7 +1413,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     tab.send(toolResult(input.toolCallId, "getUserLocation"));
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d21AbortAllNoSignal(cls: Cls) {
+  async abortAllNoSignal(cls: Cls) {
     const { room, tab } = await setup(cls, {
       abortAllInOnChatMessageMs: 300,
       passSignal: false,
@@ -1423,7 +1423,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await tab.done(id, 20000).catch(() => {});
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d21AbortAllSignal(cls: Cls) {
+  async abortAllSignal(cls: Cls) {
     const { room, tab } = await setup(cls, {
       abortAllInOnChatMessageMs: 300,
       script: [{ kind: "text", tokens: 40, delayMs: 60 }]
@@ -1432,7 +1432,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await tab.done(id, 20000).catch(() => {});
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d21AbortAllRpcDuring(cls: Cls) {
+  async abortAllRpcDuring(cls: Cls) {
     // abortAllRequests() over RPC while the stream runs (not inside onChatMessage)
     const { room, tab } = await setup(cls, {
       passSignal: false,
@@ -2053,4 +2053,4 @@ export const THINK_ONLY = new Set(
       k === "approveRaceReset"
   )
 );
-export const CHAT_ONLY = new Set(["d21AbortAllNoSignal", "d21AbortAllSignal"]);
+export const CHAT_ONLY = new Set(["abortAllNoSignal", "abortAllSignal"]);

@@ -212,6 +212,7 @@ type WakeTiming = {
  * - `agentId`: the object's name.
  * - `conversationId`: tracing's own default, pi's session ID for each
  *   conversation, so each session of the object has its own.
+ * - `state`: the object's storage, which only `identifyTool`'s answers use.
  *
  * `exporter` is required, such as `env.OTLP`: the harness has no `env`, and
  * a binding's name is the Worker's choice, so it can't be found.
@@ -1022,6 +1023,7 @@ export class PiHarness extends LifecycleCapability {
     const agentName = this.#options.agentName ?? className;
     this.#tracing ??= piTracing({
       agentId: name,
+      state: this.lifecycle.storage.kv,
       ...options,
       // Names the runs that aren't subagents; a subagent is named after its tool.
       agentName

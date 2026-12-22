@@ -679,6 +679,26 @@ always set error status on failure. With `errors: true`, the OTLP status also
 includes up to 500 characters of error text, not a stack trace. Cancellations
 leave the status unset.
 
+### MCP tool calls
+
+When a tool calls an MCP server through `MCPClientManager` (`this.mcp` on an Agent), its `execute_tool` span also describes the MCP request. This applies to the tools from `this.mcp.getAITools()`, and to your own tools that call `this.mcp.callTool()`, with the AI SDK, Think and Pi. There is nothing to turn on, and no separate span for the request.
+
+| Attribute                                                     | Meaning                                                                                                |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `gen_ai.tool.type`                                            | `extension`, rather than `function`                                                                    |
+| `mcp.method.name`                                             | `tools/call`                                                                                           |
+| `mcp.protocol.version`, `mcp.session.id`                      | The negotiated protocol version, and the session when the transport has one                            |
+| `jsonrpc.request.id`                                          | The request's JSON-RPC ID                                                                              |
+| `server.address`, `server.port`, `network.*`                  | The server's host and port. Omitted for a server reached over RPC. The rest of its URL is not recorded |
+| `cloudflare.mcp.tool.name`                                    | The tool's name on the server. `gen_ai.tool.name` is the name the model called                         |
+| `cloudflare.mcp.server.name`, `cloudflare.mcp.server.version` | The name and version the server reports, which can differ from the name you gave `addMcpServer()`      |
+| `cloudflare.mcp.client.name`, `cloudflare.mcp.client.version` | The name and version your agent reports to the server                                                  |
+| `cloudflare.mcp.outcome`                                      | `success`, `tool_error`, `server_error`, `invalid_request`, `auth_failed` or `cancelled`               |
+| `cloudflare.mcp.response.size`                                | Size of the result in bytes, as JSON                                                                   |
+| `rpc.status_code`                                             | The JSON-RPC error code, when the server answered with an error                                        |
+
+A tool from `getAITools()` whose result has `isError: true` fails its span with `error.type` set to `tool_error`. A tool of your own that handles the error itself does not fail its span, but `cloudflare.mcp.outcome` is still `tool_error`. When one tool makes several MCP calls, its span describes the first.
+
 ### Context and safety
 
 With OTLP, `messages` excludes system and developer instructions, which
@@ -798,6 +818,8 @@ Spans get their timings, usage and status from Pi's telemetry, and their content
 | `exporter`                                                       | Required. Where spans go: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` in tests.                                                                                                                                                                                                                       |
 | `agentId`, `conversationId`, `agentName`                         | `gen_ai.agent.id`, `gen_ai.conversation.id` (default: Pi's session ID for the conversation, refer to [Conversation IDs](#conversation-ids)) and `gen_ai.agent.name`. `agentName` is a string, which names the runs that are not subagents, or a function of the run. A subagent defaults to its tool's name, and any other run to `"pi"`. |
 | `attributes`                                                     | More attributes on every span of a run, such as a tenant ID. Asked once a run in each process, when its first span opens, and for a subagent's run separately. Return IDs, not content.                                                                                                                                                   |
+| `identifyTool`                                                   | What a tool call is, when the name of its tool does not say, such as a tool that runs one of several operations. Receives the name and arguments of the call, and returns a `name`, `type` (`gen_ai.tool.type`) and `attributes` for its span. Return names, not content: they are recorded whatever the content options are.             |
+| `state`                                                          | Where the answer from `identifyTool` is kept until the span of the call is written, so a call that a restart interrupts keeps it. Pass `ctx.storage.kv` in a Durable Object. `PiHarness` does this for you. Nothing else is stored.                                                                                                       |
 | `content`                                                        | All content on or off: messages, system instructions, full tool definitions, tool arguments and results, and error text. On by default. Tool names are always recorded.                                                                                                                                                                   |
 | `messages`, `systemInstructions`, `tools`, `toolCalls`, `errors` | One kind of content each, overriding `content`: `{ errors: false }` records everything but error text. Each takes `true`, `false`, or a function asked as spans are written.                                                                                                                                                              |
 | `onError`                                                        | Tracing's own warnings, such as a failed export. Default: a line on `console.warn`.                                                                                                                                                                                                                                                       |

@@ -34,7 +34,7 @@ From the repository root:
 
 ```bash
 pnpm install
-pnpm run build
+pnpm -w run build
 ```
 
 The build compiles the workspace packages the example imports.

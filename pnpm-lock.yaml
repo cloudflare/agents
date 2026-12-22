@@ -1869,8 +1869,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       hono:
-        specifier: ^4.13.16
-        version: 4.13.16
+        specifier: ^4.13.26
+        version: 4.13.26
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -4290,13 +4290,13 @@ importers:
         version: 2.32.0
       '@x402/hono':
         specifier: ^2.32.0
-        version: 2.32.0(hono@4.13.16)(typescript@6.0.3)
+        version: 2.32.0(hono@4.13.26)(typescript@6.0.3)
       agents:
         specifier: '*'
         version: link:../../packages/agents
       hono:
-        specifier: ^4.13.16
-        version: 4.13.16
+        specifier: ^4.13.26
+        version: 4.13.26
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
@@ -4790,8 +4790,8 @@ importers:
         specifier: ^0.38.0
         version: link:../agents
       hono:
-        specifier: ^4.13.16
-        version: 4.13.16
+        specifier: ^4.13.26
+        version: 4.13.26
 
   packages/think:
     dependencies:
@@ -11528,12 +11528,12 @@ packages:
     resolution: {integrity: sha512-nbfWpyRMcMrPMmDwJB+dhX/eiaPKtc2RB+0QZskqJ3WjRA/FDS0e9hZrx8EC/lbEv8gXy98FcDbNa/dspAaJMg==}
     engines: {node: '>=12.0.0'}
 
-  hono@4.13.11:
-    resolution: {integrity: sha512-/SMX/RQNJn7oNmFwH6DtwDqcrzZU2otm1FD6OJe2cWF6cfy/F8hq0XVBv7xW3FTJshRQwuBnXHDq2kNsdZnshg==}
-    engines: {node: '>=16.9.0'}
-
   hono@4.13.16:
     resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
+    engines: {node: '>=16.9.0'}
+
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   hono@4.13.8:
@@ -16114,7 +16114,7 @@ snapshots:
       '@cloudflare/containers': 0.3.7
       aws4fetch: 1.0.20
       capnweb: 0.8.0
-      hono: 4.13.11
+      hono: 4.13.16
     optionalDependencies:
       '@openai/agents': 0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7)
 
@@ -20327,11 +20327,11 @@ snapshots:
     dependencies:
       '@x402/core': 2.32.0
 
-  '@x402/hono@2.32.0(hono@4.13.16)(typescript@6.0.3)':
+  '@x402/hono@2.32.0(hono@4.13.26)(typescript@6.0.3)':
     dependencies:
       '@x402/core': 2.32.0
       '@x402/extensions': 2.32.0(typescript@6.0.3)
-      hono: 4.13.16
+      hono: 4.13.26
     transitivePeerDependencies:
       - bufferutil
       - ethers
@@ -22270,9 +22270,9 @@ snapshots:
 
   highlight.js@11.12.0: {}
 
-  hono@4.13.11: {}
-
   hono@4.13.16: {}
+
+  hono@4.13.26: {}
 
   hono@4.13.8: {}
 

@@ -462,7 +462,6 @@ describe("Think — error handling", () => {
     expect(errorLog[0]).toContain("Custom error for hook");
   });
 
-  // Successors of D140 and D142 through a tab's own socket.
   it("reports each chat request from a tab whose body cannot be parsed, and runs nothing", async () => {
     const room = `parse-failed-ws-${crypto.randomUUID()}`;
     const events: Array<{ payload: { requestId?: string; stage?: string } }> =

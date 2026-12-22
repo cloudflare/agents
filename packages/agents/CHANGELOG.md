@@ -1,5 +1,11 @@
 # @cloudflare/agents
 
+## 0.38.1
+
+### Patch Changes
+
+- [#4139](https://github.com/cloudflare/agents/pull/4139) [`4b8e9df`](https://github.com/cloudflare/agents/commit/4b8e9dff7357f40879674e0696b1f67ce26d140b) Thanks [@msmps](https://github.com/msmps)! - `execute_tool` spans describe the MCP call a tool makes: the server, client, outcome and response size. Their `gen_ai.tool.type` is now `extension`, not `function`. With the AI SDK and Think, `error.type` is now `tool_error` for a `getAITools()` tool's `isError` result and the JSON-RPC code for a JSON-RPC error; other failures still record the error's class. `piTracing()` gains `identifyTool` to name and type tool calls, and `state` to keep its answers across restarts. See [Observability](https://developers.cloudflare.com/agents/api-reference/observability/).
+
 ## 0.38.0
 
 This release moves Pi support to Pi 1.11, and aborting a Pi session now hands back the queued messages it withdrew. If you don't use Pi (`PiHarness`, `agents/models/pi-ai` or Pi tracing), you have little to do: the rest is fixes and wider MCP peer ranges. If you do use Pi, read the upgrade notes before you deploy: `abort()` returns something new, some model ids now throw, and you should fix a bad deploy by rolling forward, not back.

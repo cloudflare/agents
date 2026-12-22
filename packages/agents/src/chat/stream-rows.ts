@@ -7,7 +7,7 @@
  * `@cloudflare/think`, not a public API.
  */
 
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import type { StreamsSyncInternal } from "../streams/streams";
 import type { StreamJson, StreamRow } from "../streams/types";
 import { sendReplayBodies, sendReplayControl } from "./replay-frames";

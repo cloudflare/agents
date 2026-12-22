@@ -36,7 +36,15 @@ import {
 } from "../otlp/otlp";
 import { SCOPE } from "./scope";
 import { teeTelemetry } from "./tee";
-import { type PiRun, type PiTracingContent, Tracer, tracerOf } from "./tracer";
+import {
+  type PiRun,
+  type PiToolCall,
+  type PiToolIdentity,
+  type PiTracingContent,
+  type PiTracingState,
+  Tracer,
+  tracerOf
+} from "./tracer";
 
 export {
   memoryExporter,
@@ -47,7 +55,14 @@ export {
   type TracingWarning,
   type TracingWarningName
 } from "../otlp/otlp";
-export type { PiRun, PiToolCall, PiTracingContent, Recording } from "./tracer";
+export type {
+  PiRun,
+  PiToolCall,
+  PiToolIdentity,
+  PiTracingContent,
+  PiTracingState,
+  Recording
+} from "./tracer";
 
 /** `piTracing()`'s options. Only `exporter` is required. */
 export type PiTracingOptions = PiTracingContent & {
@@ -86,6 +101,22 @@ export type PiTracingOptions = PiTracingContent & {
   readonly attributes?: (
     run: PiRun
   ) => Readonly<Record<string, string | number | boolean | undefined>>;
+  /**
+   * What a tool call is, when pi's name for its tool doesn't say: a tool that
+   * runs one of several operations, for example. Asked once per call, and
+   * again in a process that resumes the call, unless `state` kept the answer.
+   * The answer is recorded whatever the content settings are, so return
+   * names, never content.
+   */
+  readonly identifyTool?: (call: PiToolCall) => PiToolIdentity | undefined;
+  /**
+   * Where `identifyTool`'s answer is kept until the call's span is written,
+   * so a call that a restart interrupts keeps it: a Durable Object's
+   * `ctx.storage.kv`. Nothing else is stored. Without it, a call pi ends
+   * after a restart without running its hooks has pi's name for its tool, or
+   * none. `PiHarness` sets it to its object's storage.
+   */
+  readonly state?: PiTracingState;
   /**
    * Tracing's own warnings (`export_failed`, `spans_dropped`,
    * `tracing_failed`), with IDs, counts, statuses and an error code, never
@@ -289,7 +320,9 @@ export function piTracing(options: PiTracingOptions): PiTracing {
     tools: options.tools,
     toolCalls: options.toolCalls,
     errors: options.errors,
-    runtime: nativeTracing
+    runtime: nativeTracing,
+    identifyTool: options.identifyTool,
+    state: options.state
   });
   const extension = tracer.extension();
   const tracing: PiTracing = {

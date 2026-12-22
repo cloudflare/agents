@@ -29,6 +29,7 @@ import {
   type OTLPSpans,
   type TracingConfig
 } from "../otlp/tracing";
+import { runInToolSpan } from "../tracing/tool-span";
 import type { AgentSpan, TraceAttributes } from "../tracing/tracer";
 import {
   modelInputAttributes,
@@ -646,9 +647,10 @@ export function cloudflareTelemetry(
 
     let ran = false;
     try {
-      return spans.run(span, () => {
+      const toolSpan = span;
+      return spans.run(toolSpan, () => {
         ran = true;
-        return execute();
+        return runInToolSpan(toolSpan, execute);
       });
     } catch (error) {
       // Once started, the SDK reports tool errors via onToolExecutionEnd.

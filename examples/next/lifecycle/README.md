@@ -5,10 +5,11 @@ Lifecycle-owned job queue against real platform failure: instance restarts,
 simulated memory-limit strikes (the alarm circuit breaker), and genuine
 out-of-memory isolate deaths.
 
-## Deploy
+## Run it
 
 ```sh
-npm run deploy
+npm run dev     # locally
+npm run deploy  # to Cloudflare
 ```
 
 ## Drive it

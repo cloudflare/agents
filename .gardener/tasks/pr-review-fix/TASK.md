@@ -76,8 +76,8 @@ Your checkout is the pull request's head commit.
    so in the reply. Never copy data out of a dependency (address tables, defaults, constants) into
    this repository to work around one of its versions.
 5. **Fix the real ones** in the checkout using `repository.exec`. Keep changes minimal and focused
-   on the findings. Add or update tests for each fix. Follow `AGENTS.md` and the nested
-   `AGENTS.md` for the area you change. Then check the result the way CI does:
+   on the findings. Add or update tests for each fix. Follow the root `AGENTS.md`. Then check
+   the result the way CI does:
    - This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a fresh
      shell, so run every Node command through
      `npx -y -p node@24 -p pnpm@<version> -- <command>`, where `<version>` is the pnpm version in
