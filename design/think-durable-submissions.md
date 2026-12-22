@@ -159,8 +159,7 @@ A reset at any point neither loses accepted work nor adds its messages twice:
 
 The messages and the record that they were placed (`think:placed` in the run's
 checkpoint) are written in one transaction, and a later attempt that finds the
-record does not place them again. Without that, a recovered submission could
-repeat the user's messages in the conversation.
+record does not place them again.
 
 ## Recovery Rules
 
