@@ -5,7 +5,7 @@
  * `ReplyStreams`.
  */
 
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 import { sendIfOpen } from "./connection";
 import type { ChatTurnOutcome } from "./wire-types";

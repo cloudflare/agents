@@ -35,7 +35,7 @@ import type {
 } from "../tasks/types";
 import { withFiberStash } from "../fiber-stash";
 import type { StreamWriter } from "../streams/types";
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import type { ClientToolSchema } from "./client-tools";
 import type {
   ChatRecoveryConfig,

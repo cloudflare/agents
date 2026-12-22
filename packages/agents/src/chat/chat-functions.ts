@@ -9,7 +9,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import type { UIMessage } from "ai";
 import type { TaskJson } from "../tasks/types";
 import {
