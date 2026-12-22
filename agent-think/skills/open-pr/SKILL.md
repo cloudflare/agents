@@ -87,7 +87,9 @@ git checkout -b "$BRANCH"
 - Add or update a **test** that fails before the fix and passes after, when the
   area is testable.
 - Add a changeset if the repo uses them (`.changeset/`) for a user-facing fix:
-  create a markdown file following the existing format in `.changeset/`.
+  create a markdown file following the existing format in `.changeset/`. If
+  `check` reports a missing changeset for a change users will not notice,
+  add an empty one with `pnpm exec changeset --empty`.
 - Update **examples and docs** when the change affects behavior they show:
   if an `examples/*` app or a `docs/`/README section demonstrates the code you
   touched, keep it truthful in the same PR.
