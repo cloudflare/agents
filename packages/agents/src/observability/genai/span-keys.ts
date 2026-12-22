@@ -10,6 +10,38 @@ export const Cloudflare = {
   ToolDefinitionsNamesOnly: "cloudflare.agents.tool.definitions.names_only"
 } as const;
 
+/**
+ * An MCP request. `mcp.*` is from the OpenTelemetry MCP semantic conventions;
+ * `cloudflare.mcp.*` is what they have no attribute for.
+ */
+export const MCP = {
+  MethodName: "mcp.method.name",
+  ProtocolVersion: "mcp.protocol.version",
+  SessionID: "mcp.session.id",
+  /** The tool's own name: `gen_ai.tool.name` is the one the model called. */
+  ToolName: "cloudflare.mcp.tool.name",
+  ClientName: "cloudflare.mcp.client.name",
+  ClientVersion: "cloudflare.mcp.client.version",
+  /** The name the server gives itself, not the one it was registered under. */
+  ServerName: "cloudflare.mcp.server.name",
+  ServerVersion: "cloudflare.mcp.server.version",
+  Outcome: "cloudflare.mcp.outcome",
+  /** Bytes of the result, as JSON. */
+  ResponseSize: "cloudflare.mcp.response.size"
+} as const;
+
+export const RPC = {
+  RequestID: "jsonrpc.request.id",
+  StatusCode: "rpc.status_code"
+} as const;
+
+export const Network = {
+  ServerAddress: "server.address",
+  ServerPort: "server.port",
+  Transport: "network.transport",
+  ProtocolName: "network.protocol.name"
+} as const;
+
 export const GenAI = {
   OperationName: "gen_ai.operation.name",
   ProviderName: "gen_ai.provider.name",

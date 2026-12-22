@@ -11,6 +11,7 @@ import { Emitter, type Event } from "../../core/events";
 import { LifecycleCapability } from "../../lifecycle/capability";
 import type { CapabilityRequestContext } from "../../lifecycle/capability-runner";
 import type { MCPObservabilityEvent } from "../../observability/mcp";
+import { describeMcpToolCall } from "../../observability/mcp-tool-call";
 import { RPC_DO_PREFIX } from "../rpc";
 import { MCPAIToolConverter, type MCPAIToolSet } from "./ai-tools";
 import { AuthorizationController } from "./authorization";
@@ -24,6 +25,7 @@ import type { McpClientContext } from "./context";
 import { ElicitationHandlers } from "./elicitation";
 import {
   callV2Tool,
+  normalizeCallToolArguments,
   type CallToolSchemaOrOptions,
   type LegacyCallToolResultSchema
 } from "./invoker";
@@ -571,8 +573,19 @@ export class MCPClientManager extends LifecycleCapability {
   ): ReturnType<Client["callTool"]> {
     const { serverId, ...mcpParams } = params;
     const name = mcpParams.name.replace(`${serverId}.`, "");
-    return this.authorization.recoverRequest(serverId, (conn) =>
-      callV2Tool(conn.client, { ...mcpParams, name }, schemaOrOptions, options)
+    return describeMcpToolCall(
+      name,
+      () => this.mcpConnections[serverId]?.telemetryIdentity,
+      normalizeCallToolArguments(schemaOrOptions, options).options?.signal,
+      () =>
+        this.authorization.recoverRequest(serverId, (conn) =>
+          callV2Tool(
+            conn.client,
+            { ...mcpParams, name },
+            schemaOrOptions,
+            options
+          )
+        )
     );
   }
 
