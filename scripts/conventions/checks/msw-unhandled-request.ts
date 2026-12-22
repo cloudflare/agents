@@ -75,6 +75,8 @@ function serversIn(source: ts.SourceFile): {
 } {
   const names = new Set<string>();
   const exported = new Set<string>();
+  // `export { local as name }`: other files import `name`.
+  const specifiers: { local: string; name: string }[] = [];
   const setup = setupServerNames(source);
   const visit = (node: ts.Node) => {
     if (
@@ -95,11 +97,17 @@ function serversIn(source: ts.SourceFile): {
       }
     }
     if (ts.isExportSpecifier(node) && !node.parent.parent.moduleSpecifier) {
-      exported.add((node.propertyName ?? node.name).text);
+      specifiers.push({
+        local: (node.propertyName ?? node.name).text,
+        name: node.name.text
+      });
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
+  for (const { local, name } of specifiers) {
+    if (names.has(local)) exported.add(name);
+  }
   return { names, exported };
 }
 
@@ -149,17 +157,23 @@ function listenProblem(call: ts.CallExpression): string | undefined {
   if (!argument) return MISSING;
   const options = unwrap(argument);
   if (!ts.isObjectLiteralExpression(options)) return NOT_INLINE;
-  const setting = options.properties.find(
-    (property) =>
+  // The last setting wins, unless a spread after it may override it.
+  let at = -1;
+  options.properties.forEach((property, index) => {
+    if (
       property.name !== undefined &&
       (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
       property.name.text === "onUnhandledRequest"
-  );
-  if (!setting) {
-    return options.properties.some(ts.isSpreadAssignment)
-      ? NOT_INLINE
-      : MISSING;
-  }
+    ) {
+      at = index;
+    }
+  });
+  const spreadAfter = options.properties
+    .slice(at + 1)
+    .some(ts.isSpreadAssignment);
+  if (spreadAfter) return NOT_INLINE;
+  if (at === -1) return MISSING;
+  const setting = options.properties[at];
   if (!ts.isPropertyAssignment(setting)) return MISSING;
   const value = unwrap(setting.initializer);
   if (ts.isStringLiteralLike(value)) {
@@ -265,7 +279,13 @@ export default {
       "packages/a/src/tests/namespace.test.ts":
         'import * as m from "msw/node";\nconst server = m.setupServer();\nbeforeAll(() => server.listen({ onUnhandledRequest: "bypass" }));\n',
       "packages/a/src/tests/variable.test.ts":
-        'import { setupServer } from "msw/node";\nconst options = { onUnhandledRequest: "error" } as const;\nconst server = setupServer();\nbeforeAll(() => server.listen(options));\n'
+        'import { setupServer } from "msw/node";\nconst options = { onUnhandledRequest: "error" } as const;\nconst server = setupServer();\nbeforeAll(() => server.listen(options));\n',
+      "packages/a/src/tests/spread.test.ts":
+        'import { setupServer } from "msw/node";\nconst defaults = { onUnhandledRequest: "warn" } as const;\nconst server = setupServer();\nbeforeAll(() => server.listen({ onUnhandledRequest: "error", ...defaults }));\n',
+      "renamed/test/server.ts":
+        'import { setupServer } from "msw/node";\nconst mock = setupServer();\nexport { mock as server };\n',
+      "renamed/test/setup.ts":
+        'import { server } from "./server";\nbeforeAll(() => server.listen());\n'
     },
     good: {
       "packages/a/src/tests/a.test.ts":
@@ -276,6 +296,8 @@ export default {
         'import { server } from "./server.ts";\nbeforeAll(() => server.listen({ onUnhandledRequest: "error" }));\n',
       "packages/a/src/tests/alias.test.ts":
         'import { setupServer as s } from "msw/node";\nimport * as m from "msw/node";\nconst one = s();\nconst two = m.setupServer();\nbeforeAll(() => { one.listen({ onUnhandledRequest: "error" as const }); two.listen({ "onUnhandledRequest": ("error") }); });\n',
+      "packages/a/src/tests/spread.test.ts":
+        'import { setupServer } from "msw/node";\nconst defaults = { quiet: true };\nconst server = setupServer();\nbeforeAll(() => server.listen({ ...defaults, onUnhandledRequest: "error" }));\n',
       "packages/a/src/tests/http.test.ts":
         'import { createServer } from "node:http";\nconst server = createServer();\nserver.listen(0, "127.0.0.1");\n'
     }
