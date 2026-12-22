@@ -6,7 +6,7 @@
   "version": "0.0.0",
   "scripts": {
     "start": "cf dev",
-    "build": "vite build",
+    "build": "cf build",
     "deploy": "cf deploy",
     "churn": "tsx scripts/churn.ts",
     "rollback": "tsx scripts/deploy-rollback.ts",
