@@ -8,7 +8,7 @@
   "scripts": {
     "clean": "rm -rf .cloudflare .wrangler node_modules/.vite",
     "start": "pnpm run clean && vite dev",
-    "types": "cf workers types --no-include-runtime --strict-vars false"
+    "types": "cf workers types --no-include-runtime"
   },
   "type": "module",
   "version": "0.0.0",
