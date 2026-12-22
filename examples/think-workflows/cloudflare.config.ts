@@ -18,25 +18,24 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  ReportAgent: bindings.durableObject({
-    worker,
-    exportName: "ReportAgent"
-  }),
-  REPORT_WORKFLOW: bindings.workflow({
-    name: "report-workflow",
-    worker,
-    exportName: "ReportWorkflow"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      ReportAgent: bindings.durableObject({
+        worker,
+        exportName: "ReportAgent"
+      }),
+      REPORT_WORKFLOW: bindings.workflow({
+        name: "report-workflow",
+        worker,
+        exportName: "ReportWorkflow"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

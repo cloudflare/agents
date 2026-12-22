@@ -24,24 +24,23 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  // Set in .env for local development (see .env.example).
-  TELEGRAM_BOT_TOKEN: bindings.secret(),
-  TELEGRAM_WEBHOOK_SECRET_TOKEN: bindings.secret(),
-  TELEGRAM_BOT_USERNAME: bindings.secret(),
-  ChatIngressAgent: bindings.durableObject({
-    worker,
-    exportName: "ChatIngressAgent"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      // Set in .env for local development (see .env.example).
+      TELEGRAM_BOT_TOKEN: bindings.secret(),
+      TELEGRAM_WEBHOOK_SECRET_TOKEN: bindings.secret(),
+      TELEGRAM_BOT_USERNAME: bindings.secret(),
+      ChatIngressAgent: bindings.durableObject({
+        worker,
+        exportName: "ChatIngressAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

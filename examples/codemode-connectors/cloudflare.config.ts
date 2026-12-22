@@ -25,26 +25,25 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  GitHubLikeMCP: bindings.durableObject({
-    worker,
-    exportName: "GitHubLikeMCP"
-  }),
-  Chat: bindings.durableObject({
-    worker,
-    exportName: "Chat"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  }),
-  BROWSER: bindings.browser({}),
-  LOADER: bindings.workerLoader()
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      GitHubLikeMCP: bindings.durableObject({
+        worker,
+        exportName: "GitHubLikeMCP"
+      }),
+      Chat: bindings.durableObject({
+        worker,
+        exportName: "Chat"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      }),
+      BROWSER: bindings.browser({}),
+      LOADER: bindings.workerLoader()
+    }
+  }
 });

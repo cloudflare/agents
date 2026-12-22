@@ -22,20 +22,19 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  TaskAgent: bindings.durableObject({
-    worker,
-    exportName: "TaskAgent"
-  }),
-  TASK_WORKFLOW: bindings.workflow({
-    name: "task-processing-workflow",
-    worker,
-    exportName: "TaskProcessingWorkflow"
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      TaskAgent: bindings.durableObject({
+        worker,
+        exportName: "TaskAgent"
+      }),
+      TASK_WORKFLOW: bindings.workflow({
+        name: "task-processing-workflow",
+        worker,
+        exportName: "TaskProcessingWorkflow"
+      })
+    }
+  }
 });

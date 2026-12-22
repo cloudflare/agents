@@ -26,24 +26,23 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  ThinkAgent: bindings.durableObject({
-    worker,
-    exportName: "ThinkAgent"
-  }),
-  PiAgent: bindings.durableObject({
-    worker,
-    exportName: "PiAgent"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      ThinkAgent: bindings.durableObject({
+        worker,
+        exportName: "ThinkAgent"
+      }),
+      PiAgent: bindings.durableObject({
+        worker,
+        exportName: "PiAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

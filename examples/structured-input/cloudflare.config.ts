@@ -19,20 +19,19 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  StructuredInputAgent: bindings.durableObject({
-    worker,
-    exportName: "StructuredInputAgent"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      StructuredInputAgent: bindings.durableObject({
+        worker,
+        exportName: "StructuredInputAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

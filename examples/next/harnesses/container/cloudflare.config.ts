@@ -43,27 +43,26 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  // Your AI Gateway: https://gateway.ai.cloudflare.com/v1/<account>/<gateway>
-  AI_GATEWAY_URL: bindings.text(
-    "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>"
-  ),
-  // An AI Gateway token, set with `cf workers secrets update`
-  // (or in .dev.vars). With Unified Billing it is the only credential.
-  AI_GATEWAY_TOKEN: bindings.secret(),
-  ClaudeCodeAgent: bindings.durableObject({
-    worker,
-    exportName: "ClaudeCodeAgent"
-  }),
-  CodexAgent: bindings.durableObject({
-    worker,
-    exportName: "CodexAgent"
-  })
-};
-
 export default defineConfig({
   containers: [claudeCodeAgentContainer, codexAgentContainer],
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      // Your AI Gateway: https://gateway.ai.cloudflare.com/v1/<account>/<gateway>
+      AI_GATEWAY_URL: bindings.text(
+        "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>"
+      ),
+      // An AI Gateway token, set with `cf workers secrets update`
+      // (or in .dev.vars). With Unified Billing it is the only credential.
+      AI_GATEWAY_TOKEN: bindings.secret(),
+      ClaudeCodeAgent: bindings.durableObject({
+        worker,
+        exportName: "ClaudeCodeAgent"
+      }),
+      CodexAgent: bindings.durableObject({
+        worker,
+        exportName: "CodexAgent"
+      })
+    }
+  }
 });

@@ -21,29 +21,28 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  QuickActionsAgent: bindings.durableObject({
-    worker,
-    exportName: "QuickActionsAgent"
-  }),
-  // Workers AI powers the "Ask AI" action, where the model autonomously calls
-  // the Quick Action tools to answer a question about a page.
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  }),
-  // Quick Actions run on the real Browser Run service, so the binding runs in
-  // remote mode even during local `vite dev`.
-  BROWSER: bindings.browser({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      QuickActionsAgent: bindings.durableObject({
+        worker,
+        exportName: "QuickActionsAgent"
+      }),
+      // Workers AI powers the "Ask AI" action, where the model autonomously calls
+      // the Quick Action tools to answer a question about a page.
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      }),
+      // Quick Actions run on the real Browser Run service, so the binding runs in
+      // remote mode even during local `vite dev`.
+      BROWSER: bindings.browser({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

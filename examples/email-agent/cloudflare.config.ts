@@ -19,21 +19,20 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  EMAIL_FROM: bindings.text("mailbox-7f3a@example.com"),
-  EMAIL: bindings.sendEmail({
-    dev: {
-      remote: true
-    }
-  }),
-  EmailServiceAgent: bindings.durableObject({
-    worker,
-    exportName: "EmailServiceAgent"
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      EMAIL_FROM: bindings.text("mailbox-7f3a@example.com"),
+      EMAIL: bindings.sendEmail({
+        dev: {
+          remote: true
+        }
+      }),
+      EmailServiceAgent: bindings.durableObject({
+        worker,
+        exportName: "EmailServiceAgent"
+      })
+    }
+  }
 });

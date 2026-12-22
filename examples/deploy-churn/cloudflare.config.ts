@@ -29,25 +29,24 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  ANTHROPIC_API_KEY: bindings.secret(),
-  DeployChurnAgent: bindings.durableObject({
-    worker,
-    exportName: "DeployChurnAgent"
-  }),
-  DeployChurnSubAgentChild: bindings.durableObject({
-    worker,
-    exportName: "DeployChurnSubAgentChild"
-  }),
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      ANTHROPIC_API_KEY: bindings.secret(),
+      DeployChurnAgent: bindings.durableObject({
+        worker,
+        exportName: "DeployChurnAgent"
+      }),
+      DeployChurnSubAgentChild: bindings.durableObject({
+        worker,
+        exportName: "DeployChurnSubAgentChild"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

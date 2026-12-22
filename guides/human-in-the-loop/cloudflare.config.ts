@@ -15,16 +15,15 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  HumanInTheLoop: bindings.durableObject({
-    worker,
-    exportName: "HumanInTheLoop"
-  }),
-  AI: bindings.ai({})
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      HumanInTheLoop: bindings.durableObject({
+        worker,
+        exportName: "HumanInTheLoop"
+      }),
+      AI: bindings.ai({})
+    }
+  }
 });

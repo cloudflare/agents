@@ -19,23 +19,22 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  WebFetchLabAgent: bindings.durableObject({
-    worker,
-    exportName: "WebFetchLabAgent"
-  }),
-  // One binding for the model, web search, and HTML/PDF/Office → Markdown
-  // conversion (`env.AI.toMarkdown`). It has no local implementation, so
-  // `vite dev` runs it against your Cloudflare account.
-  AI: bindings.ai({
-    dev: {
-      remote: true
-    }
-  })
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      WebFetchLabAgent: bindings.durableObject({
+        worker,
+        exportName: "WebFetchLabAgent"
+      }),
+      // One binding for the model, web search, and HTML/PDF/Office → Markdown
+      // conversion (`env.AI.toMarkdown`). It has no local implementation, so
+      // `vite dev` runs it against your Cloudflare account.
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
 });

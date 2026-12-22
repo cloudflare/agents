@@ -20,16 +20,15 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  CHESS: bindings.durableObject({
-    worker,
-    exportName: "ChessGame"
-  }),
-  ASSETS: bindings.assets()
-};
-
 export default defineConfig({
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      CHESS: bindings.durableObject({
+        worker,
+        exportName: "ChessGame"
+      }),
+      ASSETS: bindings.assets()
+    }
+  }
 });

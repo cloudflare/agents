@@ -27,36 +27,35 @@ const worker = defineWorker({
   }
 });
 
-// Built outside defineConfig: inside it, contextual typing widens each
-// exportName to the union of all exports.
-const env = {
-  AI_GATEWAY_ACCOUNT_ID: bindings.text("85d0c02b57ed75faf9b18f92d5c01602"),
-  AI_GATEWAY_ID: bindings.text("anthropic-agent-patterns"),
-  OPENAI_API_KEY: bindings.secret(),
-  AI_GATEWAY_TOKEN: bindings.secret(),
-  sequential: bindings.durableObject({
-    worker,
-    exportName: "Sequential"
-  }),
-  routing: bindings.durableObject({
-    worker,
-    exportName: "Routing"
-  }),
-  parallel: bindings.durableObject({
-    worker,
-    exportName: "Parallel"
-  }),
-  orchestrator: bindings.durableObject({
-    worker,
-    exportName: "Orchestrator"
-  }),
-  evaluator: bindings.durableObject({
-    worker,
-    exportName: "Evaluator"
-  })
-};
-
 export default defineConfig({
   accountId: "85d0c02b57ed75faf9b18f92d5c01602",
-  worker: { ...worker, env }
+  worker: {
+    ...worker,
+    env: {
+      AI_GATEWAY_ACCOUNT_ID: bindings.text("85d0c02b57ed75faf9b18f92d5c01602"),
+      AI_GATEWAY_ID: bindings.text("anthropic-agent-patterns"),
+      OPENAI_API_KEY: bindings.secret(),
+      AI_GATEWAY_TOKEN: bindings.secret(),
+      sequential: bindings.durableObject({
+        worker,
+        exportName: "Sequential"
+      }),
+      routing: bindings.durableObject({
+        worker,
+        exportName: "Routing"
+      }),
+      parallel: bindings.durableObject({
+        worker,
+        exportName: "Parallel"
+      }),
+      orchestrator: bindings.durableObject({
+        worker,
+        exportName: "Orchestrator"
+      }),
+      evaluator: bindings.durableObject({
+        worker,
+        exportName: "Evaluator"
+      })
+    }
+  }
 });
