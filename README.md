@@ -206,7 +206,7 @@ Changes to `packages/` need a changeset:
 pnpm exec changeset
 ```
 
-See [`AGENTS.md`](AGENTS.md) for deeper contributor guidance.
+See [`AGENTS.md`](AGENTS.md) for the rules coding agents follow here.
 
 ## Contributing
 
