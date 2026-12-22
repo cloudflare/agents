@@ -369,6 +369,8 @@ class ToolCall {
   call?: PiToolCall;
   /** What the host says the call is (`identifyTool`); null once it said nothing. */
   identity?: PiToolIdentity | null;
+  /** The span as what the tool calls sees it: one across phases, so it's claimed once. */
+  agentSpan?: AgentSpan;
   /** The tool's name, as pi's telemetry gives it (`tool.name`). */
   piName?: string;
   /** The tool's output, as text: recorded when the span ends, to fit with everything else. */
@@ -1199,8 +1201,11 @@ export class Tracer {
   private identifyTool(tool: ToolCall, call: PiToolCall): void {
     if (tool.identity !== undefined) return;
     tool.identity = null;
+    const { identifyTool } = this.options;
+    if (!identifyTool) return;
     this.guard("identifyTool", tool.run, () => {
-      const identity = this.options.identifyTool?.(call);
+      // A copy: pi runs the tool with these arguments.
+      const identity = identifyTool(structuredClone(call));
       if (!identity) return;
       tool.identity = identity;
       if (identity.type !== undefined)
@@ -1213,9 +1218,12 @@ export class Tracer {
 
   /**
    * The call's span, for what the tool calls to describe itself on
-   * (`claimToolSpan`). It ends with the tool's task, not from here.
+   * (`claimToolSpan`). It ends with the tool's task, not from here. pi
+   * doesn't say when a phase's hooks end and the tool starts, so a hook that
+   * calls first is the one described.
    */
   toolSpan(tool: ToolCall): AgentSpan {
+    if (tool.agentSpan) return tool.agentSpan;
     const span: AgentSpan & {
       writeAttributes(attributes: TraceAttributes): void;
     } = {
@@ -1231,6 +1239,7 @@ export class Tracer {
           })
         )
     };
+    tool.agentSpan = span;
     return span;
   }
 

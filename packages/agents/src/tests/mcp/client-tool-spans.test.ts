@@ -1,8 +1,22 @@
 import { env } from "cloudflare:workers";
+import { createExecutionContext } from "cloudflare:test";
+import {
+  ProtocolError,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
+  UnauthorizedError
+} from "@modelcontextprotocol/client";
+import { McpServer as V1McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import * as ai from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import type { MCPClientManager } from "../../mcp/client";
+import { createMcpHandler, WorkerTransport } from "../../mcp";
 import { memoryExporter, otlpTracing } from "../../observability";
 import { wrapAISDK } from "../../observability/ai";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
@@ -56,7 +70,112 @@ async function traceTool(execute: () => unknown) {
   return { span: tracer.spans[0], outcome };
 }
 
+const msw = setupServer();
+beforeAll(() => msw.listen({ onUnhandledRequest: "error" }));
+afterEach(() => msw.resetHandlers());
+afterAll(() => msw.close());
+
+/** Connects over Streamable HTTP to an MCP server at `https://mcp.example.com/mcp`. */
+async function connectHttp(
+  manager: MCPClientManager,
+  handler: (
+    request: Request,
+    env: unknown,
+    ctx: ExecutionContext
+  ) => Promise<Response>
+): Promise<string> {
+  msw.use(
+    http.all("https://mcp.example.com/mcp", ({ request }) =>
+      handler(request as unknown as Request, env, createExecutionContext())
+    )
+  );
+  await manager.registerServer("http", {
+    url: "https://mcp.example.com/mcp",
+    name: "http",
+    callbackUrl: "http://localhost:3000/callback",
+    client: {},
+    transport: { type: "streamable-http" }
+  });
+  expect(await manager.connectAndDiscover("http")).toMatchObject({
+    state: "ready"
+  });
+  return "http";
+}
+
 describe("MCP tool calls on execute_tool spans", () => {
+  it("describes calls to a stateless server over HTTP", () =>
+    withMcpHarness(async (harness) => {
+      const manager = harness.createManager();
+      const id = await connectHttp(
+        manager,
+        createMcpHandler(() => {
+          const server = new McpServer({ name: "stateless", version: "3.0.0" });
+          server.registerTool(
+            "greet",
+            { inputSchema: z.object({ name: z.string() }) },
+            async ({ name }) => ({ content: [{ type: "text", text: name }] })
+          );
+          return server;
+        })
+      );
+
+      const greeted = await traceTool(() =>
+        manager.callTool({
+          serverId: id,
+          name: "greet",
+          arguments: { name: "Ada" }
+        })
+      );
+      const unknown = await traceTool(() =>
+        manager.callTool({ serverId: id, name: "missing" })
+      );
+
+      expect(greeted.span.attributes).toMatchObject({
+        "jsonrpc.request.id": expect.stringMatching(/^\d+$/),
+        "server.address": "mcp.example.com",
+        "server.port": 443,
+        "network.transport": "tcp",
+        "cloudflare.mcp.server.name": "stateless",
+        "cloudflare.mcp.server.version": "3.0.0",
+        "cloudflare.mcp.outcome": "success"
+      });
+      expect(greeted.span.attributes).not.toHaveProperty("mcp.session.id");
+      expect(unknown.span.attributes).toMatchObject({
+        "cloudflare.mcp.tool.name": "missing",
+        "cloudflare.mcp.outcome": "invalid_request",
+        "rpc.status_code": "-32602",
+        "error.type": "-32602"
+      });
+    }));
+
+  it("records the session of a stateful server over HTTP", () =>
+    withMcpHarness(async (harness) => {
+      const manager = harness.createManager();
+      const server = new V1McpServer({ name: "stateful", version: "2.0.0" });
+      server.registerTool("ping", {}, async () => ({
+        content: [{ type: "text", text: "pong" }]
+      }));
+      const id = await connectHttp(
+        manager,
+        createMcpHandler(server, {
+          transport: new WorkerTransport({
+            sessionIdGenerator: () => "session-1"
+          })
+        })
+      );
+
+      const { span } = await traceTool(() =>
+        manager.callTool({ serverId: id, name: "ping" })
+      );
+
+      expect(span.attributes).toMatchObject({
+        "mcp.session.id": "session-1",
+        "jsonrpc.request.id": expect.stringMatching(/^\d+$/),
+        "cloudflare.mcp.server.name": "stateful",
+        "cloudflare.mcp.outcome": "success"
+      });
+    }));
+
   it("describes the call, both ends of it and how it went", () =>
     withMcpHarness(async (harness) => {
       const manager = harness.createManager();
@@ -220,21 +339,32 @@ describe("MCP tool calls on execute_tool spans", () => {
     }));
 
   it.each([
-    [{ code: -32602 }, "invalid_request", "-32602", "-32602"],
-    [{ code: -32603 }, "server_error", "-32603", "-32603"],
-    [{ code: "REQUEST_TIMEOUT" }, "server_error", undefined, "Error"],
-    [{ status: 403 }, "auth_failed", undefined, "Error"],
+    [new ProtocolError(-32602, "bad"), "invalid_request", "-32602", "-32602"],
+    [new ProtocolError(-32603, "broke"), "server_error", "-32603", "-32603"],
     [
-      { name: "UnauthorizedError" },
+      new SdkError(SdkErrorCode.RequestTimeout, "slow"),
+      "server_error",
+      undefined,
+      "SdkError"
+    ],
+    [
+      new SdkHttpError(SdkErrorCode.ClientHttpForbidden, "no", { status: 403 }),
       "auth_failed",
       undefined,
-      "UnauthorizedError"
+      "SdkHttpError"
     ],
-    [{ name: "AbortError" }, "cancelled", undefined, undefined]
-  ])("records %o as %s", (fields, outcome, rpcCode, errorType) =>
+    [new UnauthorizedError(), "auth_failed", undefined, "UnauthorizedError"],
+    // Its legacy `code` is a number too, but not a JSON-RPC one.
+    [
+      new DOMException("slow", "TimeoutError"),
+      "server_error",
+      undefined,
+      "TimeoutError"
+    ],
+    [new DOMException("stop", "AbortError"), "cancelled", undefined, undefined]
+  ])("records %s as %s", (error, outcome, rpcCode, errorType) =>
     withMcpHarness(async (harness) => {
       const manager = harness.createManager();
-      const error = Object.assign(new Error("failed"), fields);
       const id = await stubHttp(manager, async () => {
         throw error;
       });
@@ -243,12 +373,30 @@ describe("MCP tool calls on execute_tool spans", () => {
         manager.callTool({ serverId: id, name: "lookup" })
       );
 
-      expect(settled).toHaveProperty("error");
+      expect(settled).toEqual({ error });
       expect(span.attributes["cloudflare.mcp.outcome"]).toBe(outcome);
       expect(span.attributes["rpc.status_code"]).toBe(rpcCode);
       expect(span.attributes["error.type"]).toBe(errorType);
     })
   );
+
+  it("measures a large result without changing it", () =>
+    withMcpHarness(async (harness) => {
+      const manager = harness.createManager();
+      const result = {
+        content: [{ type: "text", text: '\u00e9"\n'.repeat(50_000) }]
+      };
+      const id = await stubHttp(manager, async () => result as never);
+
+      const { span, outcome } = await traceTool(() =>
+        manager.callTool({ serverId: id, name: "lookup" })
+      );
+
+      expect(outcome).toEqual({ value: result });
+      expect(span.attributes["cloudflare.mcp.response.size"]).toBe(
+        new TextEncoder().encode(JSON.stringify(result)).length
+      );
+    }));
 
   it("records a call its caller aborted as cancelled", () =>
     withMcpHarness(async (harness) => {

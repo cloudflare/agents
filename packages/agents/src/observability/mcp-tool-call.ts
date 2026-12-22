@@ -8,8 +8,13 @@
  * Nothing here records content: names, hosts, versions, IDs and sizes only.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  ProtocolError,
+  SdkHttpError,
+  UnauthorizedError
+} from "@modelcontextprotocol/client";
 import { GenAI, MCP, Network, RPC } from "./genai/span-keys";
-import { byteLength } from "./otlp/sizing";
+import { jsonBytes, measureJSON } from "./otlp/sizing";
 import { claimToolSpan, setErrorType } from "./tracing/tool-span";
 import {
   writeSpanAttributes,
@@ -46,6 +51,9 @@ export type MCPOutcome =
   | "auth_failed"
   | "cancelled";
 
+/** UTF-16 units of a result's strings that measuring it may copy. */
+const RESPONSE_COPY_BUDGET = 64 * 1024;
+
 /** JSON-RPC errors that mean the caller asked for something it can't have. */
 const INVALID_REQUEST_CODES: ReadonlySet<number> = new Set([
   -32700, // parse error
@@ -80,10 +88,17 @@ export async function describeMcpToolCall<R>(
     record(span, () => failureAttributes(error, signal));
     throw error;
   }
-  record(span, () => ({
-    [MCP.Outcome]: isErrorResult(result) ? "tool_error" : "success",
-    [MCP.ResponseSize]: byteLength(JSON.stringify(result))
-  }));
+  record(span, () => {
+    // The server decides how large this is: past the budget, its strings are
+    // counted in place rather than copied into JSON.
+    const json = measureJSON(result, RESPONSE_COPY_BUDGET);
+    return {
+      [MCP.Outcome]: (isErrorResult(result)
+        ? "tool_error"
+        : "success") satisfies MCPOutcome,
+      [MCP.ResponseSize]: json === undefined ? undefined : jsonBytes(json)
+    };
+  });
   return result;
 }
 
@@ -149,25 +164,28 @@ function failureAttributes(
   error: unknown,
   signal: AbortSignal | undefined
 ): TraceAttributes {
-  const { name, code, status } = (
-    typeof error === "object" && error !== null ? error : {}
-  ) as { name?: unknown; code?: unknown; status?: unknown };
-
-  let outcome: MCPOutcome = "server_error";
-  if (signal?.aborted || name === "AbortError") {
-    outcome = "cancelled";
-  } else if (name === "UnauthorizedError" || status === 401 || status === 403) {
-    outcome = "auth_failed";
-  } else if (typeof code === "number" && Number.isInteger(code)) {
-    setErrorType(error, String(code));
-    return {
-      [MCP.Outcome]: INVALID_REQUEST_CODES.has(code)
-        ? "invalid_request"
-        : outcome,
-      [RPC.StatusCode]: String(code)
-    };
+  if (
+    signal?.aborted ||
+    (error instanceof Error && error.name === "AbortError")
+  )
+    return { [MCP.Outcome]: "cancelled" satisfies MCPOutcome };
+  if (
+    UnauthorizedError.isInstance(error) ||
+    (SdkHttpError.isInstance(error) &&
+      (error.status === 401 || error.status === 403))
+  )
+    return { [MCP.Outcome]: "auth_failed" satisfies MCPOutcome };
+  // Only the SDK's own class: other errors have numeric codes too, such as a
+  // DOMException's.
+  if (ProtocolError.isInstance(error)) {
+    const code = String(error.code);
+    setErrorType(error, code);
+    const outcome: MCPOutcome = INVALID_REQUEST_CODES.has(error.code)
+      ? "invalid_request"
+      : "server_error";
+    return { [MCP.Outcome]: outcome, [RPC.StatusCode]: code };
   }
-  return { [MCP.Outcome]: outcome };
+  return { [MCP.Outcome]: "server_error" satisfies MCPOutcome };
 }
 
 // ---------------------------------------------------------- request ID

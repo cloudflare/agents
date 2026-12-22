@@ -8,13 +8,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentSpan } from "./tracer";
 
-type ToolSpanScope = { readonly span: AgentSpan; claimed: boolean };
-
-const toolSpan = new AsyncLocalStorage<ToolSpanScope>();
+const toolSpan = new AsyncLocalStorage<AgentSpan>();
+const claimed = new WeakSet<AgentSpan>();
 
 /** Runs `run`, a tool's work, with `span` as its `execute_tool` span. */
 export function runInToolSpan<T>(span: AgentSpan, run: () => T): T {
-  return toolSpan.run({ span, claimed: false }, run);
+  return toolSpan.run(span, run);
 }
 
 /**
@@ -23,10 +22,10 @@ export function runInToolSpan<T>(span: AgentSpan, run: () => T): T {
  * its first.
  */
 export function claimToolSpan(): AgentSpan | undefined {
-  const scope = toolSpan.getStore();
-  if (scope === undefined || scope.claimed) return undefined;
-  scope.claimed = true;
-  return scope.span;
+  const span = toolSpan.getStore();
+  if (span === undefined || claimed.has(span)) return undefined;
+  claimed.add(span);
+  return span;
 }
 
 const errorTypes = new WeakMap<object, string>();

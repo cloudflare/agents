@@ -3,7 +3,11 @@ import {
   fauxText,
   fauxToolCall
 } from "@earendil-works/pi-ai";
-import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
+import type {
+  Extension,
+  ToolPark,
+  ToolRegistration
+} from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { describeMcpToolCall } from "../../mcp-tool-call";
@@ -20,15 +24,16 @@ afterEach(async () => {
 /** Has the model call a `forecast` tool once, and returns the call's span. */
 async function forecastSpan(
   identifyTool?: PiTracingOptions["identifyTool"],
-  work: () => Promise<unknown> = async () => {}
+  work: (args: { city: string }) => Promise<ToolPark | void> = async () => {}
 ): Promise<ExportedSpan> {
   const tool: ToolRegistration<typeof Forecast> = {
     name: "forecast",
     description: "Get a forecast.",
     parameters: Forecast,
     replay: "safe",
-    execute: async () => {
-      await work();
+    execute: async (args) => {
+      const park = await work(args);
+      if (park) return park;
       return { output: [{ type: "text", text: "sunny" }] };
     }
   };
@@ -56,9 +61,9 @@ async function forecastSpan(
   return spans[0];
 }
 
-const mcpCall = () =>
-  describeMcpToolCall(
-    "get_forecast",
+const mcpCall = async (tool = "get_forecast") => {
+  await describeMcpToolCall(
+    tool,
     () => ({
       url: new URL("https://weather.example.com/mcp"),
       transport: "streamable-http",
@@ -70,6 +75,7 @@ const mcpCall = () =>
     undefined,
     async () => ({ content: [] })
   );
+};
 
 describe("pi tool identity", () => {
   it("names and types a call as identifyTool says, but for tracing's own keys", async () => {
@@ -99,6 +105,23 @@ describe("pi tool identity", () => {
     expect(span.attributes).not.toHaveProperty("pi.anything");
   });
 
+  it("gives identifyTool a copy of the arguments the tool runs with", async () => {
+    let ranWith: unknown;
+    const span = await forecastSpan(
+      (call) => {
+        (call.arguments as { city: string }).city = "changed";
+        return undefined;
+      },
+      async (args) => {
+        ranWith = args;
+      }
+    );
+    expect(ranWith).toEqual({ city: "London" });
+    expect(span.attributes["gen_ai.tool.call.arguments"]).toBe(
+      JSON.stringify({ city: "London" })
+    );
+  });
+
   it("names the span with shortName when name is too long to", async () => {
     const name = "x".repeat(300);
     const span = await forecastSpan(() => ({ name, shortName: "short" }));
@@ -120,7 +143,7 @@ describe("pi tool identity", () => {
   });
 
   it("describes an MCP call the tool makes on its span", async () => {
-    const span = await forecastSpan(undefined, mcpCall);
+    const span = await forecastSpan(undefined, () => mcpCall());
     expect(span.name).toBe("execute_tool forecast");
     expect(span.attributes).toMatchObject({
       "gen_ai.tool.name": "forecast",
@@ -134,8 +157,22 @@ describe("pi tool identity", () => {
     });
   });
 
+  it("keeps the first call of a tool that parks and runs again", async () => {
+    let runs = 0;
+    const span = await forecastSpan(undefined, async () => {
+      runs++;
+      await mcpCall(runs === 1 ? "start_forecast" : "get_forecast");
+      if (runs === 1) return { kind: "sleep", until: Date.now() };
+    });
+    expect(runs).toBe(2);
+    expect(span.attributes["cloudflare.mcp.tool.name"]).toBe("start_forecast");
+  });
+
   it("keeps the type identifyTool gave an MCP call", async () => {
-    const span = await forecastSpan(() => ({ type: "datastore" }), mcpCall);
+    const span = await forecastSpan(
+      () => ({ type: "datastore" }),
+      () => mcpCall()
+    );
     expect(span.attributes["gen_ai.tool.type"]).toBe("datastore");
     expect(span.attributes["mcp.method.name"]).toBe("tools/call");
   });
