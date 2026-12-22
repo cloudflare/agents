@@ -13,8 +13,9 @@ export interface Link {
   target: string;
 }
 
-// A fence may sit inside a blockquote: `> ```ts`.
-const FENCE = /^(?:\s*>)*\s*(`{3,}|~{3,})\s*([^\s`]*)/;
+// A fence may sit inside a blockquote (`> ```ts`) or open a list item
+// (`- ```ts`).
+const FENCE = /^(?:\s*>)*\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})\s*([^\s`]*)/;
 const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 const HTML_COMMENT = /<!--[\s\S]*?-->/g;
 const INLINE_LINK = /\]\(\s*<?([^)\s>]+)>?/g;

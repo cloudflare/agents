@@ -10,8 +10,9 @@
  */
 import type { Check, Context, Violation } from "../types.ts";
 
+// An unquoted name cannot start with @: YAML reserves it, so the release fails.
 const RELEASE =
-  /^(?:"([^"]+)"|'([^']+)'|([^\s"':]+))\s*:\s+(patch|minor|major)\s*$/;
+  /^(?:"([^"]+)"|'([^']+)'|([^\s"':@][^\s"':]*))\s*:\s+(patch|minor|major)\s*$/;
 
 function workspacePackages(ctx: Context): Set<string> {
   const names = new Set<string>();
