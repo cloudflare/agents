@@ -1120,6 +1120,9 @@ importers:
         specifier: ^19.2.7
         version: 19.2.7(react@19.2.7)
     devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.2.2
+        version: 2.2.2(@types/node@26.0.1)(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261217.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
