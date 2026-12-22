@@ -12,6 +12,9 @@ A buffered write goes into a new block: one INSERT per flush, no read, and no re
 
 ## Guarantees
 
+- **Durable:** every `publish` before its frame leaves; batched events at their write; the epoch; trimming; which logs each connection follows.
+- **In memory, lost in a crash:** a batch's unwritten events (at most `maxEvents - 1`, at most `maxDelayMs` old); the cached open block and totals (read again on first use).
+- **Client memory:** the cursor and the state built on it. A page reload starts with a resync.
 - **Delivery:** in `seq` order, at least once across reconnects. No per-client cursor or acknowledgement on the server. The client drops events at or before its cursor.
 - **Snapshot:** `snapshot(connection)` runs in the same synchronous block that reads the head, so the snapshot and the resync's `seq` agree, provided the producer changes the state and publishes in one synchronous block.
 

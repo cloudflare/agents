@@ -40,7 +40,21 @@ when that differs from the next wake.
 A facet (a sub-agent) has no alarm: `setAlarm` in a facet rejects, and one
 that is not awaited breaks the facet instance (measured, 23 Nov 2026). A
 facet's Lifecycle keeps its own `cf_agents_jobs` in its own storage and
-drives it with the same driver as a root. Only arming differs.
+drives it with the same driver as a root. Only arming differs:
+
+- Where a root writes `setAlarm(T)`, a facet tells its root "wake path P at
+  T". It does not sync first. An outgoing call from a Durable Object waits
+  for its pending writes to be confirmed (its output gate), and if a reset
+  still loses a row the root was told about, the root only drives the facet
+  once for nothing. The report is skipped when the time has not changed since the last one.
+- The root holds one job per facet path, id `facet:<path key>`, owned by
+  the Lifecycle itself under an owner id per path. A facet that keeps
+  failing therefore holds back only its own wake.
+- When that job fires, the root calls down the path (at most three levels)
+  and the facet runs its due jobs, its host `onAlarm` included. The reply
+  carries the facet's next due time. The root's job moves there, or
+  completes when the facet has nothing left. A path that no longer exists
+  completes it too.
 
 ## When the alarm fires
 

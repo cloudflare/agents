@@ -226,11 +226,10 @@ These improve `useAgentChat` for **all** agents (Think and AIChatAgent) and can 
 
 ### Low priority
 
-| Issue                           | Description                                                                                                                                          | Reference                                                                                 |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| **`addToolOutput` naming**      | Align with AI SDK's `addToolResult` or clearly document distinction.                                                                                 | [chat-api.md §C6](./chat-api.md#issue-c6-addtooloutput-vs-addtoolresult-naming-confusion) |
-| **Remove deprecated options**   | `tools`, `experimental_automaticToolResolution`, `toolsRequiringConfirmation`, `autoSendAfterAllConfirmationsResolved` — plan major version removal. | [chat-api.md §X1](./chat-api.md#issue-x1-deprecated-options-accumulating)                 |
-| **Remove PartySocket coupling** | Add public `getHttpUrl()` method, remove `@ts-expect-error` internal access.                                                                         |                                                                                           |
+| Issue                         | Description                                                                                                                                          | Reference                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| **`addToolOutput` naming**    | Align with AI SDK's `addToolResult` or clearly document distinction.                                                                                 | [chat-api.md §C6](./chat-api.md#issue-c6-addtooloutput-vs-addtoolresult-naming-confusion) |
+| **Remove deprecated options** | `tools`, `experimental_automaticToolResolution`, `toolsRequiringConfirmation`, `autoSendAfterAllConfirmationsResolved` — plan major version removal. | [chat-api.md §X1](./chat-api.md#issue-x1-deprecated-options-accumulating)                 |
 
 ### Think-specific client opportunities
 
