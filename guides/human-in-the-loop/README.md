@@ -14,13 +14,18 @@ Tools are defined on the server. Use `needsApproval` for tools requiring human c
 
 ```ts
 import { AIChatAgent } from "@cloudflare/ai-chat";
-import { streamText, convertToModelMessages, tool } from "ai";
+import { streamText, convertToModelMessages, isStepCount, tool } from "ai";
+import { createWorkersAI } from "workers-ai-provider";
 import { z } from "zod";
 
 export class HumanInTheLoop extends AIChatAgent {
   async onChatMessage() {
+    const workersai = createWorkersAI({ binding: this.env.AI });
+
     const result = streamText({
-      model: openai("gpt-4o"),
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017", {
+        sessionAffinity: this.sessionAffinity
+      }),
       messages: await convertToModelMessages(this.messages),
       tools: {
         // Requires approval -- needsApproval: true
@@ -44,7 +49,7 @@ export class HumanInTheLoop extends AIChatAgent {
           execute: async ({ location }) => `${location} news: all good!`
         })
       },
-      maxSteps: 5
+      stopWhen: isStepCount(5)
     });
 
     return result.toUIMessageStreamResponse();
