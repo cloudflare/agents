@@ -2886,6 +2886,9 @@ export function chatTurnDefinition(
       )?.[STOPPED_METADATA.field] === true;
     // A reply a tab sent back is a snapshot from before it finished: the
     // stored one stands.
+    // What the host's sanitize hook threw on an incoming message: the
+    // request ends as an error, as a reply whose save fails does.
+    let incomingFailure: string | undefined;
     const incoming = async () => {
       const sent = run.messages ?? [];
       // A tab's messages answer the server's tool calls; they do not make
@@ -2917,9 +2920,15 @@ export function chatTurnDefinition(
         ) {
           continue;
         }
-        await session.upsertMessage(
-          (host.hooks?.sanitizeForPersistence?.(message) ?? message) as never
-        );
+        let stored: UIMessage;
+        try {
+          stored = host.hooks?.sanitizeForPersistence?.(message) ?? message;
+        } catch (error) {
+          incomingFailure =
+            error instanceof Error ? error.message : String(error);
+          return;
+        }
+        await session.upsertMessage(stored as never);
       }
     };
     if ((run.messages ?? []).length > 0) {
@@ -2930,6 +2939,9 @@ export function chatTurnDefinition(
         turnAttributes,
         incoming
       );
+    }
+    if (incomingFailure !== undefined) {
+      return report({ requestId, status: "error", error: incomingFailure });
     }
     // The run ends aborted, as a stop of a running turn does.
     // Its tab was told it ended when it was stopped.
