@@ -1,7 +1,7 @@
 /**
- * E2E test harness: spawn `wrangler dev --local` once, share across tests.
+ * E2E test harness: start the dev server once, share across tests.
  *
- * Boot is slow (~30s — docker container, miniflare setup). We keep wrangler
+ * Boot is slow (~30s — docker container, miniflare setup). We keep it
  * running for the whole vitest process and tear it down on shutdown.
  *
  * Tests talk to it over HTTP as gh-app would over the service binding, so the
@@ -20,16 +20,16 @@ export const BASE_URL = `http://127.0.0.1:${PORT}`;
 let proc: ChildProcess | null = null;
 const output: string[] = [];
 
-export function wranglerOutput(): string {
+export function devServerOutput(): string {
   return output.join("");
 }
 
-/** Spawn wrangler dev with .env loaded. Resolves when the server is reachable. */
-export async function startWrangler(): Promise<void> {
+/** Spawn the dev server with .env loaded. Resolves when the server is reachable. */
+export async function startDevServer(): Promise<void> {
   if (proc) return;
 
   // If a previous run left a server on the port (e.g. an interactive
-  // `wrangler dev` in another terminal), reuse it instead of crashing.
+  // `cf dev` in another terminal), reuse it instead of crashing.
   if (await isUp()) return;
 
   const env = { ...process.env };
@@ -47,28 +47,22 @@ export async function startWrangler(): Promise<void> {
     }
   }
 
-  // Build assets and seed the real local R2 binding before workerd starts.
-  execFileSync("pnpm", ["build:client"], {
-    cwd: resolve(process.cwd()),
-    env,
-    stdio: "pipe"
-  });
+  // Seed the real local R2 binding before workerd starts.
   seedLocalSkills(env);
 
   const args = [
-    "wrangler",
     "dev",
     "--config",
-    "tests-e2e/wrangler.jsonc",
-    "--local",
+    "tests-e2e/vite.config.ts",
     "--port",
     String(PORT),
-    "--ip",
-    "127.0.0.1",
-    "--inspector-port",
-    "0"
+    "--strictPort",
+    "--host",
+    "127.0.0.1"
   ];
-  proc = spawn("npx", args, {
+  // Vite itself, not `cf dev`: cf starts it in a process group of its own,
+  // which the group kill in stopDevServer() would miss.
+  proc = spawn("node_modules/.bin/vite", args, {
     env,
     stdio: ["ignore", "pipe", "pipe"],
     cwd: resolve(process.cwd()),
@@ -82,18 +76,18 @@ export async function startWrangler(): Promise<void> {
   const deadline = Date.now() + 180_000; // cold docker build can take a while
   while (Date.now() < deadline) {
     if (!proc || proc.exitCode !== null) {
-      throw new Error("wrangler exited during startup:\n" + wranglerOutput());
+      throw new Error(
+        "dev server exited during startup:\n" + devServerOutput()
+      );
     }
     if (await isUp()) return;
     await sleep(1000);
   }
-  await stopWrangler();
-  throw new Error(
-    "wrangler dev failed to come up in time\n" + wranglerOutput()
-  );
+  await stopDevServer();
+  throw new Error("dev server failed to come up in time\n" + devServerOutput());
 }
 
-export async function stopWrangler(): Promise<void> {
+export async function stopDevServer(): Promise<void> {
   if (!proc) return;
   const p = proc;
   proc = null;
@@ -140,16 +134,18 @@ function seedLocalSkills(env: NodeJS.ProcessEnv): void {
       "pnpm",
       [
         "exec",
-        "wrangler",
+        "cf",
         "r2",
-        "object",
+        "objects",
         "put",
-        `agent-think-skills/.agents/skills/${entry.name}/SKILL.md`,
+        `.agents/skills/${entry.name}/SKILL.md`,
+        "--bucket-name",
+        "agent-think-skills",
         "--file",
         file,
         "--local",
-        "--config",
-        "tests-e2e/wrangler.jsonc"
+        "--persist-to",
+        "tests-e2e/.cloudflare/state"
       ],
       { cwd: root, env, stdio: "pipe" }
     );
