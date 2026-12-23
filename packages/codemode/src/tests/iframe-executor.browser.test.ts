@@ -205,6 +205,7 @@ describe("IframeSandboxExecutor", () => {
       ["throw null", "null"],
       ["throw undefined", "undefined"],
       ["await Promise.reject()", "undefined"],
+      ['throw { message: "Task not found" }', "Task not found"],
       ["throw Object.create(null)", "Unserializable error thrown"],
       [
         'throw { toString() { throw new Error("no string"); } }',
