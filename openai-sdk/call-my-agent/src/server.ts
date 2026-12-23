@@ -53,7 +53,7 @@ export default {
 <Response>
     <Say>O.K. you can start talking!</Say>
     <Connect>
-        <Stream url="wss://call-my-agent.threepointone.workers.dev/agents/my-agent/123/media-stream" />
+        <Stream url="wss://${url.host}/agents/my-agent/123/media-stream" />
     </Connect>
 </Response>`.trim();
       return new Response(twimlResponse, {
