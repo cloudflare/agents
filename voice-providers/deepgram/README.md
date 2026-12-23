@@ -37,25 +37,26 @@ The client receives `transcript_interim` messages in real time, which can be dis
 
 ## Options
 
-| Option          | Default      | Description                                                    |
-| --------------- | ------------ | -------------------------------------------------------------- |
-| `apiKey`        | (required)   | Deepgram API key                                               |
-| `model`         | `"nova-3"`   | Deepgram model                                                 |
-| `language`      | `"en"`       | Language code (e.g. `"en"`, `"es"`, `"fr"`)                    |
-| `smartFormat`   | `true`       | Enable smart formatting (numbers, dates, currency)             |
-| `punctuate`     | `true`       | Enable automatic punctuation                                   |
-| `fillerWords`   | `false`      | Include filler words (um, uh) in transcripts                   |
-| `endpointingMs` | `300`        | Silence duration in ms before finalizing an utterance          |
-| `encoding`      | `"linear16"` | Audio encoding. Must match the voice pipeline (16-bit PCM).    |
-| `sampleRate`    | `16000`      | Sample rate in Hz. Must match the voice pipeline (16kHz).      |
-| `channels`      | `1`          | Number of audio channels. Must match the voice pipeline (mono) |
+| Option           | Default                                                            | Description                                                                                 |
+| ---------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `apiKey`         | (required)                                                         | Deepgram API key                                                                            |
+| `model`          | `"nova-3"`                                                         | Deepgram model                                                                              |
+| `language`       | `"en"`                                                             | Language code (e.g. `"en"`, `"es"`, `"fr"`)                                                 |
+| `smartFormat`    | `true`                                                             | Enable smart formatting (numbers, dates, currency)                                          |
+| `punctuate`      | `true`                                                             | Enable automatic punctuation                                                                |
+| `fillerWords`    | `false`                                                            | Include filler words (um, uh) in transcripts                                                |
+| `endpointingMs`  | `300`                                                              | Silence duration in ms before finalizing an utterance                                       |
+| `utteranceEndMs` | The larger of `1000` and `endpointingMs`; not sent if above `5000` | Gap in ms (1000 to 5000) after the last finalized word before Deepgram sends `UtteranceEnd` |
+| `encoding`       | `"linear16"`                                                       | Audio encoding. Must match the voice pipeline (16-bit PCM).                                 |
+| `sampleRate`     | `16000`                                                            | Sample rate in Hz. Must match the voice pipeline (16kHz).                                   |
+| `channels`       | `1`                                                                | Number of audio channels. Must match the voice pipeline (mono)                              |
 
 ## How it works
 
 1. When the call starts, a WebSocket session is opened to Deepgram
 2. All audio chunks are forwarded to Deepgram continuously via `feed()`
 3. Deepgram sends back interim and final transcript segments
-4. When Deepgram detects an utterance boundary (`speech_final`), the complete transcript is emitted via `onUtterance`
+4. When Deepgram detects an utterance boundary (`speech_final`), the complete transcript is emitted via `onUtterance`. If finalized words never get `speech_final`, Deepgram's `UtteranceEnd` message flushes them as an utterance instead, so they are not merged into the next turn
 5. The pipeline runs `onTurn()` with the stable transcript
 
 ## Without a Deepgram key
