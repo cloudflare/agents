@@ -203,7 +203,7 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
-      AI: bindings.ai(),
+      AI: bindings.ai({ dev: { remote: true } }),
       MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
     }
   }
