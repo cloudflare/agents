@@ -465,6 +465,84 @@ describe("WorkersAINova3STT", () => {
     expect(utterances).toEqual(["late message"]);
   });
 
+  it("flushes finalized segments on UtteranceEnd when speech_final never arrives", async () => {
+    const ai = new MockAi();
+    const utterances: string[] = [];
+
+    new WorkersAINova3STT(ai).createSession({
+      onUtterance: (text) => utterances.push(text)
+    });
+
+    const socket = await waitForConnect(ai);
+    expect(ai.calls[0]?.input.utterance_end_ms).toBe("1000");
+
+    const result = (transcript: string) =>
+      JSON.stringify({
+        type: "Results",
+        is_final: true,
+        speech_final: false,
+        channel: { alternatives: [{ transcript }] }
+      });
+
+    socket.message(result("hello there"));
+    socket.message(result("how are you"));
+    expect(utterances).toEqual([]);
+
+    socket.message(JSON.stringify({ type: "UtteranceEnd", last_word_end: -1 }));
+    expect(utterances).toEqual([]);
+
+    socket.message(
+      JSON.stringify({ type: "UtteranceEnd", last_word_end: 2.5 })
+    );
+    expect(utterances).toEqual(["hello there how are you"]);
+
+    socket.message(result("next turn"));
+    socket.message(JSON.stringify({ type: "UtteranceEnd", last_word_end: 4 }));
+    expect(utterances).toEqual(["hello there how are you", "next turn"]);
+  });
+
+  it("emits nothing on UtteranceEnd when no finalized segments are buffered", async () => {
+    const ai = new MockAi();
+    const utterances: string[] = [];
+
+    new WorkersAINova3STT(ai).createSession({
+      onUtterance: (text) => utterances.push(text)
+    });
+
+    const socket = await waitForConnect(ai);
+    socket.message(
+      JSON.stringify({ type: "UtteranceEnd", last_word_end: 2.5 })
+    );
+
+    expect(utterances).toEqual([]);
+  });
+
+  it("emits once when speech_final is followed by UtteranceEnd", async () => {
+    const ai = new MockAi();
+    const utterances: string[] = [];
+
+    new WorkersAINova3STT(ai).createSession({
+      onUtterance: (text) => utterances.push(text)
+    });
+
+    const socket = await waitForConnect(ai);
+    const result = (transcript: string, speechFinal: boolean) =>
+      JSON.stringify({
+        type: "Results",
+        is_final: true,
+        speech_final: speechFinal,
+        channel: { alternatives: [{ transcript }] }
+      });
+
+    socket.message(result("book a flight", false));
+    socket.message(result("to Boston", true));
+    socket.message(
+      JSON.stringify({ type: "UtteranceEnd", last_word_end: 2.5 })
+    );
+
+    expect(utterances).toEqual(["book a flight to Boston"]);
+  });
+
   it("forwards the full keyterms array to ai.run", async () => {
     const ai = new MockAi();
     const keyterms = ["BrokerBot", "SkySlope", "MLS", "CMA", "BPO"];

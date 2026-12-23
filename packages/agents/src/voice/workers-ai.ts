@@ -527,6 +527,8 @@ interface Nova3Result {
   };
   is_final?: boolean;
   speech_final?: boolean;
+  /** On `UtteranceEnd` messages: end time of the last word, or -1. */
+  last_word_end?: number;
 }
 
 /**
@@ -535,6 +537,8 @@ interface Nova3Result {
  * Uses Nova 3's endpointing and VAD events to detect utterance
  * boundaries. When a result arrives with `speech_final: true`,
  * the accumulated finalized segments are emitted as an utterance.
+ * An `UtteranceEnd` message flushes any finalized segments that
+ * never got `speech_final`.
  */
 class Nova3Session implements TranscriberSession {
   #onInterim: ((text: string) => void) | undefined;
@@ -749,6 +753,16 @@ class Nova3Session implements TranscriberSession {
               ? this.#finalizedSegments.join(" ") + " " + transcript
               : transcript;
           this.#onInterim?.(display);
+        }
+      }
+
+      if (data.type === "UtteranceEnd") {
+        if (data.last_word_end !== -1) {
+          const fullTranscript = this.#finalizedSegments.join(" ").trim();
+          this.#finalizedSegments = [];
+          if (fullTranscript) {
+            this.#onUtterance?.(fullTranscript);
+          }
         }
       }
     } catch {
