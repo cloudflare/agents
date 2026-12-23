@@ -7,7 +7,7 @@ description: >-
   built against. If so, it moves the repository to it, adapts our code, docs
   and examples to every upstream change that affects them, runs the checks and
   opens one pull request. Silent when we are already on the latest release.
-model: anthropic/claude-opus-5-5
+model: anthropic/claude-opus-5-6
 trigger:
   event: github.schedule
   cron: 0 9 * * 1-5

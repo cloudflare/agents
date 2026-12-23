@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/resolved-check/TASK.md
 # Task: resolved-check
-# Bundle: sha256:571c07922c47a9d15a506921ce7f982d3db651c39560cca12eb5f84b7bf7c56f
+# Bundle: sha256:942dacdb73edce1298f6319b4aea86cbb00a551bb2653413208489bc68d95bdf
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Resolved check"
@@ -40,5 +40,5 @@ jobs:
       task-id: "resolved-check"
       task-name: "Resolved check"
       task-source: ".gardener/tasks/resolved-check/TASK.md"
-      task-bundle-hash: 571c07922c47a9d15a506921ce7f982d3db651c39560cca12eb5f84b7bf7c56f
+      task-bundle-hash: 942dacdb73edce1298f6319b4aea86cbb00a551bb2653413208489bc68d95bdf
       plan-timeout-minutes: 70
