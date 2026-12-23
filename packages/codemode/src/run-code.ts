@@ -25,23 +25,51 @@ export async function runCode({
   );
 
   if (executeResult.error !== undefined) {
-    // The error and the console output share one budget. The error gets at most
-    // half, so a huge one (a thrown response body) leaves room for the logs.
-    const error = truncateResponse(executeResult.error, {
-      maxChars: MAX_MODEL_OUTPUT_CHARS / 2
-    });
-    const logCtx = executeResult.logs?.length
-      ? `\n\nConsole output:\n${truncateResponse(
-          executeResult.logs.join("\n"),
-          { maxChars: MAX_MODEL_OUTPUT_CHARS - error.length }
-        )}`
-      : "";
-    throw new Error(`Code execution failed: ${error}${logCtx}`);
+    throw new Error(
+      failureMessage(
+        executeResult.error,
+        executeResult.logs?.length ? executeResult.logs.join("\n") : undefined
+      )
+    );
   }
 
   return executeResult.logs?.length
     ? { result: executeResult.result, logs: executeResult.logs }
     : { result: executeResult.result };
+}
+
+function formatFailure(error: string, logs: string | undefined): string {
+  const logCtx = logs === undefined ? "" : `\n\nConsole output:\n${logs}`;
+  return `Code execution failed: ${error}${logCtx}`;
+}
+
+/** Truncate `text` so the result, notice included, is at most `room` chars. */
+function fitText(text: string, room: number): string {
+  if (text.length <= room) return text;
+  // The notice depends only on the input's length: measure it, then make room.
+  const notice = truncateResponse(text, { maxChars: 0 }).length;
+  return truncateResponse(text, { maxChars: Math.max(0, room - notice) });
+}
+
+/**
+ * The failure message for the model: the error and the console output share
+ * one budget. A message that fits is kept whole. Otherwise the error gets at
+ * least half the room, so a huge one (a thrown response body) leaves room for
+ * the logs.
+ */
+function failureMessage(error: string, logs: string | undefined): string {
+  const whole = formatFailure(error, logs);
+  if (whole.length <= MAX_MODEL_OUTPUT_CHARS) return whole;
+  // What is left for the error and the logs once the labels are in.
+  const room =
+    MAX_MODEL_OUTPUT_CHARS -
+    formatFailure("", logs === undefined ? undefined : "").length;
+  if (logs === undefined) return formatFailure(fitText(error, room), logs);
+  const fittedError = fitText(
+    error,
+    Math.max(Math.floor(room / 2), room - logs.length)
+  );
+  return formatFailure(fittedError, fitText(logs, room - fittedError.length));
 }
 
 /**

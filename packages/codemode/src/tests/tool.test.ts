@@ -617,6 +617,47 @@ describe("createCodeTool output cap", () => {
     expect(message).toMatch(/^Code execution failed: E+\n\n--- TRUNCATED ---/);
     expect(message).toContain("Console output:\nseen\nA");
   });
+
+  async function failureMessage(error: string, logs: string[]) {
+    const { executor } = createMockExecutor({ result: undefined, error, logs });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const err = await Promise.resolve(
+      t.execute?.(
+        { code: "async () => 1" },
+        {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+      )
+    ).catch((e: Error) => e);
+    return (err as Error).message;
+  }
+
+  it("keeps a failure message that already fits the budget whole", async () => {
+    const error = "E".repeat(12_001);
+    const logs = ["A".repeat(11_900)];
+    const message = await failureMessage(error, logs);
+    expect(message).toBe(
+      `Code execution failed: ${error}\n\nConsole output:\n${logs[0]}`
+    );
+    expect(message.length).toBeLessThanOrEqual(24_000);
+  });
+
+  it("keeps a truncated failure message within the budget", async () => {
+    const message = await failureMessage("E".repeat(200_000), [
+      "A".repeat(200_000)
+    ]);
+    expect(message.length).toBeLessThanOrEqual(24_000);
+    expect(message).toMatch(/^Code execution failed: E+\n\n--- TRUNCATED ---/);
+    expect(message).toContain("Console output:\nA");
+    expect(message.match(/--- TRUNCATED ---/g)).toHaveLength(2);
+  });
 });
 
 describe("createCodeTool output cap with no return value", () => {
