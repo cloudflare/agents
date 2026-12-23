@@ -1,19 +1,20 @@
 import { defineConfig } from "@playwright/test";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cfDevWebServer } from "../../../scripts/e2e/cf-dev";
 
 /**
  * Workers-AI ai-chat e2e suite — exercises real model streaming, server-side
  * tool calls, client tools and the onChatResponse hook against a live model.
  *
  * Split out from the deterministic suite (`playwright.config.ts`) because it
- * requires the remote `ai` binding (`wrangler.jsonc`) and a healthy connection
- * to the Workers AI edge. Real-model latency/flakiness is bounded here by a hard
+ * requires the remote `AI` binding (`fixtures/playwright` in mode `live`) and a
+ * healthy connection to the Workers AI edge. Real-model latency/flakiness is bounded here by a hard
  * `globalTimeout` so this job can never silently run to the CI 30-minute cancel.
  */
 const PORT = 8798;
 const e2eDir = dirname(fileURLToPath(import.meta.url));
-const configPath = join(e2eDir, "wrangler.jsonc");
+const fixtureDir = join(e2eDir, "../fixtures/playwright");
 
 export default defineConfig({
   testDir: e2eDir,
@@ -37,9 +38,9 @@ export default defineConfig({
     baseURL: `http://localhost:${PORT}`
   },
   webServer: {
-    command: `lsof -ti tcp:${PORT} | xargs kill -9 2>/dev/null; npx wrangler dev --config ${configPath} --port ${PORT} --inspector-port 0`,
-    // Wait for the worker to actually serve — i.e. once the remote `ai`
-    // connection is established and `wrangler dev` is past
+    ...cfDevWebServer({ fixtureDir, port: PORT, mode: "live" }),
+    // Wait for the worker to actually serve — i.e. once the remote `AI`
+    // connection is established and `cf dev` is past
     // "Establishing remote connection...". A port-only check would race ahead
     // and every spec would fail with a WebSocket error.
     url: `http://localhost:${PORT}/__health`,

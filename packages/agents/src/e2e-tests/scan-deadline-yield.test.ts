@@ -9,29 +9,14 @@
  * alarm. Across passes every fiber is eventually recovered with no starvation.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  type Harness,
-  callAgentByPath,
-  killProcess,
-  killProcessOnPort,
-  sleep,
-  startWrangler,
-  waitForPortFree,
-  waitForReady
-} from "./recovery-helpers";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { callAgentByPath } from "./recovery-helpers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18821;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-scan");
-const harness: Harness = {
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  port: PORT,
-  persistDir: PERSIST_DIR
-};
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18821
+});
 
 const AGENT_NAME = "scan-deadline-e2e";
 const AGENT_PATH = `/agents/scan-deadline-agent/${AGENT_NAME}`;
@@ -46,57 +31,22 @@ type ScanStatus = {
 
 async function getStatus(): Promise<ScanStatus> {
   return (await callAgentByPath(
-    harness,
+    server,
     AGENT_PATH,
     "getScanStatus"
   )) as ScanStatus;
 }
 
 describe("scan-deadline yield e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  async function startAndWait(): Promise<ChildProcess> {
-    const proc = startWrangler(harness);
-    await waitForReady(harness);
-    return proc;
-  }
-
-  async function killAndRestart(): Promise<ChildProcess> {
-    if (wrangler) await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree(harness);
-    const proc = startWrangler(harness);
-    await waitForReady(harness);
-    return proc;
-  }
+  afterEach(() => server.clean());
 
   it("yields partway through a large batch then eventually recovers every fiber", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     // Start many long-running unmanaged fibers and let them checkpoint.
-    await callAgentByPath(harness, AGENT_PATH, "startManyFibers", [
+    await callAgentByPath(server, AGENT_PATH, "startManyFibers", [
       FIBER_COUNT,
       30
     ]);
@@ -106,7 +56,7 @@ describe("scan-deadline yield e2e", () => {
     expect(before.runCount).toBe(FIBER_COUNT);
     expect(before.hookCount).toBe(0);
 
-    wrangler = await killAndRestart();
+    await server.restart();
 
     // Poll until every orphan is recovered. Track whether the scan ever
     // yielded (scan_deadline_exceeded) — proof that one pass did not drain

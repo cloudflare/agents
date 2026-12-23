@@ -2,3 +2,8 @@ node_modules
 dist
 .wrangler
 .astro
+# Fixture Workers are workspace packages only so that `cf dev` starts in them.
+# To Nx they are files of the package they test: a change to one affects that
+# package and its cached `test`.
+packages/*/fixtures/*/package.json
+nightly/fixtures/*/package.json

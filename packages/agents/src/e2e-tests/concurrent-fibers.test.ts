@@ -8,29 +8,14 @@
  * terminal state.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  type Harness,
-  callAgentByPath,
-  killProcess,
-  killProcessOnPort,
-  sleep,
-  startWrangler,
-  waitForPortFree,
-  waitForReady
-} from "./recovery-helpers";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { callAgentByPath } from "./recovery-helpers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18822;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-concurrent");
-const harness: Harness = {
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  port: PORT,
-  persistDir: PERSIST_DIR
-};
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18822
+});
 
 const AGENT_NAME = "concurrent-fibers-e2e";
 const AGENT_PATH = `/agents/concurrent-fiber-agent/${AGENT_NAME}`;
@@ -51,62 +36,27 @@ type Inspection = {
 
 async function getStatus(): Promise<ConcurrentStatus> {
   return (await callAgentByPath(
-    harness,
+    server,
     AGENT_PATH,
     "getConcurrentStatus"
   )) as ConcurrentStatus;
 }
 
 async function getManagedKeyStatus(key: string): Promise<Inspection> {
-  return (await callAgentByPath(harness, AGENT_PATH, "getManagedKeyStatus", [
+  return (await callAgentByPath(server, AGENT_PATH, "getManagedKeyStatus", [
     key
   ])) as Inspection;
 }
 
 describe("concurrent fiber recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  async function startAndWait(): Promise<ChildProcess> {
-    const proc = startWrangler(harness);
-    await waitForReady(harness);
-    return proc;
-  }
-
-  async function killAndRestart(): Promise<ChildProcess> {
-    if (wrangler) await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree(harness);
-    const proc = startWrangler(harness);
-    await waitForReady(harness);
-    return proc;
-  }
+  afterEach(() => server.clean());
 
   it("recovers every one of N concurrent fibers after a process kill", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
-    await callAgentByPath(harness, AGENT_PATH, "startConcurrentFibers", [
+    await callAgentByPath(server, AGENT_PATH, "startConcurrentFibers", [
       UNMANAGED_COUNT,
       MANAGED_COUNT,
       30
@@ -117,7 +67,7 @@ describe("concurrent fiber recovery e2e", () => {
     expect(before.runCount).toBe(TOTAL);
     expect(before.hookCount).toBe(0);
 
-    wrangler = await killAndRestart();
+    await server.restart();
 
     let fullyRecovered = false;
     for (let i = 0; i < 60; i++) {

@@ -1,18 +1,15 @@
 // Global setups for the two harness suites: each deploys its own harness's
-// Worker (`wrangler.<kind>.jsonc`) under a unique name and deletes it
+// Worker (`fixtures/harness-<kind>`) under a unique name and deletes it
 // afterwards.
 
-import path from "node:path";
 import type { TestProject } from "vitest/node";
-import { deploy, remove, workerName } from "../shared/deploy";
+import { deploy, fixture, remove, workerName } from "../shared/deploy";
 
 declare module "vitest" {
   export interface ProvidedContext {
     probeName: string;
   }
 }
-
-const DIR = import.meta.dirname;
 
 export type Kind = "pi" | "opencode";
 
@@ -23,11 +20,11 @@ export function deployHarness(
   build: string
 ) {
   return deploy({
-    config: path.join(DIR, `wrangler.${kind}.jsonc`),
-    cwd: DIR,
+    dir: fixture(`harness-${kind}`),
     name,
     key,
-    build
+    build,
+    resetBusyObjects: true
   });
 }
 
@@ -40,11 +37,11 @@ export async function setup(project: TestProject, kind: Kind) {
     project.provide("probeName", name);
   } catch (e) {
     try {
-      remove(name, DIR);
+      remove(name, fixture(`harness-${kind}`));
     } catch {
       // never deployed
     }
     throw e;
   }
-  return () => remove(name, DIR);
+  return () => remove(name, fixture(`harness-${kind}`));
 }

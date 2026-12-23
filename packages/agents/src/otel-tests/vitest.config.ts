@@ -7,6 +7,6 @@ export default defineConfig({
     environment: "node",
     include: [path.join(import.meta.dirname, "*.test.ts")],
     testTimeout: 60_000,
-    hookTimeout: 300_000
+    hookTimeout: 90_000
   }
 });

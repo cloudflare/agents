@@ -2,7 +2,7 @@
  * E2E test: durable-pause action approval survives a deploy and resumes with no
  * live connection (actions RFC Step 5).
  *
- * Drives the full path inside a real `wrangler dev` runtime:
+ * Drives the full path inside a real `cf dev` runtime:
  *  1. a chat turn calls a `kind: "durable-pause"` action, which parks a row in
  *     a decision run and ends the turn
  *  2. a real SIGKILL + restart proves the pending row + its approval descriptor
@@ -11,108 +11,22 @@
  *     the connection-independent continuation drives the model to completion
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18814
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18814;
-const AGENT_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "think-action-pause-recovery-e2-e-agent";
-const PERSIST_DIR = path.join(
-  __dirname,
-  ".wrangler-think-action-pause-e2e-state"
-);
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 30, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
 
 async function callAgent(
   agentName: string,
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${agentName}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${agentName}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -179,35 +93,14 @@ async function pollUntil<T>(
 }
 
 describe("Think durable-pause action recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("parks across a deploy and resumes on approve with no open connection", async () => {
     const agent = "action-pause-deploy";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     // 1. A chat turn calls the durable-pause action, which parks and ends.
     const turn = (await callAgent(agent, "startActionPauseTurn", [
@@ -241,7 +134,7 @@ describe("Think durable-pause action recovery e2e", () => {
     });
 
     // 2. Real deploy churn: SIGKILL + restart with the same persist dir.
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     // The pending row + descriptor survived the deploy (rebuilt from the store).
     const survived = (await callAgent(agent, "firstPendingJson")) as

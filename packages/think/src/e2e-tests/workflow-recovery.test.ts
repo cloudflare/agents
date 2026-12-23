@@ -12,108 +12,25 @@
  *     structured output via the workflow-notification drain replay
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18813
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18813;
-const AGENT_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "think-workflow-recovery-e2-e-agent";
 const GREETING = "hello from a recovered workflow turn";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-think-workflow-e2e-state");
 
 type WorkflowView = { status: string; output: unknown; error: string | null };
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 30, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
 
 async function callAgent(
   agentName: string,
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${agentName}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${agentName}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -180,35 +97,14 @@ async function pollUntil<T>(
 }
 
 describe("Think workflow-turn recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("completes a structured workflow turn and drains the notification (happy path)", async () => {
     const agent = "workflow-happy";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     const id = (await callAgent(agent, "startGreetingWorkflow")) as string;
 
@@ -238,8 +134,7 @@ describe("Think workflow-turn recovery e2e", () => {
   it("completes a workflow whose structured turn was interrupted mid-stream (#1727)", async () => {
     const agent = "workflow-recovery";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     const id = (await callAgent(agent, "startGreetingWorkflow")) as string;
 
@@ -257,7 +152,7 @@ describe("Think workflow-turn recovery e2e", () => {
     expect(beforeKill.emitted).toBeLessThan(beforeKill.total);
 
     // Kill mid-stream and restart with the same persist dir.
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     // The kill lands inside the final-answer tool input, so recovery re-runs
     // the turn with the structured-output tool armed, and the drain delivers

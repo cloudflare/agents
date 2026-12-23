@@ -2,7 +2,7 @@
  * E2E test: a crash-left `pending` action ledger row is reclaimed and re-run by
  * a later invocation across a real deploy (actions RFC pending-retry lease).
  *
- * Drives the full path inside a real `wrangler dev` runtime:
+ * Drives the full path inside a real `cf dev` runtime:
  *  1. seed the crash artifact — a stale `pending` `cf_think_action_ledger` row
  *     for an explicit-key action (exactly what a crashed mid-execute leaves)
  *  2. a real SIGKILL + restart proves the durable row survives the deploy
@@ -11,108 +11,22 @@
  *     exactly once — never stuck behind a permanent `ActionPendingError`
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18815
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18815;
-const AGENT_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "think-action-ledger-recovery-e2-e-agent";
-const PERSIST_DIR = path.join(
-  __dirname,
-  ".wrangler-think-action-ledger-e2e-state"
-);
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 30, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
 
 async function callAgent(
   agentName: string,
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${agentName}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${agentName}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -181,36 +95,15 @@ async function pollUntil<T>(
 type LedgerRow = { key: string; status: string; updated_at: number };
 
 describe("Think action ledger pending-retry recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("reclaims a crash-left pending ledger row after a restart", async () => {
     const agent = "action-ledger-deploy";
     const ledgerKey = "action:slowAction:ledger-recovery-key";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     // 1. Seed the crash artifact: a stale `pending` ledger row for the
     //    explicit-key action, and confirm the side effect has not run.
@@ -221,7 +114,7 @@ describe("Think action ledger pending-retry recovery e2e", () => {
 
     // 2. Real deploy churn: SIGKILL + restart with the same persist dir. The
     //    pending row survives (rebuilt from the durable store on cold start).
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     const survived = (await callAgent(agent, "listLedgerRows")) as LedgerRow[];
     expect(survived).toMatchObject([{ key: ledgerKey, status: "pending" }]);

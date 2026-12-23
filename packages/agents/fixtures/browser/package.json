@@ -1,0 +1,13 @@
+{
+  "name": "@cloudflare/agents-fixture-agents-browser",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "dependencies": {
+    "agents": "*"
+  },
+  "devDependencies": {
+    "cf": "1.3.0",
+    "wrangler": "^4.176.2"
+  }
+}

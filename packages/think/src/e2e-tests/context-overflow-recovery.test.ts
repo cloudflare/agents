@@ -1,7 +1,7 @@
 /**
  * E2E test: Think context-overflow compaction recovery (in-process; no kills).
  *
- * Runs the agent inside a real `wrangler dev` Workers runtime and drives a chat
+ * Runs the agent inside a real `cf dev` Workers runtime and drives a chat
  * turn via a `@callable` RPC. A mock model surfaces an in-stream provider
  * context-overflow error; Think's opt-in `contextOverflow` recovery:
  *  - REACTIVE recover: compact + retry, the retry succeeds, final answer present.
@@ -14,21 +14,15 @@
  * this exercises the full recovery path quickly and reliably.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18810
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18810;
-const AGENT_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "think-context-overflow-e2-e-agent";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-think-overflow-e2e-state");
 
 type OverflowChatOutcome = {
   done: boolean;
@@ -41,68 +35,12 @@ type OverflowChatOutcome = {
   errorClassification: string | null;
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
 async function callAgent(
   agentName: string,
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${agentName}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${agentName}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -142,31 +80,12 @@ async function callAgent(
 }
 
 describe("Think context-overflow recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
-
   beforeEach(async () => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.clean();
+    await server.start();
   });
 
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("reactive: compacts and retries an overflowing turn to a successful answer", async () => {
     const outcome = (await callAgent(

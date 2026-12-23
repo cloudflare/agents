@@ -8,7 +8,11 @@ packages:
   - "!examples/next/tools"
   - "examples/next/tools/*"
   - "packages/*"
+  # Workers that the e2e suites run. Each is a package of its own because
+  # `cf dev` starts only in a folder whose package.json declares Wrangler.
+  - "packages/*/fixtures/*"
   - "nightly"
+  - "nightly/fixtures/*"
   - "voice-providers/*"
   - "guides/*"
   - "openai-sdk/*"

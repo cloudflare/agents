@@ -1,36 +1,27 @@
 /**
  * E2E test: Think chat recovery after process eviction.
  *
- * 1. Start wrangler dev with ThinkRecoveryE2EAgent
+ * 1. Start `cf dev` with ThinkRecoveryE2EAgent
  * 2. Send a chat message via WebSocket (starts a slow stream inside runFiber)
  * 3. Kill the process mid-stream (SIGKILL — simulates real DO eviction)
- * 4. Restart wrangler with the same persist directory
+ * 4. Restart it with the same persist directory
  * 5. Verify: onChatRecovery fired, partial text persisted, fiber row cleaned up
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-// Disable happy-eyeballs dual-stack racing. When a probe `fetch`/WebSocket
-// connects to a server that is mid-SIGKILL/restart, the abandoned racing socket
-// can throw a connect-time `setTypeOfService` EINVAL that surfaces as an
-// unhandled error and fails an otherwise-green chaos run.
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18797
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18797;
-const AGENT_URL = `http://localhost:${PORT}`;
 const AGENT_NAME = "think-recovery-e2e";
 const AGENT_SLUG = "think-recovery-e2-e-agent";
 const HELPER_PARENT_NAME = "think-helper-recovery-e2e";
 const HELPER_PARENT_SLUG = "think-recovery-helper-parent";
 const HELPER_NAME = "helper-recovery-e2e";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-think-recovery-e2e-state");
+
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
 
@@ -51,89 +42,12 @@ type AgentToolRunStatus = {
   error: string | null;
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 30, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
-
 async function callAgentByPath(
   path: string,
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}${path}`;
+  const url = `${server.url}${path}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -254,7 +168,7 @@ async function waitForAgentToolRun(
 function sendChatMessageAndWaitForDone(
   userMessage: string
 ): Promise<Record<string, unknown>> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -305,7 +219,7 @@ function sendChatMessageAndWaitForDone(
 }
 
 function sendChatMessage(userMessage: string): Promise<void> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -351,34 +265,13 @@ function sendChatMessage(userMessage: string): Promise<void> {
 }
 
 describe("Think chat recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("should recover chat after process kill via persisted alarm", async () => {
-    // 1. Start wrangler
-    wrangler = startWrangler();
-    await waitForReady();
+    // 1. Start the server
+    await server.start();
 
     // 2. Send a chat message (starts slow stream inside runFiber)
     await sendChatMessage("Tell me a long story");
@@ -394,16 +287,9 @@ describe("Think chat recovery e2e", () => {
     console.log(`[test] Fiber rows before kill: ${hasFibers}`);
 
     // 4. Kill the process mid-stream
-    console.log("[test] Killing wrangler (SIGKILL)...");
-    await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree();
 
-    // 5. Restart wrangler with the same persist directory
-    console.log("[test] Restarting wrangler...");
-    wrangler = startWrangler();
-    await waitForReady();
-    console.log("[test] Wrangler restarted");
+    // 5. Restart it with the same persist directory
+    await server.restart();
 
     // 6. Wait for alarm to fire and recovery to complete
     let recovered = false;
@@ -457,8 +343,7 @@ describe("Think chat recovery e2e", () => {
   });
 
   it("should still recover after repeated restart churn around an interrupted turn", async () => {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await sendChatMessage("Tell me a long restart story");
     await sleep(6000);
@@ -467,7 +352,7 @@ describe("Think chat recovery e2e", () => {
 
     for (let i = 0; i < 2; i++) {
       console.log(`[test] Restart churn cycle ${i + 1}`);
-      wrangler = await restartWrangler(wrangler);
+      await server.restart();
       // Keep this intentionally short: the test approximates deploy churn where
       // a fresh isolate can be replaced before recovery work settles.
       await sleep(250);
@@ -488,8 +373,7 @@ describe("Think chat recovery e2e", () => {
   });
 
   it("should expose the current post-persist chat request failure surface", async () => {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await callAgent("throwBeforeNextTurn", ["forced beforeTurn failure"]);
 
@@ -523,8 +407,7 @@ describe("Think chat recovery e2e", () => {
   });
 
   it("should recover helper sub-agent chat after process kill via parent alarm", async () => {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await callHelperParent("startHelperChatTurn", [
       HELPER_NAME,
@@ -537,15 +420,7 @@ describe("Think chat recovery e2e", () => {
     console.log(`[test] Helper fiber rows before kill: ${hasFibers}`);
     expect(hasFibers).toBe(true);
 
-    console.log("[test] Killing wrangler (SIGKILL)...");
-    await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree();
-
-    console.log("[test] Restarting wrangler...");
-    wrangler = startWrangler();
-    await waitForReady();
-    console.log("[test] Wrangler restarted");
+    await server.restart();
 
     const status = await waitForHelperRecovery();
 
@@ -567,8 +442,7 @@ describe("Think chat recovery e2e", () => {
   });
 
   it("should re-attach to a still-running child agent-tool run after parent restart and collect its terminal result (#1630)", async () => {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     const runId = `agent-tool-${Date.now()}`;
     await callHelperParent("startHelperAgentToolRun", [
@@ -581,8 +455,7 @@ describe("Think chat recovery e2e", () => {
       (run) => run.status === "starting" || run.status === "running"
     );
 
-    console.log("[test] Killing wrangler with active agent-tool run...");
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     // #1630 progress-keyed re-attach: a deploy that interrupts an in-flight
     // child no longer abandons it as `interrupted`. The parent re-attaches to

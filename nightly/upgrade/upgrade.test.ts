@@ -7,15 +7,21 @@
 // and nothing ran twice.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UIMessage } from "ai";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { deploy, remove, workerName } from "../shared/deploy";
+import { deploy, fixture, remove, workerName } from "../shared/deploy";
 import { MT, Tab, ctl, rid, sleep, user, type Cls } from "../shared/probe";
 
-const DIR = import.meta.dirname;
+const DIR = fixture("upgrade");
 const NAME = workerName("upgrade");
 const KEY = crypto.randomUUID();
 const RELEASE = ["agents", "@cloudflare/ai-chat", "@cloudflare/think"];
@@ -122,6 +128,10 @@ function releaseBuild(): { dir: string; versions: Record<string, string> } {
       execFileSync("npm", ["view", p, "version"], { encoding: "utf8" }).trim()
     ])
   );
+  // cf and wrangler, at the versions this repository deploys with.
+  const { devDependencies } = JSON.parse(
+    readFileSync(path.join(DIR, "package.json"), "utf8")
+  ) as { devDependencies: Record<string, string> };
   writeFileSync(
     path.join(dir, "package.json"),
     JSON.stringify({
@@ -133,7 +143,8 @@ function releaseBuild(): { dir: string; versions: Record<string, string> } {
         zod: "^4.0.0",
         // agents' skills runner imports this optional peer, so a Think app bundles it.
         "just-bash": "^3.0.0"
-      }
+      },
+      devDependencies
     })
   );
   execFileSync(
@@ -141,11 +152,9 @@ function releaseBuild(): { dir: string; versions: Record<string, string> } {
     ["install", "--no-audit", "--no-fund", "--loglevel=error"],
     { cwd: dir, stdio: "ignore" }
   );
-  copyFileSync(path.join(DIR, "worker.ts"), path.join(dir, "worker.ts"));
-  copyFileSync(
-    path.join(DIR, "wrangler.jsonc"),
-    path.join(dir, "wrangler.jsonc")
-  );
+  for (const f of ["worker.ts", "cloudflare.config.ts"]) {
+    copyFileSync(path.join(DIR, f), path.join(dir, f));
+  }
   return { dir, versions };
 }
 
@@ -157,11 +166,11 @@ beforeAll(async () => {
   releaseDir = release.dir;
   console.log("release", release.versions);
   const url = await deploy({
-    config: path.join(release.dir, "wrangler.jsonc"),
-    cwd: release.dir,
+    dir: release.dir,
     name: NAME,
     key: KEY,
     build: "release",
+    resetBusyObjects: true,
     sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
   });
   process.env.PROBE_URL = url;
@@ -232,11 +241,11 @@ beforeAll(async () => {
 
   // This repository's build over it, mid-turn.
   await deploy({
-    config: path.join(DIR, "wrangler.jsonc"),
-    cwd: DIR,
+    dir: DIR,
     name: NAME,
     key: KEY,
     build: "main",
+    resetBusyObjects: true,
     sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
   });
 }, 900_000);
