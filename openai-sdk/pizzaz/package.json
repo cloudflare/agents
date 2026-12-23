@@ -7,7 +7,7 @@
     "start": "cf dev"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "agents": "*",
     "zod": "^4.6.7"
   },

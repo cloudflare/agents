@@ -1950,13 +1950,19 @@ describe("WorkerTransport", () => {
     it("should call replayEventsAfter when Last-Event-ID is provided on GET request", async () => {
       const server = createTestServer();
       let replayWasCalled = false;
+      // The SDK scopes stream IDs to the session before they reach the event
+      // store, so the store must hand back the ID it was given.
+      let storedStreamId: string | undefined;
 
       const eventStore = {
-        storeEvent: vi.fn(async () => "event-id"),
-        getStreamIdForEventId: vi.fn(async () => "_GET_stream"),
+        storeEvent: vi.fn(async (streamId: string) => {
+          storedStreamId = streamId;
+          return `${streamId}_100`;
+        }),
+        getStreamIdForEventId: vi.fn(async () => storedStreamId ?? ""),
         replayEventsAfter: vi.fn(async () => {
           replayWasCalled = true;
-          return "_GET_stream";
+          return storedStreamId ?? "";
         })
       };
 
@@ -1986,13 +1992,32 @@ describe("WorkerTransport", () => {
 
       await transport.handleRequest(initRequest);
 
+      // Open the standalone stream and store an event on it, then drop it
+      const firstGet = await transport.handleRequest(
+        new Request("http://example.com/", {
+          method: "GET",
+          headers: {
+            Accept: "text/event-stream",
+            "mcp-session-id": "test-session"
+          }
+        })
+      );
+      expect(firstGet.status).toBe(200);
+      await transport.send({
+        jsonrpc: "2.0",
+        method: "notifications/message",
+        params: { level: "info", data: "hello" }
+      });
+      expect(storedStreamId).toBeDefined();
+      await firstGet.body?.cancel();
+
       // Reconnect with Last-Event-ID - this should trigger replayEventsAfter
       const reconnectRequest = new Request("http://example.com/", {
         method: "GET",
         headers: {
           Accept: "text/event-stream",
           "mcp-session-id": "test-session",
-          "Last-Event-ID": "_GET_stream_100"
+          "Last-Event-ID": `${storedStreamId}_100`
         }
       });
 
@@ -2002,7 +2027,7 @@ describe("WorkerTransport", () => {
       // Verify replayEventsAfter was called
       expect(replayWasCalled).toBe(true);
       expect(eventStore.replayEventsAfter).toHaveBeenCalledWith(
-        "_GET_stream_100",
+        `${storedStreamId}_100`,
         expect.objectContaining({ send: expect.any(Function) })
       );
     });
