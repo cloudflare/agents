@@ -146,6 +146,57 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(message.usage.output).toBe(4);
   });
 
+  describe("without maxTokens", () => {
+    async function sentMaxTokens(
+      model: string,
+      { prompt = "hi", simple = true, ...options }: SentOptions = {}
+    ): Promise<unknown> {
+      const binding = fakeBinding(() => sseResponse(workersAITextStream()));
+      const ai = createAI({ binding: asAi(binding) });
+      const target = ai(model as typeof MODEL, options);
+      const context = userContext(prompt);
+      await collectEvents(
+        simple ? ai.streamSimple(target, context) : ai.stream(target, context)
+      );
+      return field(binding.calls[0]?.input, "max_tokens");
+    }
+    type SentOptions = {
+      prompt?: string;
+      simple?: boolean;
+      maxTokens?: number;
+    };
+
+    // Workers AI stops these at 256 tokens when a request sets no cap (#2681).
+    it("asks a model that would stop at 256 tokens for its own limit", async () => {
+      expect(await sentMaxTokens("@cf/openai/gpt-oss-120b")).toBe(16_384);
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { maxTokens: 2_000 })
+      ).toBe(2_000);
+    });
+
+    it("leaves room for the input in the context window", async () => {
+      // A 24,000-token window: 7,000 characters are about 2,000 tokens, and
+      // pi-ai keeps 4,096 more free.
+      const sent = await sentMaxTokens(
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        { prompt: "x".repeat(7_000) }
+      );
+      expect(sent).toBeGreaterThan(17_000);
+      expect(sent).toBeLessThanOrEqual(24_000 - 2_000 - 4_096);
+    });
+
+    it("sends no cap to a model that writes up to its own limit", async () => {
+      expect(await sentMaxTokens("@cf/zai-org/glm-5.3")).toBeUndefined();
+      expect(await sentMaxTokens(MODEL)).toBeUndefined();
+    });
+
+    it("sends no cap for a full-options stream, as pi-ai does", async () => {
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { simple: false })
+      ).toBeUndefined();
+    });
+  });
+
   it("sends the chat-completions body through the binding with gateway options", async () => {
     const binding = fakeBinding(() => sseResponse(workersAITextStream()));
     const ai = createAI({

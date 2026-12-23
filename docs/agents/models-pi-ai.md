@@ -314,6 +314,15 @@ OpenAI chunks. Anything the layer had to drop is recorded on the message as a
 An `api` this package cannot route, or a `baseUrl` whose host AI Gateway does not serve, ends
 the stream with an `error` event naming it.
 
+### Output limit
+
+Some Workers AI models stop at 256 tokens when a request sets no `maxTokens`: Llama, Mistral,
+gpt-oss, Granite and Qwen 2.5. For these, `streamSimple` and `completeSimple` send the model's own
+`maxTokens`, fitted into what the input leaves of its context window, as pi-ai does for its own
+providers. That covers the Pi harness, which sets no `maxTokens` for a turn. Every other model
+gets no cap and writes up to its own limit. `stream` and `complete` send only the `maxTokens` you
+pass.
+
 ### Thinking shapes
 
 On the `openai-completions` wire this package builds one thinking shape: OpenAI's
