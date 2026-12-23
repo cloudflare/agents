@@ -5,6 +5,7 @@
 // call in the room's recorded state. It never orders them by time. `finish`
 // then waits until nothing changes.
 
+import { violations } from "./invariants";
 import {
   CLIENT_TOOLS,
   MT,
@@ -73,6 +74,13 @@ const events = (s: ProbeState, type: string) =>
   s.events.filter((e) => e.type === type).length;
 const hasNote = (s: ProbeState, key: string) => s.notes.some((n) => key in n);
 
+/** The scenario's fault was made: the probe noted it. */
+function faultMade(run: Run, key: string): Run {
+  if (!hasNote(run.state, key))
+    run.checks.push(`the fault was not made: no ${key} note`);
+  return run;
+}
+
 /** Until `n` recovery events of `type` are recorded. */
 function untilEvent(cls: Cls, room: string, type: string, n = 1) {
   return until(cls, room, (s) => events(s, type) >= n, `${n} x ${type}`);
@@ -112,6 +120,24 @@ function waitedAfter(
     );
   }
   return run;
+}
+
+/**
+ * A response frame of the tab's `n`th recovery attempt or a later one, whose
+ * body holds `marker`. Each attempt opens with a `start` chunk, whichever
+ * request id carries it: a recovery may continue under the request's own id
+ * or under a new one, so the id does not tell the attempts apart.
+ */
+function inAttempt(tab: Tab, n: number, marker = "") {
+  return (f: Frame) => {
+    if (!isResp(f) || !(f.body ?? "").includes(marker)) return false;
+    const i = tab.frames.indexOf(f);
+    const seen = i >= 0 ? tab.frames.slice(0, i + 1) : [...tab.frames, f];
+    const starts = seen.filter(
+      (x) => isResp(x) && /"type":"start"[,}]/.test(x.body ?? "")
+    ).length;
+    return starts - 1 >= n;
+  };
 }
 
 /** A response frame of request `id` whose text reached `marker`. */
@@ -340,6 +366,110 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await untilEvent(cls, room, "chat:recovery:detected");
     tab.send(toolResult(input.toolCallId, "getUserLocation"));
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
+  },
+  // A tab's answer to a client tool call arrives after the stalled reply
+  // that asked for it was cut and before it is tried again: no attempt is
+  // running then. The answer is stored, the reply continues once from it,
+  // and the chat comes to rest. (Lost, the chat waited for good.)
+  //
+  // That window is some tens of milliseconds wide, so the answer is aimed
+  // at it: sent a set time after the call reached the tab, around the
+  // moment the stall is called (the call reaches the tab a few hundred
+  // milliseconds after the model's last chunk). Several rooms, each a
+  // little later, so some land inside; every room must hold wherever its
+  // answer landed. The result records where each landed.
+  async stallAnswerBetweenCutAndRetry(cls: Cls) {
+    const STALL_MS = 3000;
+    const checks: string[] = [];
+    const landed: Array<{
+      sentAfterMs: number;
+      afterTheCutMs: number | null;
+    }> = [];
+    // The run whose frames and transcript are kept: the first room that
+    // broke a rule, else the last room.
+    let kept: Run | undefined;
+    let keptBroke = false;
+    for (const offset of [-380, -320, -260, -200, -140, -80, -20, 40]) {
+      const { room, tab } = await setup(cls, {
+        stallMs: STALL_MS,
+        script: [
+          {
+            kind: "tool",
+            name: "getUserLocation",
+            textBefore: 2,
+            stallAfterTool: true
+          },
+          TEXT(8)
+        ]
+      });
+      tab.request(rid("req"), [user("where am I")], {
+        clientTools: CLIENT_TOOLS
+      });
+      const input = await waitToolInput(tab, "getUserLocation");
+      await sleep(STALL_MS + offset);
+      tab.send(toolResult(input.toolCallId, "getUserLocation"));
+      const run = await finish(cls, room, [tab]);
+      const at = (type: string) =>
+        run.state.events.find((e) => e.type === type)?.at ?? null;
+      const cutAt = at("chat:recovery:scheduled");
+      const answerAt = at("tool:result");
+      landed.push({
+        sentAfterMs: STALL_MS + offset,
+        afterTheCutMs:
+          cutAt === null || answerAt === null ? null : answerAt - cutAt
+      });
+      const before = checks.length;
+      const say = (what: string) =>
+        checks.push(
+          `answer sent ${STALL_MS + offset} ms after the call: ${what}`
+        );
+      for (const broken of violations(run)) say(broken);
+      const parts = run.state.messages
+        .filter((m) => m.role === "assistant")
+        .flatMap((m) => m.parts as Array<Record<string, unknown>>);
+      const call = parts.find((part) => part.toolCallId === input.toolCallId);
+      if (
+        call?.state !== "output-available" ||
+        JSON.stringify(call.output) !== JSON.stringify({ city: "Lisbon" })
+      ) {
+        say(
+          `the tab's answer is not stored: the call is ${String(call?.state)} with ${JSON.stringify(call?.output)}`
+        );
+      }
+      // The model is asked twice: the reply that stalled, and one call that
+      // reads the answer.
+      const modelCalls = run.state.calls.filter(
+        (c) => c.step !== undefined
+      ).length;
+      if (modelCalls !== 2) say(`the model was asked ${modelCalls} times`);
+      // Text the model wrote after the call: the two words before it do
+      // not count.
+      const after = call ? parts.slice(parts.indexOf(call) + 1) : [];
+      if (!after.some((part) => part.type === "text" && part.text)) {
+        say("the reply has no text after the tool's answer");
+      }
+      const broke = checks.length > before;
+      if (!keptBroke) {
+        kept = run;
+        keptBroke = broke;
+      }
+    }
+    if (!kept) throw new Error("no room ran");
+    // The aim is only an aim: a night where no answer arrived soon after
+    // the cut proved nothing about the window, and says so.
+    if (
+      !landed.some(
+        (room) =>
+          room.afterTheCutMs !== null &&
+          room.afterTheCutMs >= 0 &&
+          room.afterTheCutMs <= 300
+      )
+    ) {
+      checks.push(
+        `no answer landed within 300 ms after the cut: ${JSON.stringify(landed)}`
+      );
+    }
+    return { ...kept, extra: { landed }, checks };
   },
   async stallPendingClientUnanswered(cls: Cls) {
     const { room, tab } = await setup(cls, {
@@ -792,11 +922,18 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
   async recThrows(cls: Cls) {
     const { room, tab } = await setup(cls, {
       stallMs: 3000,
-      throwInRecoveryContinue: true,
+      throwInOnChatRecovery: true,
       script: [STALL(5), TEXT(8)]
     });
     tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
-    return finish(cls, room, [tab], {}, { maxMs: 60000 });
+    const run = faultMade(
+      await finish(cls, room, [tab], {}, { maxMs: 60000 }),
+      "threwInOnChatRecovery"
+    );
+    // A recovery whose hook throws is given up, not run again.
+    if (events(run.state, "chat:recovery:exhausted") !== 1)
+      run.checks.push("the recovery did not end exhausted");
+    return run;
   },
   async recBudget(cls: Cls) {
     const { room, tab } = await setup(cls, {
@@ -832,15 +969,14 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    // wait for a text chunk under another request id: the recovered turn
+    // wait for a text chunk of the recovered turn
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "recovered text"
     );
     // Stop mid-reply: once the recovered turn is a few chunks in.
-    await tab.waitFor(chunkOf(f.id, "w5 "), 30000, "recovered w5");
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered w5");
     tab.send({ type: MT.CANCEL, id: f.id });
     const run = await finish(cls, room, [tab], {
       reqId: id.slice(0, 14),
@@ -857,12 +993,11 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "recovered text"
     );
-    await tab.waitFor(chunkOf(f.id, "w5 "), 30000, "recovered w5");
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered w5");
     tab.send({ type: MT.CANCEL, id });
     // Stopping the original request stops the recovered turn that carries it.
     const run = await finish(cls, room, [tab], {
@@ -1010,25 +1145,28 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
 
   // ── verification round: new recovery rules ──
   async vTransientRunsAgain(cls: Cls) {
-    const { room, tab } = await setup(cls, {
-      stallMs: 3000,
-      transientInRecoveryOnce: true,
-      script: [STALL(3), TEXT(8)]
-    });
-    tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
-    return finish(cls, room, [tab], {}, { maxMs: 90000 });
+    return transientRunsAgain(cls);
+  },
+  // The same platform error as a failed SQL query wraps it (#1730).
+  async vTransientSqlWrapped(cls: Cls) {
+    return transientRunsAgain(cls, "sql-wrapped");
+  },
+  // An error the platform flags `retryable`, whatever its message.
+  async vTransientRetryableFlag(cls: Cls) {
+    return transientRunsAgain(cls, "retryable");
   },
 
   async vTransientThenStopOrig(cls: Cls) {
     const { room, tab } = await setup(cls, {
       stallMs: 3000,
-      transientInRecoveryOnce: true,
-      script: [STALL(3), TEXT(8)]
+      script: [STALL(3), { kind: "transient" }, TEXT(8)]
     });
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    // Stop once the attempt has thrown its transient error.
+    // Stop once the attempt has thrown its transient error. The stop races
+    // the attempt's re-run, so either may end the request: the rules every
+    // scenario is held to (one end, nothing left open) are the check.
     await until(
       cls,
       room,
@@ -1044,71 +1182,6 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       { maxMs: 90000 }
     );
   },
-  async vStableTransientThenStop(cls: Cls) {
-    const { room, tab } = await setup(cls, {
-      stallMs: 3000,
-      transientInStableWaitOnce: true,
-      stableTimeoutMs: 15000,
-      script: [
-        {
-          kind: "tool",
-          name: "getUserLocation",
-          textBefore: 2,
-          stallAfterTool: true
-        },
-        TEXT(8),
-        TEXT(8)
-      ]
-    });
-    const id = tab.request(rid("req"), [user("where am I")], {
-      clientTools: CLIENT_TOOLS
-    });
-    await waitToolInput(tab, "getUserLocation");
-    await until(
-      cls,
-      room,
-      (s) => hasNote(s, "threwTransientInStableWait"),
-      "transient in the stable wait"
-    );
-    tab.send({ type: MT.CANCEL, id });
-    return finish(
-      cls,
-      room,
-      [tab],
-      { reqId: id.slice(0, 14) },
-      { maxMs: 90000 }
-    );
-  },
-  async vStableTransientThenAnswer(cls: Cls) {
-    const { room, tab } = await setup(cls, {
-      stallMs: 3000,
-      transientInStableWaitOnce: true,
-      stableTimeoutMs: 15000,
-      script: [
-        {
-          kind: "tool",
-          name: "getUserLocation",
-          textBefore: 2,
-          stallAfterTool: true
-        },
-        TEXT(8),
-        TEXT(8)
-      ]
-    });
-    tab.request(rid("req"), [user("where am I")], {
-      clientTools: CLIENT_TOOLS
-    });
-    const input = await waitToolInput(tab, "getUserLocation");
-    await until(
-      cls,
-      room,
-      (s) => hasNote(s, "threwTransientInStableWait"),
-      "transient in the stable wait"
-    );
-    tab.send(toolResult(input.toolCallId, "getUserLocation"));
-    return finish(cls, room, [tab], {}, { maxMs: 90000 });
-  },
-
   async vResetDuringRecoveredTurn(cls: Cls) {
     // a reset cuts off the recovery attempt's own turn: the Task redelivers schedule 1 and the wake schedules again
     const { room, tab } = await setup(cls, {
@@ -1121,14 +1194,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         TEXT(8)
       ]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    await tab.waitFor(
-      (x: Frame) => isResp(x) && x.id !== id && x.body?.includes("w5 "),
-      30000,
-      "recovered text"
-    );
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered text");
     await ctl(cls, room, "probeAbort");
     tab.close();
     const tab2 = await openTab(cls, room);
@@ -1198,8 +1267,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes("tool-input-available"),
+      inAttempt(tab, 1, "tool-input-available"),
       30000,
       "R1 tool"
     );
@@ -1216,25 +1284,16 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       stallMs: 3000,
       script: [STALL(3), STALL(3), { kind: "text", tokens: 60, delayMs: 80 }]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
-      30000,
-      "R1"
-    );
+    await tab.waitFor(inAttempt(tab, 1, '"text-delta"'), 30000, "R1");
     const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
+      inAttempt(tab, 2, '"text-delta"'),
       30000,
       "R2"
     );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
     tab.send({ type: MT.CANCEL, id: r2.id });
     return endedAs(
       await finish(cls, room, [tab], { r2: r2.id?.slice(0, 14) }),
@@ -1251,23 +1310,17 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "R1"
     );
-    const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
-      30000,
-      "R2"
-    );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 2, '"text-delta"'), 30000, "R2");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
+    // Where a recovery keeps the request's id, R1's id is the request's: the
+    // stop is one of the request, and R2 ends aborted with it.
     tab.send({ type: MT.CANCEL, id: r1.id });
-    return finish(cls, room, [tab], { r1: r1.id?.slice(0, 14) });
+    const run = await finish(cls, room, [tab], { r1: r1.id?.slice(0, 14) });
+    return r1.id === id ? endedAs(run, id, "aborted") : run;
   },
   async vStopOrigDuringR2(cls: Cls) {
     const { room, tab } = await setup(cls, {
@@ -1277,22 +1330,9 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
-      30000,
-      "R1"
-    );
-    const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
-      30000,
-      "R2"
-    );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 1, '"text-delta"'), 30000, "R1");
+    await tab.waitFor(inAttempt(tab, 2, '"text-delta"'), 30000, "R2");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
     tab.send({ type: MT.CANCEL, id });
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
@@ -1307,14 +1347,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         TEXT(8)
       ]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const f = await tab.waitFor(
-      (x: Frame) => isResp(x) && x.id !== id,
-      30000,
-      "R1 frame"
-    );
+    const f = await tab.waitFor(inAttempt(tab, 1), 30000, "R1 frame");
     // R1's model call got the 429: stop R1 inside its backoff.
     await untilEvent(cls, room, "chat:recovery:scheduled", 2);
     tab.send({ type: MT.CANCEL, id: f.id });
@@ -1328,8 +1364,8 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     );
   },
 
-  // ── 5. D32, D21, connection-less continuation ──
-  async d32StopWaitingContinuation(cls: Cls) {
+  // ── 5. stops, resets, approvals ──
+  async stopWaitingContinuation(cls: Cls) {
     const { room, tab } = await setup(cls, {
       script: [
         {
@@ -1354,7 +1390,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await tab.done(id, 20000).catch(() => {});
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d32ResultAfterStop(cls: Cls) {
+  async resultAfterStop(cls: Cls) {
     const { room, tab } = await setup(cls, {
       script: [
         {
@@ -1377,7 +1413,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     tab.send(toolResult(input.toolCallId, "getUserLocation"));
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d21AbortAllNoSignal(cls: Cls) {
+  async abortAllNoSignal(cls: Cls) {
     const { room, tab } = await setup(cls, {
       abortAllInOnChatMessageMs: 300,
       passSignal: false,
@@ -1387,7 +1423,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await tab.done(id, 20000).catch(() => {});
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d21AbortAllSignal(cls: Cls) {
+  async abortAllSignal(cls: Cls) {
     const { room, tab } = await setup(cls, {
       abortAllInOnChatMessageMs: 300,
       script: [{ kind: "text", tokens: 40, delayMs: 60 }]
@@ -1396,7 +1432,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await tab.done(id, 20000).catch(() => {});
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
-  async d21AbortAllRpcDuring(cls: Cls) {
+  async abortAllRpcDuring(cls: Cls) {
     // abortAllRequests() over RPC while the stream runs (not inside onChatMessage)
     const { room, tab } = await setup(cls, {
       passSignal: false,
@@ -1471,8 +1507,526 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       approved,
       "aborted"
     );
+  },
+  // A request is retried after a 429 and waits out its backoff; the object
+  // is reset inside that wait, so the run now waits to be woken. A returning
+  // tab stops it: the tab and the app each hear one end, `aborted`, and the
+  // model is not called again. (The release ended neither.)
+  async stopWaitingRunAfterReset(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      classify: "rate_limit",
+      maxRetries: 0,
+      script: [
+        { kind: "status", status: 429, headers: { "retry-after": "10" } },
+        TEXT(8)
+      ]
+    });
+    const id = tab.request(rid("req"), [user("hello")], {
+      clientTools: CLIENT_TOOLS
+    });
+    await untilEvent(cls, room, "chat:recovery:scheduled");
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    const tab2 = await openTab(cls, room);
+    await until(cls, room, (s) => s.starts >= 2, "the restart");
+    tab2.send({ type: MT.RESUME_REQUEST });
+    tab2.send({ type: MT.CANCEL, id });
+    // Quiet past the 10 s the backoff asked for: a retry that ignored the
+    // stop would call the model.
+    return stoppedOnce(
+      restarted(
+        await finish(
+          cls,
+          room,
+          [tab2],
+          { reqId: id.slice(0, 14) },
+          {
+            quietMs: 12_000
+          }
+        )
+      ),
+      id,
+      1
+    );
+  },
+  // A reply is cut off by a reset mid-stream; a returning tab stops the
+  // request as it reconnects: one end, `aborted`, to the tab and to the app.
+  async stopAtReconnectAfterReset(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      // The recovered attempt streams for seconds too, so the stop reaches
+      // the agent while a reply is still being written.
+      script: [
+        { kind: "text", tokens: 80, delayMs: 100 },
+        { kind: "text", tokens: 80, delayMs: 100 },
+        { kind: "text", tokens: 80, delayMs: 100 }
+      ]
+    });
+    const id = tab.request(rid("req"), [user("hello")], {
+      clientTools: CLIENT_TOOLS
+    });
+    await tab.waitFor(
+      (f: Frame) => isResp(f) && f.id === id && f.body?.includes("w3 "),
+      20000,
+      "w3"
+    );
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    const tab2 = await openTab(cls, room);
+    tab2.send({ type: MT.RESUME_REQUEST });
+    tab2.send({ type: MT.CANCEL, id });
+    return stoppedOnce(
+      restarted(
+        await finish(
+          cls,
+          room,
+          [tab2],
+          { reqId: id.slice(0, 14) },
+          {
+            maxMs: 60000
+          }
+        )
+      ),
+      id
+    );
+  },
+  // A long reply streams; a second tab connects and is sent the replay; the
+  // first tab clears the chat while that replay is going out. Each tab is
+  // told the request ended once, both get the clear, and nothing is stored.
+  // (The release sent the second tab two or three ends.)
+  async clearDuringReplay(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      stallMs: 600_000,
+      // A sub-agent streams faster to its tab: a longer reply keeps it
+      // streaming when the second tab arrives.
+      script: [
+        { kind: "text", tokens: cls.startsWith("f") ? 9000 : 2000, delayMs: 4 },
+        TEXT(8)
+      ]
+    });
+    const id = tab.request(rid("req"), [user("a very long reply")], {
+      clientTools: CLIENT_TOOLS
+    });
+    const chunks = (t: Tab) =>
+      t.frames.filter((f) => isResp(f) && f.id === id && f.done !== true)
+        .length;
+    // Enough of the reply for a replay worth interrupting. A sub-agent's
+    // tab is sent a fast reply several times slower than a root's (600 to
+    // 2,000 chunks in 20 s against 4,900, on the release too), so it waits
+    // for fewer.
+    const enough = cls.startsWith("f") ? 400 : 1500;
+    const streamed = Date.now() + 30_000;
+    while (chunks(tab) < enough && Date.now() < streamed) await sleep(25);
+    const tab2 = await openTab(cls, room);
+    tab2.send({ type: MT.RESUME_REQUEST });
+    await sleep(5);
+    const streamedBeforeTheClear = chunks(tab);
+    const endedBeforeTheClear = tab.frames.some(
+      (f) => isResp(f) && f.id === id && f.done === true
+    );
+    tab.send({ type: MT.CLEAR });
+    // The second tab can run far behind the server while the first one is
+    // sent thousands of chunks (seen 20 s behind in a sub-agent): the verdict
+    // waits until it has been sent the clear, and the request's end if it
+    // was sent any of the request. Only then is "no end" a finding.
+    const drained = () => {
+      const got = tab2.frames;
+      const sentAny = got.some((f) => isResp(f) && f.id === id);
+      const ended = got.some(
+        (f) => isResp(f) && f.id === id && f.done === true
+      );
+      return got.some((f) => f.type === MT.CLEAR) && (!sentAny || ended);
+    };
+    const drainBy = Date.now() + 120_000;
+    while (!drained() && Date.now() < drainBy) await sleep(100);
+    const run = await finish(cls, room, [tab, tab2], {
+      streamedBeforeTheClear,
+      secondTabDrained: drained()
+    });
+    if (streamedBeforeTheClear < enough || endedBeforeTheClear) {
+      run.checks.push(
+        `the clear did not land mid-reply: ${streamedBeforeTheClear} chunks streamed, ended ${endedBeforeTheClear}`
+      );
+    }
+    const ends = (frames: Frame[]) =>
+      frames.filter((f) => isResp(f) && f.id === id && f.done === true).length;
+    const first = run.tabs[0]?.frames ?? [];
+    const second = run.tabs[1]?.frames ?? [];
+    if (ends(first) !== 1) {
+      run.checks.push(
+        `the clearing tab was sent ${ends(first)} ends for ${id}`
+      );
+    }
+    // A tab that was sent any of the request is told its end once, no more.
+    const sentAny = second.some((f) => isResp(f) && f.id === id);
+    // Whether this run did interrupt a replay: the rule above is for a tab
+    // that was sent some of the request, and a run where the clear won the
+    // race to the second tab proves less. Recorded, so runs can be counted.
+    run.extra.replayInterrupted = sentAny;
+    if (sentAny ? ends(second) !== 1 : ends(second) > 1) {
+      run.checks.push(
+        `the second tab was sent ${ends(second)} ends for ${id} (sent some of it: ${sentAny})`
+      );
+    }
+    // (AIChatAgent does not send the clear back to the tab that sent it.)
+    if (!second.some((f) => f.type === MT.CLEAR)) {
+      run.checks.push("the second tab was not sent the clear");
+    }
+    if (run.state.messages.length !== 0) {
+      run.checks.push(
+        `${run.state.messages.length} message(s) stored after the clear`
+      );
+    }
+    return run;
+  },
+  // One streaming turn is reset six times, each as soon as its recovery has
+  // started the reply again: more interruptions than the recovery budget
+  // allows. The turn is given up as `interrupted_attempts_exceeded`, the app
+  // is told once, with an error, and nothing is left running.
+  async resetsPastTheBudget(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      script: Array.from({ length: 12 }, () => ({
+        kind: "text",
+        tokens: 600,
+        delayMs: 100
+      }))
+    });
+    const id = tab.request(rid("req"), [user("a long reply")], {
+      clientTools: CLIENT_TOOLS
+    });
+    await tab.waitFor(
+      (f: Frame) => isResp(f) && f.id === id && f.body?.includes("w3 "),
+      20000,
+      "w3"
+    );
+    tab.close();
+    const exhausted = (s: ProbeState) =>
+      events(s, "chat:recovery:exhausted") > 0;
+    let resets = 0;
+    for (; resets < 6; resets++) {
+      await ctl(cls, room, "probeAbort");
+      // The read wakes the object; its recovery starts the reply again (or
+      // gives the turn up). So this does not answer who wakes a sub-agent
+      // left alone after several resets (PROBES P32's open question).
+      const modelCalls = resets + 1;
+      const next = await until(
+        cls,
+        room,
+        (s) =>
+          exhausted(s) ||
+          s.calls.filter((c) => c.step !== undefined).length > modelCalls,
+        `the attempt after reset ${resets + 1}`,
+        60_000
+      );
+      if (exhausted(next)) {
+        resets++;
+        break;
+      }
+    }
+    const run = await finish(cls, room, [], { resets }, { maxMs: 120000 });
+    const given = run.state.events.filter(
+      (e) => e.type === "chat:recovery:exhausted"
+    );
+    if (
+      given.length !== 1 ||
+      given[0].reason !== "interrupted_attempts_exceeded"
+    ) {
+      run.checks.push(
+        `the turn was not given up once as interrupted_attempts_exceeded: ${JSON.stringify(given.map((e) => e.reason))} after ${resets} resets`
+      );
+    }
+    const told = run.state.responses.map((r) => r.status);
+    if (told.length !== 1 || told[0] !== "error") {
+      run.checks.push(
+        `the app's response hook ran ${JSON.stringify(told)}, not once with an error`
+      );
+    }
+    return run;
+  },
+  // An approved action is cut off by a reset two seconds into its six, and
+  // the app stops offering it before the retry. The call is settled as an
+  // error that says so, and nothing stays pending. (The release left the
+  // call "awaiting human approval" with nothing to approve, for good.)
+  async approvedActionWithdrawnAfterReset(cls: Cls) {
+    const script = [
+      { kind: "tool", name: "pauseLong", args: { message: "hi" } },
+      TEXT(8),
+      TEXT(8),
+      TEXT(8)
+    ];
+    const { room, tab } = await setup(cls, { script });
+    const id = tab.request(rid("req"), [user("pause please")]);
+    await tab.done(id, 20000);
+    const pending = await untilPending(cls, room);
+    const execId = firstExecutionId(pending);
+    // Not awaited: the reset cuts the approval's own call.
+    const approvedP = execId
+      ? ctl(cls, room, "probeApprove", execId).catch((e): CtlResult => ({
+          ok: false,
+          error: String(e)
+        }))
+      : Promise.resolve<CtlResult>({ ok: false, error: "no pending" });
+    await until(cls, room, (s) => hasNote(s, "longStart"), "the action runs");
+    // The new config starts its script again: the turns after the reset
+    // only write text.
+    await ctl(cls, room, "probeSetConfig", {
+      script: [TEXT(8), TEXT(8), TEXT(8)],
+      hideActions: true
+    });
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    await approvedP;
+    const tab2 = await openTab(cls, room);
+    await until(cls, room, (s) => s.starts >= 2, "the restart");
+    const run = restarted(
+      await finish(cls, room, [tab2], {}, { maxMs: 90000 })
+    );
+    if (!execId) run.checks.push("the pause did not park");
+    const calls = run.state.messages
+      .flatMap((m) => m.parts)
+      .filter((part) => part.type === "tool-pauseLong") as Array<{
+      state?: string;
+      output?: { status?: string; error?: string };
+    }>;
+    // The call's outcome is the action's error result.
+    if (
+      calls.length !== 1 ||
+      calls[0].state !== "output-available" ||
+      calls[0].output?.status !== "error" ||
+      !calls[0].output.error?.includes("no longer registered")
+    ) {
+      run.checks.push(
+        `the withdrawn call is not settled as an error that says so: ${JSON.stringify(calls).slice(0, 240)}`
+      );
+    }
+    const left = await pendingCount(cls, room);
+    if (left !== 0) run.checks.push(`${left} approval(s) still pending`);
+    if (run.state.notes.filter((n) => "longEnd" in n).length !== 0) {
+      run.checks.push("the withdrawn action ran to its end");
+    }
+    return run;
+  },
+  // A durable pause older than `actionPendingApprovalTtlMs` is gone after a
+  // restart.
+  async pauseTtlExpired(cls: Cls) {
+    return pauseAfterRestart(cls, 3000, 0);
+  },
+  // One younger than it is still there to approve.
+  async pauseTtlKept(cls: Cls) {
+    return pauseAfterRestart(cls, 60_000, 1);
+  },
+  // A pause is approved while the step after it still streams, and the
+  // object is reset the moment the approval is taken (the approval's own
+  // call has not returned). A later turn is still answered, and the paused
+  // call holds the action's outcome.
+  async approveRaceReset(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      script: [
+        { kind: "tool", name: "pauseAction", args: { message: "hi" } },
+        { kind: "text", tokens: 60, delayMs: 100 },
+        TEXT(8),
+        TEXT(8),
+        TEXT(8)
+      ]
+    });
+    tab.request(rid("req"), [user("pause please")]);
+    const pending = await untilPending(cls, room);
+    const execId = firstExecutionId(pending);
+    // Not awaited: the reset races the approval's return.
+    const approvedP = execId
+      ? ctl(cls, room, "probeApprove", execId).catch((e): CtlResult => ({
+          ok: false,
+          error: String(e)
+        }))
+      : Promise.resolve<CtlResult>({ ok: false, error: "no pending" });
+    const taken = Date.now() + 30_000;
+    let pendingAtReset = await pendingCount(cls, room);
+    while (pendingAtReset !== 0 && Date.now() < taken) {
+      await sleep(50);
+      pendingAtReset = await pendingCount(cls, room);
+    }
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    await approvedP;
+    const tab2 = await openTab(cls, room);
+    await until(cls, room, (s) => s.starts >= 2, "the restart");
+    const later = tab2.request(rid("req"), [user("what is the status?")]);
+    const answeredLater = await tab2
+      .done(later, 60_000)
+      .then(() => true)
+      .catch(() => false);
+    const run = restarted(
+      await finish(cls, room, [tab2], { answeredLater }, { maxMs: 120000 })
+    );
+    if (!execId) run.checks.push("the pause did not park");
+    if (pendingAtReset !== 0) {
+      run.checks.push(
+        `the approval was not taken before the reset (${pendingAtReset} pending): no race`
+      );
+    }
+    if (!answeredLater) {
+      run.checks.push("the turn after the reset was not answered in 60 s");
+    }
+    const paused = run.state.messages
+      .flatMap((m) => m.parts)
+      .filter((part) => part.type === "tool-pauseAction") as Array<{
+      state?: string;
+      output?: unknown;
+    }>;
+    if (
+      paused.length !== 1 ||
+      paused[0].state !== "output-available" ||
+      !JSON.stringify(paused[0].output ?? "").includes("paused-exec")
+    ) {
+      run.checks.push(
+        `the paused call does not hold the action's outcome: ${JSON.stringify(paused).slice(0, 200)}`
+      );
+    }
+    const left = await pendingCount(cls, room);
+    if (left !== 0) run.checks.push(`${left} approval(s) still pending`);
+    return run;
   }
 };
+
+/**
+ * A stalled reply is recovered, and the recovery attempt's model call
+ * throws a platform transient in `shape`: the attempt is run again and
+ * answers.
+ */
+async function transientRunsAgain(
+  cls: Cls,
+  shape?: "sql-wrapped" | "retryable"
+): Promise<Run> {
+  const { room, tab } = await setup(cls, {
+    stallMs: 3000,
+    script: [STALL(3), { kind: "transient", ...(shape && { shape }) }, TEXT(8)]
+  });
+  tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
+  return answered(
+    faultMade(
+      await finish(cls, room, [tab], {}, { maxMs: 90000 }),
+      "threwTransient"
+    ),
+    "w8"
+  );
+}
+
+/** How many approvals the room lists as pending, or the read's error. */
+async function pendingCount(cls: Cls, room: string): Promise<number | string> {
+  const r = await ctl(cls, room, "probePending");
+  return Array.isArray(r.value)
+    ? r.value.length
+    : JSON.stringify(r.value ?? r.error).slice(0, 120);
+}
+
+/**
+ * A durable pause parks with `actionPendingApprovalTtlMs` set to `ttlMs`;
+ * five seconds later the object is reset. After the restart `left`
+ * approvals are pending: none when the pause outlived its TTL, the one
+ * when it did not.
+ */
+async function pauseAfterRestart(
+  cls: Cls,
+  ttlMs: number,
+  left: number
+): Promise<Run> {
+  const { room, tab } = await setup(cls, {
+    pauseTtlMs: ttlMs,
+    script: [
+      { kind: "tool", name: "pauseAction", args: { message: "hi" } },
+      TEXT(8)
+    ]
+  });
+  const id = tab.request(rid("req"), [user("pause please")]);
+  await tab.done(id, 20000);
+  const parked = await untilPending(cls, room);
+  // The pause's age is what is measured: it has to pass in real time.
+  await sleep(5000);
+  await ctl(cls, room, "probeAbort");
+  tab.close();
+  // A tab wakes the object again; its start sweeps what is past its TTL.
+  const tab2 = await openTab(cls, room);
+  await until(cls, room, (s) => s.starts >= 2, "the restart");
+  let after = await pendingCount(cls, room);
+  const deadline = Date.now() + 30_000;
+  while (after !== left && Date.now() < deadline) {
+    await sleep(500);
+    after = await pendingCount(cls, room);
+  }
+  const run = restarted(
+    await finish(cls, room, [tab2], {
+      parked: Array.isArray(parked.value) ? parked.value.length : parked.error,
+      after
+    })
+  );
+  if (!Array.isArray(parked.value) || parked.value.length !== 1) {
+    run.checks.push(`the pause did not park: ${JSON.stringify(parked)}`);
+  }
+  if (after !== left) {
+    run.checks.push(
+      `after the restart ${after} approval(s) are pending, not ${left} (TTL ${ttlMs} ms)`
+    );
+  }
+  return run;
+}
+
+/**
+ * A stop the agent received before the reply ended ends it `aborted`: the
+ * stopping tab hears one end for request `id`, and the app's response hook
+ * runs once, both `aborted`. The order is read on the server: when the stop
+ * reached the agent (the probe notes it) and when the model's last call
+ * ended. A stop that reached the agent after the reply had ended is not a
+ * failure: the tab hears the reply's own end. No end at all always is.
+ * With `modelCalls`, the model was called that many times and no more.
+ */
+function stoppedOnce(run: Run, id: string, modelCalls?: number): Run {
+  const ends = (run.tabs[0]?.frames ?? []).filter(
+    (f) =>
+      isResp(f) && f.id === id && f.done === true && f.outcome !== "recovering"
+  );
+  const told = run.state.responses.map((r) => r.status);
+  const stop = run.state.notes.find((n) => n.stopReceived === id) as
+    | { at: number }
+    | undefined;
+  const replyEnded = run.state.calls.filter((c) => c.end === "done").at(-1);
+  run.extra.stopOrder = {
+    stopReceivedAt: stop?.at ?? null,
+    replyEndedAt: replyEnded?.at ?? null
+  };
+  if (ends.length !== 1) {
+    run.checks.push(
+      `the stopping tab heard ${ends.length} end(s) for ${id}: ${JSON.stringify(ends.map((f) => f.outcome ?? "done"))}`
+    );
+  }
+  if (!stop) {
+    run.checks.push(`the stop for ${id} never reached the agent`);
+    return run;
+  }
+  const afterTheEnd = replyEnded !== undefined && replyEnded.at <= stop.at;
+  if (!afterTheEnd) {
+    if (ends[0]?.outcome !== "aborted") {
+      run.checks.push(
+        `a stop received before the reply ended did not abort it: the tab heard ${JSON.stringify(ends.map((f) => f.outcome ?? "done"))}`
+      );
+    }
+    if (told.length !== 1 || told[0] !== "aborted") {
+      run.checks.push(
+        `a stop received before the reply ended: the app's response hook ran ${JSON.stringify(told)}, not once aborted`
+      );
+    }
+  } else if (told.length !== 1 || told[0] === "aborted") {
+    // The reply had ended: its own end stands, and the app is told once.
+    run.checks.push(
+      `a stop received after the reply ended: the app's response hook ran ${JSON.stringify(told)}, not once with the reply's own outcome`
+    );
+  }
+  if (modelCalls !== undefined) {
+    const made = run.state.calls.filter((c) => c.step !== undefined).length;
+    if (made !== modelCalls) {
+      run.checks.push(`${made} model call(s), not ${modelCalls}`);
+    }
+  }
+  return run;
+}
 
 /** Scenarios only one class has the feature for. */
 export const THINK_ONLY = new Set(
@@ -1483,7 +2037,20 @@ export const THINK_ONLY = new Set(
       k.startsWith("approve") ||
       k === "recStopDuringBackoff" ||
       k === "vStopR1DuringBackoff" ||
-      k.startsWith("rl429Transient")
+      k.startsWith("rl429Transient") ||
+      // A model call that throws a platform transient is run again on Think;
+      // on AIChatAgent it is the turn's error.
+      k === "vTransientRunsAgain" ||
+      k === "vTransientSqlWrapped" ||
+      k === "vTransientRetryableFlag" ||
+      k === "vTransientThenStopOrig" ||
+      // A 429 is retried after its wait on Think only.
+      k === "stopWaitingRunAfterReset" ||
+      // Durable pauses are Think's.
+      k === "approvedActionWithdrawnAfterReset" ||
+      k === "pauseTtlExpired" ||
+      k === "pauseTtlKept" ||
+      k === "approveRaceReset"
   )
 );
-export const CHAT_ONLY = new Set(["d21AbortAllNoSignal", "d21AbortAllSignal"]);
+export const CHAT_ONLY = new Set(["abortAllNoSignal", "abortAllSignal"]);

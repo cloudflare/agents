@@ -5,6 +5,12 @@
  */
 import type { UIMessage } from "ai";
 import {
+  chatOriginIn,
+  originContext,
+  runInAISDKOperation,
+  type AISDKOperationTrace
+} from "agents/internal";
+import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   isPlatformTransientError,
   type Agent,
@@ -67,6 +73,22 @@ type TurnHostAgent = {
   waitForMcpConnections(options?: { timeout: number }): Promise<void>;
   deps(): ChatDeps;
   lane(): ChatLane;
+  /** One of the agent's grouping spans around `run`. */
+  span<T>(
+    name: string,
+    phase: string,
+    attributes: Record<string, string | number | boolean>,
+    run: () => T
+  ): T;
+  /**
+   * The `invoke_agent` span of one call of `onChatMessage`, opened: the
+   * caller ends it.
+   */
+  operation(turn: {
+    requestId: string;
+    trigger: string;
+    continuation: boolean;
+  }): AISDKOperationTrace;
   getConnections(): Iterable<Connection>;
   emit(
     type: ObservabilityEvent["type"],
@@ -186,6 +208,9 @@ export class TurnHost {
     );
     const result = await Promise.race([ended, settled]);
     this.#turnWaiters.delete(requestId);
+    // The caller gets its answer once the turn's run has ended too: the
+    // end is reported from inside the run, a few steps before it closes.
+    await this.agent.tasks.wait(requestId);
     // `onError` replaced what `onChatMessage` threw: the caller gets that.
     if (this.#onErrorReplaced.has(requestId)) {
       const replaced = this.#onErrorReplaced.get(requestId);
@@ -210,20 +235,34 @@ export class TurnHost {
   }
 
   /** How the chat module asks this agent for a reply and tells it the end. */
+  /**
+   * What `onChatMessage` last threw (an Error, or any value), as opposed to
+   * what its reply's stream failed with: the chat module classifies it right
+   * after the throw.
+   */
+  #thrownByApp: { error: unknown } | undefined;
+
+  /** The `invoke_agent` span open for each request's current call. */
+  readonly #operations = new Map<
+    string,
+    { trace: AISDKOperationTrace; stopped: () => void }
+  >();
+
   host(): ChatHost {
     const agent = this.agent;
     return {
       respond: async (call) => {
+        // What an earlier call threw is not this call's.
+        this.#thrownByApp = undefined;
         // Apps read the transcript the call is for from `this.agent.messages`.
-        const before = this.agent.messages;
+        // Apps read the transcript the call is for from `this.agent.messages`.
         this.agent.messages = [...call.transcript] as UIMessage[];
         // The other tabs learn what the turn stored or removed before it
         // asks the model (its question, a repaired reply): the whole list,
         // so each drops what is gone. The tab that sent it has it already.
-        if (
-          before.length !== this.agent.messages.length ||
-          before.some((message, i) => message !== this.agent.messages[i])
-        ) {
+        // Sent for every call: the transcript may be the messages held in
+        // memory, which the turn's own writes have already changed.
+        {
           const origin = (
             this.agent.tasks.peek(call.requestId)?.metadata as
               | { chat?: { origin?: string } }
@@ -237,6 +276,13 @@ export class TurnHost {
           );
         }
         this.#callContinues.set(call.requestId, call.mode === "continue");
+        const turnAttributes = {
+          "cloudflare.agents.turn.request_id": call.requestId,
+          ...(call.trigger !== undefined && {
+            "cloudflare.agents.turn.trigger": call.trigger
+          }),
+          "cloudflare.agents.turn.admission": "queue"
+        };
         if (
           call.trigger === "submit-message" ||
           call.trigger === "regenerate-message"
@@ -247,24 +293,31 @@ export class TurnHost {
           const wait = this.agent.mcpWait;
           if (wait) {
             const timeout = typeof wait === "object" ? wait.timeout : undefined;
-            await this.agent.waitForMcpConnections(
-              timeout != null ? { timeout } : undefined
+            await this.agent.span(
+              "prepare_chat_context",
+              "turn",
+              turnAttributes,
+              () =>
+                this.agent.waitForMcpConnections(
+                  timeout != null ? { timeout } : undefined
+                )
             );
           }
         }
         // `getCurrentAgent()` in `onChatMessage` and its tools names the tab
-        // that sent the request (or answered the call), when it is here.
-        const originId = (
-          this.agent.tasks.peek(call.requestId)?.metadata as
-            | { chat?: { origin?: string } }
-            | undefined
-        )?.chat?.origin;
-        let originConnection: Connection | undefined;
-        if (originId !== undefined) {
-          for (const connection of this.agent.getConnections()) {
-            if (connection.id === originId) originConnection = connection;
-          }
-        }
+        // that sent the request (or answered the call) while its socket is
+        // open, and never another socket that has its id. A readonly tab's
+        // turn stays readonly after the tab has gone.
+        const asker = originContext(
+          this.agent.self,
+          chatOriginIn(this.agent.tasks.peek(call.requestId)?.metadata),
+          () => this.agent.getConnections()
+        ) ?? {
+          agent: this.agent.self,
+          connection: undefined,
+          request: undefined,
+          email: undefined
+        };
         // `this.stash(data)` in the app's turn goes to the turn's run (the
         // chat module runs `respond` inside the turn's stash).
         const ask = () =>
@@ -295,18 +348,39 @@ export class TurnHost {
           this.agent.messages = [...asked];
           this.continuePromptShown++;
         }
+        // The call's `invoke_agent` span: from here until the reply's
+        // stream has ended, or the stop or the error that ends it. A
+        // wrapped AI SDK call the app makes inside joins it.
+        const trace = this.agent.operation({
+          requestId: call.requestId,
+          trigger: call.trigger ?? "server",
+          continuation: call.mode === "continue"
+        });
+        const stopped = () =>
+          trace.fail(
+            new DOMException("The operation was aborted.", "AbortError")
+          );
+        if (trace.traced) {
+          // A stop ends the span at the stop itself, cancelled: a span
+          // still open when the request that carried the stop is over
+          // reaches an exporter with its name alone. Ending it again
+          // later does nothing.
+          if (call.signal.aborted) stopped();
+          else call.signal.addEventListener("abort", stopped, { once: true });
+          // The span ends when the chat module says the call is over
+          // (`callEnded`): its reply read to the end, or why it was not.
+          // A call asked again for the same request (after room was made
+          // for it) ends the one before.
+          this.#operations.get(call.requestId)?.trace.finish();
+          this.#operations.set(call.requestId, { trace, stopped });
+        }
         let response: Awaited<ReturnType<typeof ask>>;
         try {
-          response = await agentContext.run(
-            {
-              agent: this.agent.self,
-              connection: originConnection,
-              request: undefined,
-              email: undefined
-            },
-            ask
+          response = await runInAISDKOperation(trace, () =>
+            agentContext.run(asker, ask)
           );
         } catch (error) {
+          trace.fail(error);
           // `onError` observes what `onChatMessage` threw and may replace it
           // by throwing; the turn ends with the original either way, and a
           // caller waiting on it (`saveMessages`, `continueLastTurn`) gets
@@ -318,6 +392,7 @@ export class TurnHost {
               this.#onErrorReplaced.set(call.requestId, replaced);
             }
           }
+          this.#thrownByApp = { error };
           throw error;
         } finally {
           if (asked !== transcript) {
@@ -333,6 +408,19 @@ export class TurnHost {
         return response;
       },
       hooks: {
+        callEnded: ({ requestId, status, error }) => {
+          const open = this.#operations.get(requestId);
+          if (!open) return;
+          this.#operations.delete(requestId);
+          // Each of these does nothing when the span has ended already
+          // (at the stop, or when `onChatMessage` threw).
+          if (status === "aborted") open.stopped();
+          else if (status === "error" || status === "retry") {
+            open.trace.fail(
+              error instanceof Error ? error : new Error(String(error))
+            );
+          } else open.trace.finish();
+        },
         onResponse: async (result) => {
           this.shownQueued.delete(result.requestId);
           this.agent.agentToolTurnEnded(result);
@@ -417,9 +505,14 @@ export class TurnHost {
         // What the provider's error says: a rate limit or a transient
         // failure goes into bounded chat recovery, like a dropped stream
         // (#1964). An in-band error is the provider's answer.
+        // A provider's error thrown out of `onChatMessage` is not tried
+        // again: the host cannot know what the app's call did before it
+        // threw (a tool may have run), so the turn ends with the error, as
+        // in 0.12. One that fails the reply's stream is.
         classifyError: (error, inBand) =>
           (!inBand && isRecoverableStreamReadError(error)) ||
-          isTransientProviderError(error)
+          (isTransientProviderError(error) &&
+            !(this.#thrownByApp && this.#thrownByApp.error === error))
             ? "transient"
             : "terminal"
       },

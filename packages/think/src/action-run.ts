@@ -1,6 +1,6 @@
 /**
  * Running an action through the action ledger: the idempotency key, the
- * durable claim and replay, and the ledger events. Both Thinks call it.
+ * durable claim and replay, and the ledger events.
  *
  * @internal Not exported from any entry point.
  */

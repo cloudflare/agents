@@ -42,7 +42,7 @@ pnpm install
 pnpm start
 ```
 
-The example uses the remote Workers AI binding. If your Wrangler login has
+The example uses the remote Workers AI binding. If your `cf` login has
 more than one account, set `CLOUDFLARE_ACCOUNT_ID`.
 
 Open the printed URL. Each browser is its own participant, so it runs only

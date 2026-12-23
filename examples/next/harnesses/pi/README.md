@@ -41,7 +41,7 @@ pnpm run start
 ```
 
 The example uses the remote Workers AI binding and may incur Workers AI
-usage. It needs no API key. If your Wrangler login has access to more than
+usage. It needs no API key. If your `cf` login has access to more than
 one account, set `CLOUDFLARE_ACCOUNT_ID` when starting.
 
 Each session is its own Durable Object with its own workspace. pi fixes a
@@ -86,7 +86,7 @@ pnpm test
   sent again on reconnect runs once.
 
 The harness's own tests live with it in `packages/agents`
-(`pnpm run test:harness:pi` there): pi's storage conformance suite on a
+(`pnpm --filter agents run test:harness:pi`): pi's storage conformance suite on a
 real Durable Object, tool turns, follow-ups, abort, sessions, a harness
 without defaults, and a crash mid-tool-call that the wake job's alarm
 recovers.
@@ -214,7 +214,7 @@ files, so cloning works while the module itself has no network.
 ## Package sources
 
 Pi comes from npm: `@earendil-works/pi-durable`, `pi-ai`, `pi-schema`,
-`chord` and `pi-telemetry` at `~1.7.0`. Pi is MIT licensed; see
+`chord` and `pi-telemetry` at `~1.11.0`. Pi is MIT licensed; see
 [`licenses/mit-earendil-pi.txt`](./licenses/mit-earendil-pi.txt).
 
 `@cloudflare/computer` comes from npm at `^0.10.0`, the version Think requires.

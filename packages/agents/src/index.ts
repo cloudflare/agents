@@ -1,4 +1,10 @@
 import { hasTable } from "./lifecycle/schema";
+import { migrateReleaseSessions } from "./sessions/release-migration";
+import {
+  migrateReleaseStorage,
+  type ReleaseMigrationStep
+} from "./release-migration";
+import { migrateReleasedTaskRuns } from "./tasks/store";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -210,6 +216,7 @@ export type { QueueItem } from "./queue/types";
 import { AgentToolParent } from "./agent-tool-parent";
 
 import { Tasks, setTaskDefinitionResolver } from "./tasks/tasks";
+import { importTaskRun } from "./tasks/store";
 import type { TaskCallbacks, TaskHandlers } from "./tasks/types";
 import type {
   Schedule,
@@ -885,12 +892,33 @@ export class Agent<
     // Schema version gating: skip all DDL on established DOs whose schema
     // is already up-to-date. `cf_agents_state` belongs to the State
     // capability (state/index.ts), which creates and migrates it itself.
+    // The release writes this key at each of its starts, and this version
+    // removes it once it has carried the release's tables: present, the
+    // release ran since (the first start after an upgrade, or one whose
+    // carry was cut short). The one check a start makes for the release's
+    // state.
+    const releaseKey =
+      this.ctx.storage.kv.get(SCHEMA_VERSION_KEY) !== undefined;
+    // The release's storage is reshaped into this version's, once, before
+    // anything of this version reads or makes a table: every step in one
+    // transaction. An object the release never ran on runs none.
+    if (releaseKey) {
+      migrateReleaseStorage(this.ctx.storage, [
+        ...this._ownReleaseMigrationSteps(),
+        ...this._releaseMigrationSteps()
+      ]);
+    }
     const schemaVersion = this.lifecycle.hostSchema.migrateSync({
       version: TABLES_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
+      // Kept until the carry is done (`_releaseCarried`).
+      keepLegacyKey: () => true,
       legacyVersion: () => this._takeLegacySchemaVersionRow(),
       steps: { [TABLES_SCHEMA_VERSION]: () => this._createAgentTables() }
     });
+
+    this._releaseRanSince = releaseKey || schemaVersion < TABLES_SCHEMA_VERSION;
+    this._releaseKeyLeft = releaseKey;
 
     this._schemaInitialization = {
       previousVersion: schemaVersion,
@@ -899,14 +927,69 @@ export class Agent<
     };
   }
 
+  /**
+   * The Agent's own steps of that migration, in the order they run: the
+   * one that reshapes Tasks' table first, then those that make runs.
+   */
+  private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
+    return [
+      // First: every step that writes a run comes after it.
+      migrateReleasedTaskRuns,
+      AgentToolParent.releasedRunsMigration(
+        () => this._resolvedOptions.detachedMaxBudgetMs,
+        importTaskRun
+      ),
+      migrateReleaseSessions
+    ];
+  }
+
+  /**
+   * @internal A subclass's steps of the one migration of a previous
+   * release's storage (see `release-migration.ts`), run after the Agent's
+   * own in the same transaction. Called from the constructor: it reads
+   * nothing of the instance.
+   */
+  protected _releaseMigrationSteps(): readonly ((storage: {
+    readonly sql: SqlStorage;
+    readonly kv: SyncKvStorage;
+  }) => void)[] {
+    return [];
+  }
+
+  /**
+   * @internal Whether a release ran this object since this version last
+   * carried what the release keeps in its own tables: at this version's
+   * first start on the object, and again while a carry is unfinished. A
+   * carrier that reads a release table at start reads it only then.
+   */
+  protected _releaseRanSince = false;
+  private _releaseKeyLeft = false;
+
+  private _releaseCarryOpen = false;
+
+  /**
+   * @internal A carrier could not move everything this time: the release's
+   * key stays, so the next start carries again.
+   */
+  protected _releaseCarryNotDone(): void {
+    this._releaseCarryOpen = true;
+  }
+
+  /** The start carried the release's tables: its key goes. */
+  private _releaseCarried(): void {
+    if (!this._releaseKeyLeft || this._releaseCarryOpen) return;
+    this.ctx.storage.kv.delete(SCHEMA_VERSION_KEY);
+    this._releaseKeyLeft = false;
+  }
+
   /** Every version's DDL; each statement is idempotent. */
   private _createAgentTables(): void {
     ensureMcpServerTable(this.ctx.storage);
 
     // Queue and schedule schema and migrations are owned by the Queue and
     // Scheduler capabilities. Agent-tool runs are Task runs; the released
-    // `cf_agent_tool_runs` table is read once and dropped
-    // (`_carryForwardAgentToolRuns`).
+    // `cf_agent_tool_runs` table is moved into them and dropped by the
+    // release migration (`AgentToolParent.releasedRunsMigration`).
   }
 
   /**
@@ -1379,18 +1462,25 @@ export class Agent<
             }
 
             connection.send(
-              JSON.stringify({
-                mcp: this.getMcpServers(),
-                type: MessageType.CF_AGENT_MCP_SERVERS
-              })
+              this._mcpServersMessage(
+                this.getMcpServers(),
+                this.isConnectionReadonly(connection)
+              )
             );
           } else {
             this._webSockets.setProtocolEnabled(connection, false);
           }
 
           this._emit("connect", { connectionId: connection.id });
-          await this._agentTools._replayAgentToolRuns(connection);
-          return this._tryCatch(() => _onConnect(connection, ctx));
+          const connected = await this._tryCatch(() =>
+            _onConnect(connection, ctx)
+          );
+          // After the app's `onConnect`, and not awaited: the handshake
+          // does not wait for what the runs stored.
+          this.ctx.waitUntil(
+            this._agentTools._replayAgentToolRuns(connection).catch(() => {})
+          );
+          return connected;
         }
       );
     };
@@ -1454,7 +1544,14 @@ export class Agent<
               {},
               async () => {
                 await this._recoverFibers();
-                await this._agentTools._carryForwardAgentToolRuns();
+                // The release's detached runs are Task runs now: its own
+                // schedule rows for them go, at the start after an upgrade.
+                if (
+                  this._releaseRanSince &&
+                  !(await this._agentTools._cancelReleasedAgentToolSchedules())
+                ) {
+                  this._releaseCarryNotDone();
+                }
                 // Interrupted Task runs (chat turns and awaited agent-tool
                 // runs included) recover via the Lifecycle job queue: their
                 // mirror jobs are overdue and re-fire on the post-startup
@@ -1483,6 +1580,8 @@ export class Agent<
               {},
               () => _onStart(props)
             );
+            // Every carrier ran, the subclass's included.
+            this._releaseCarried();
 
             const chatRecoveryAfter = (this as { chatRecovery?: unknown })
               .chatRecovery;
@@ -1598,9 +1697,15 @@ export class Agent<
    * @throws Error if called from a readonly connection context
    */
   setState(state: TState): void {
-    // Check if the current context has a readonly connection
+    // Check if the current context has a readonly connection, or runs for
+    // one that has closed since it asked
     const store = agentContext.getStore();
-    if (store?.connection && this.isConnectionReadonly(store.connection)) {
+    const connection = store?.connection;
+    if (
+      connection
+        ? this.isConnectionReadonly(connection)
+        : store?.readonlyCaller === true
+    ) {
       throw new Error("Connection is readonly");
     }
     this._state.set(state, "server");
@@ -1612,7 +1717,16 @@ export class Agent<
    * @param readonly Whether the connection should be readonly (default: true)
    */
   setConnectionReadonly(connection: Connection, readonly = true) {
+    const promoted = !readonly && this.isConnectionReadonly(connection);
     markConnectionReadonly(connection, readonly);
+    // A connection made writable is sent the `auth_url`s it was not sent
+    // while readonly.
+    if (promoted && this.isConnectionProtocolEnabled(connection)) {
+      const servers = this.getMcpServers();
+      if (Object.values(servers.servers).some((server) => server.auth_url)) {
+        connection.send(this._mcpServersMessage(servers, false));
+      }
+    }
   }
 
   /**
@@ -2356,18 +2470,18 @@ export class Agent<
   private async _recoverFibers(): Promise<void> {
     // Recorded once as the host's next version, so a later start reads no
     // table list. Only a release from before the record has these tables.
+    const importFibers = () =>
+      importLegacyFibers(
+        this.tasks,
+        this.ctx.storage,
+        this._isFacet,
+        this.lifecycle
+      );
     await this.lifecycle.hostSchema.migrate({
       version: FIBERS_IMPORTED_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
-      steps: {
-        [FIBERS_IMPORTED_SCHEMA_VERSION]: () =>
-          importLegacyFibers(
-            this.tasks,
-            this.ctx.storage,
-            this._isFacet,
-            this.lifecycle
-          )
-      }
+      keepLegacyKey: () => true,
+      steps: { [FIBERS_IMPORTED_SCHEMA_VERSION]: importFibers }
     });
     const scanMs = this._resolvedOptions.fiberRecoveryScanDeadlineMs;
     const startedAt = Date.now();
@@ -3786,7 +3900,7 @@ export class Agent<
 
   /**
    * Point workflow records at a renamed binding, for example from
-   * `onStart()` after renaming it in the Wrangler config.
+   * `onStart()` after renaming it in cloudflare.config.ts.
    */
   migrateWorkflowBinding(oldName: string, newName: string): number {
     return this._workflows.migrateBinding(oldName, newName);
@@ -4077,13 +4191,52 @@ export class Agent<
     );
   }
 
+  /**
+   * Send the MCP server list to every protocol-enabled connection, with each
+   * server's `auth_url` only to writable ones. Readonly connections, and
+   * sockets a sub-agent does not list yet, get `auth_url: null`.
+   */
   private broadcastMcpServers() {
+    const servers = this.getMcpServers();
+    if (!Object.values(servers.servers).some((server) => server.auth_url)) {
+      this._broadcastProtocol(this._mcpServersMessage(servers, false));
+      return;
+    }
+    const writable: Connection[] = [];
+    for (const connection of this.getConnections()) {
+      if (
+        !this._protocolBroadcastExcludeIds.has(connection.id) &&
+        this.isConnectionProtocolEnabled(connection) &&
+        !this.isConnectionReadonly(connection)
+      ) {
+        writable.push(connection);
+      }
+    }
     this._broadcastProtocol(
-      JSON.stringify({
-        mcp: this.getMcpServers(),
-        type: MessageType.CF_AGENT_MCP_SERVERS
-      })
+      this._mcpServersMessage(servers, true),
+      writable.map((connection) => connection.id)
     );
+    const withLinks = this._mcpServersMessage(servers, false);
+    for (const connection of writable) connection.send(withLinks);
+  }
+
+  /** A `cf_agent_mcp_servers` frame, with `auth_url: null` when readonly. */
+  private _mcpServersMessage(
+    servers: MCPServersState,
+    readonly: boolean
+  ): string {
+    const mcp: MCPServersState = readonly
+      ? {
+          ...servers,
+          servers: Object.fromEntries(
+            Object.entries(servers.servers).map(([id, server]) => [
+              id,
+              { ...server, auth_url: null }
+            ])
+          )
+        }
+      : servers;
+    return JSON.stringify({ mcp, type: MessageType.CF_AGENT_MCP_SERVERS });
   }
 }
 

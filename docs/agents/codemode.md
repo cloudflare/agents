@@ -101,16 +101,25 @@ The code runs in an isolated Worker sandbox, tool calls are dispatched back to t
 
 ## Configuration
 
-### Wrangler bindings
+### Bindings
 
-Add a `worker_loaders` binding to your `wrangler.jsonc`. This is the only binding required:
+Add a Worker Loader binding to your `cloudflare.config.ts`. This is the only binding required:
 
-```jsonc
-// wrangler.jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "compatibility_flags": ["nodejs_compat"]
-}
+```typescript
+// cloudflare.config.ts
+const worker = defineWorker({
+  // ...
+  compatibilityFlags: ["nodejs_compat"]
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      LOADER: bindings.workerLoader()
+    }
+  }
+});
 ```
 
 ### Vite configuration
@@ -319,7 +328,7 @@ agnostic about where those tools come from.
 
 If you need approval-gated tools, use the standard `needsApproval` +
 `useAgentChat` approval flow described in
-[Human in the Loop](https://github.com/cloudflare/agents/blob/main/docs/agents/human-in-the-loop.md). Codemode currently excludes tools
+[Human in the Loop](./human-in-the-loop.md). Codemode currently excludes tools
 with `needsApproval` instead of pausing execution for approval.
 
 ## The Executor interface

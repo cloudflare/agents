@@ -16,19 +16,23 @@
     "@ai-sdk/openai": "^4.0.0",
     "@cloudflare/ai-chat": "*",
     "@cloudflare/think": "*",
-    "@earendil-works/pi-ai": "~1.7.0",
-    "@earendil-works/pi-codemode": "~1.7.0",
-    "@earendil-works/pi-durable": "~1.7.0",
-    "@earendil-works/pi-schema": "~1.7.0",
-    "@opencode/plugin": "2.4.3",
-    "@opencode/sdk": "2.4.3",
+    "@earendil-works/pi-ai": "~1.11.0",
+    "@earendil-works/pi-codemode": "~1.11.0",
+    "@earendil-works/pi-durable": "~1.11.0",
+    "@earendil-works/pi-schema": "~1.11.0",
+    "@opencode/plugin": "2.6.6",
+    "@opencode/sdk": "2.6.6",
     "agents": "*",
     "ai": "^7.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",
+    "@types/jsdom": "^28.0.1",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "jsdom": "^29.1.1",
     "vitest": "4.1.11",
-    "wrangler": "^4.145.0"
+    "wrangler": "^4.176.2"
   }
 }

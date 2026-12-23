@@ -2,12 +2,6 @@ import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
-import { Think } from "../think";
-
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
 
 describe("an approved durable pause whose continuation reuses its call id", () => {
   it("keeps the outcome, does not run the action again, and keeps no attachment", async () => {
@@ -58,23 +52,10 @@ describe("an approved durable pause whose continuation reuses its call id", () =
     // The action ran once, and no attachment is kept.
     expect(await agent.getDurablePauseExecCount()).toBe(1);
     expect(JSON.parse(await agent.replyAttachmentsJsonForTest())).toEqual([]);
-    if (classThink) {
-      // The class Think stores the continuation as a second assistant
-      // message, where the reused id is a new part: it is refused there
-      // (its idempotency key is taken by another input).
-      expect(calls).toHaveLength(2);
-      expect(calls[1]).toMatchObject({
-        state: "output-available",
-        output: {
-          error: expect.objectContaining({ name: "ActionKeyConflict" })
-        }
-      });
-    } else {
-      // One reply is one message, and a part is known by its call id: a
-      // call the reply already holds, sent again, is a replay (#1404) and
-      // is dropped.
-      expect(calls).toHaveLength(1);
-    }
+    // One reply is one message, and a part is known by its call id: a
+    // call the reply already holds, sent again, is a replay (#1404) and
+    // is dropped.
+    expect(calls).toHaveLength(1);
     // Room for the setup, the two waits (10 s and 5 s) and the reads.
   }, 30_000);
 });

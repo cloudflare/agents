@@ -124,19 +124,20 @@ Browser ← WebSocket ← Agent broadcasts state updates ←─────┘
 
 ## Deployment
 
+The first deploy of a new Worker is refused unless it supplies the webhook
+secret, so pass your `.env` file:
+
 ```bash
-pnpm run deploy
+npx cf deploy --secrets-file .env
 ```
 
-After deploying:
+After deploying, update your GitHub webhook URL to your deployed worker URL.
 
-1. Set the webhook secret in Cloudflare:
+Later deploys only need `pnpm run deploy`. To change the secret afterwards:
 
-   ```bash
-   wrangler secret put GITHUB_WEBHOOK_SECRET
-   ```
-
-2. Update your GitHub webhook URL to your deployed worker URL
+```bash
+npx cf workers secrets update GITHUB_WEBHOOK_SECRET --worker github-webhook
+```
 
 ## Extending This Example
 
@@ -160,6 +161,6 @@ examples/github-webhook/
 ├── public/
 │   └── normalize.css
 ├── index.html
-├── wrangler.jsonc
+├── cloudflare.config.ts
 └── package.json
 ```

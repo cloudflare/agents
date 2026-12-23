@@ -1,5 +1,5 @@
 /**
- * The harness-backed Think's messengers, on Channels. Each messenger from
+ * Think's messengers, on Channels. Each messenger from
  * `getMessengers()` takes its webhooks through Think's Chat SDK `Chat` (the
  * release's state rows: subscriptions, thread locks, queued messages),
  * which decides what is answered, and where, as in Think. An event answered
@@ -65,6 +65,7 @@ import {
 } from "../messengers/chat-sdk";
 import {
   deliverMessengerReply,
+  ERROR_MESSENGER_RESPONSE,
   INTERRUPTED_MESSENGER_RESPONSE,
   messengerReplyRecoveryMode,
   reviveMessengerEvent
@@ -74,7 +75,8 @@ import {
   registerMessengerReplySink,
   releasedSnapshot,
   sendMessengerReply,
-  type RecordReplyStage
+  type RecordReplyStage,
+  postApology
 } from "../messengers/reply-task";
 import {
   messengerContextFromEvent,
@@ -84,9 +86,48 @@ import {
   type MessengerEvent
 } from "../messengers/events";
 
+/**
+ * A capability installed before Think can know whether its app has any
+ * messengers: it does nothing at startup, and starts (its schema, its
+ * reads) only when the first messenger is mounted. An agent with no
+ * messengers never pays for it.
+ */
+class StreamsStartedOnDemand extends Streams {
+  #wanted = false;
+  override async onStart(): Promise<void> {
+    if (this.#wanted) await super.onStart();
+  }
+  /** Run the start that was held back. */
+  async startNow(): Promise<void> {
+    if (this.#wanted) return;
+    this.#wanted = true;
+    await super.onStart();
+  }
+}
+
+/** As {@link StreamsStartedOnDemand}, for Channels. */
+class ChannelsStartedOnDemand extends Channels {
+  #wanted = false;
+  override async onStart(): Promise<void> {
+    if (this.#wanted) await super.onStart();
+  }
+  /** Run the start that was held back. */
+  async startNow(): Promise<void> {
+    if (this.#wanted) return;
+    this.#wanted = true;
+    await super.onStart();
+  }
+}
+
 /** @internal */
 export type ThinkMessengerChannels = {
   readonly channels: Channels;
+  /**
+   * Mount the app's messengers, once: called when Think has started far
+   * enough to read them (after its session, context and transcript). With
+   * none, nothing is started and nothing is read or written.
+   */
+  fill(messengers: ThinkMessengers): Promise<void>;
   /** Take a webhook for a messenger; `undefined` when none owns its path. */
   receive(request: Request): Promise<Response | undefined>;
   /** The messengers' ids. */
@@ -124,7 +165,6 @@ type MessagePart = Extract<
  * @internal
  */
 export function messengerChannels(options: {
-  messengers: ThinkMessengers;
   harness: ThinkHarness;
   tasks: Tasks;
   /** Whether this object is the root, not a sub-agent. */
@@ -146,12 +186,11 @@ export function messengerChannels(options: {
     agentClass: unknown,
     name: string
   ): Promise<Required<MessengerThinkTarget>>;
-}): ThinkMessengerChannels | undefined {
-  const definitions = normalizeMessengers(options.messengers);
-  if (definitions.length === 0) return undefined;
-  if (definitions.some((definition) => definition.id === TURNS_KEY)) {
-    throw new Error(`"${TURNS_KEY}" is reserved and is not a messenger id`);
-  }
+}): ThinkMessengerChannels {
+  // Empty until `fill()`: the app's messengers are read once Think has
+  // started far enough for its `getMessengers()` to run, after this was
+  // installed.
+  const definitions: NormalizedMessengerDefinition[] = [];
   /**
    * The deliveries' first attempts of each operation, collected for every
    * answer waiting on it.
@@ -160,7 +199,7 @@ export function messengerChannels(options: {
   /** Each waiting answer's operation, told when Channels settles the turn. */
   const settled = new Map<string, Set<() => void>>();
   let turnsHost: ChannelsHost | undefined;
-  const streams = new Streams({ name: "think-messengers" });
+  const streams = new StreamsStartedOnDemand({ name: "think-messengers" });
   /** Each running turn's first response in this isolate. */
   const firstResponses = new Map<string, string>();
   /**
@@ -268,7 +307,8 @@ export function messengerChannels(options: {
     };
   }
 
-  const channels = Channels.forHarness(options.harness, {
+  const channels = new ChannelsStartedOnDemand({
+    harness: options.harness,
     streams,
     channels: Object.fromEntries([
       // Sees each turn settle after every update before it was published
@@ -337,34 +377,71 @@ export function messengerChannels(options: {
             }
           }
         }
-      ],
-      ...definitions.map((definition) => [
-        definition.id,
-        deliverToSurfaces(
-          chatSdkChannel({
-            adapter: definition.adapter,
-            name: definition.adapterName,
-            path: definition.path,
-            // The Chat below owns the adapter's webhooks and its chat
-            // instance; this Channel only sends.
-            initialize: () => chat().initialize(),
-            ...(definition.userName && { userName: definition.userName })
-          }),
-          {
-            tasks: options.tasks,
-            // Every thread shares the default session, as in Think: a reply
-            // goes to the thread whose message started its turn, only.
-            asker: (startedBy) =>
-              retried.has(startedBy)
-                ? undefined
-                : options.kv.get<ChannelMessageSurface>(askerKey(startedBy)),
-            sending: (startedBy, attempt) =>
-              attempts.get(startedBy)?.forEach((mine) => mine.push(attempt))
-          }
-        )
-      ])
+      ]
     ])
   });
+
+  /** Failure notices being posted (see `onGiveUp` below). */
+  const notices = new Map<string, Set<Promise<void>>>();
+
+  /** The Channel one messenger's replies are delivered through. */
+  const channelOfMessenger = (definition: NormalizedMessengerDefinition) => {
+    const channel = chatSdkChannel({
+      adapter: definition.adapter,
+      name: definition.adapterName,
+      path: definition.path,
+      // The Chat below owns the adapter's webhooks and its chat
+      // instance; this Channel only sends.
+      initialize: () => chat().initialize(),
+      ...(definition.userName && { userName: definition.userName })
+    });
+    return deliverToSurfaces(channel, {
+      tasks: options.tasks,
+      // A reply whose post the provider failed is not posted again (part
+      // of it may be in the thread): the thread is told it could not be
+      // answered, as when the reply runs in the thread's sub-agent and
+      // as in 0.24.
+      onGiveUp: (delivery) => {
+        const notice = Promise.resolve(
+          channel.deliver?.(
+            delivery.surface,
+            {
+              markdown:
+                definition.delivery?.errorResponseText ??
+                ERROR_MESSENGER_RESPONSE
+            },
+            { delivery: { deliveryId: `${delivery.responseId}:not-sent` } }
+          )
+        ).then(
+          () => undefined,
+          (error: unknown) => {
+            console.error("[Think] Messenger failure notice failed", error);
+          }
+        );
+        // The event's handler waits for it before it lets the thread go,
+        // so the notice is not overtaken by the next message's reply.
+        // Its own thread only: another thread's handler does not wait.
+        const thread = JSON.stringify(delivery.surface);
+        const pending = notices.get(thread) ?? new Set();
+        notices.set(thread, pending.add(notice));
+        void notice.finally(() => {
+          pending.delete(notice);
+          if (pending.size === 0 && notices.get(thread) === pending) {
+            notices.delete(thread);
+          }
+        });
+        return notice;
+      },
+      // Every thread shares the default session, as in Think: a reply
+      // goes to the thread whose message started its turn, only.
+      asker: (startedBy) =>
+        retried.has(startedBy)
+          ? undefined
+          : options.kv.get<ChannelMessageSurface>(askerKey(startedBy)),
+      sending: (startedBy, attempt) =>
+        attempts.get(startedBy)?.forEach((mine) => mine.push(attempt))
+    });
+  };
 
   /**
    * Answer one event the Chat routed here: it joins the default session,
@@ -417,6 +494,8 @@ export function messengerChannels(options: {
       );
       await turn.settled();
       await Promise.all(mine);
+      // A delivery given up tells the thread before the thread is let go.
+      await Promise.all(notices.get(JSON.stringify(surface)) ?? []);
       // Also here: a repeated event's turn settled before it came, and will
       // not settle again.
       options.kv.delete(askerKey(eventId));
@@ -436,7 +515,8 @@ export function messengerChannels(options: {
   // nothing more.
   options.tasks.register(RELEASED_REPLY_DEFINITION, async (_input, step) => {
     const key = `__cf_messenger_recovery:${step.id}`;
-    const snapshot = releasedSnapshot(await options.storage.get(key));
+    const kept = await options.storage.get(key);
+    const snapshot = releasedSnapshot(kept);
     const event = snapshot && reviveMessengerEvent(snapshot.event);
     const definition =
       event && definitions.find((d) => d.id === event.messengerId);
@@ -446,11 +526,24 @@ export function messengerChannels(options: {
         if (mode === "answer") await answer(definition, event);
         if (mode === "apologize") {
           await chat().initialize();
-          await definition.adapter.postMessage(event.thread.id, {
-            markdown:
-              definition.delivery?.interruptedResponseText ??
-              INTERRUPTED_MESSENGER_RESPONSE
-          });
+          const { adapter } = definition;
+          await postApology(
+            {
+              post: (markdown) =>
+                adapter.postMessage(event.thread.id, { markdown })
+            },
+            definition.delivery?.interruptedResponseText ??
+              INTERRUPTED_MESSENGER_RESPONSE,
+            definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+            // The reply is over: a restart does not apologize again. The
+            // snapshot stays, as completed, so that restart still knows
+            // the thread whose queue it has to answer.
+            () =>
+              options.storage.put(key, {
+                ...(kept as object),
+                stage: "completed"
+              })
+          );
         }
       } finally {
         // As Think does after recovering a reply, even one that failed:
@@ -552,25 +645,11 @@ export function messengerChannels(options: {
   ): Promise<void> {
     const retried = { interrupted: false, rest: "", failed: false };
     const follow = (callback: StreamCallback): StreamCallback => {
-      let started = false;
       let streamed = false;
       return {
         onStart: (start) => callback.onStart(start),
         onEvent(json) {
           const chunk = JSON.parse(json) as { type?: string; delta?: string };
-          // The harness tries a failed model call again within the turn: a
-          // new `start` after text is the retry, which goes on from where
-          // the cut attempt stopped.
-          if (
-            chunk.type === "start" &&
-            started &&
-            streamed &&
-            !retried.interrupted
-          ) {
-            retried.interrupted = true;
-            return callback.onInterrupted?.({ deliversRecoveredReply: true });
-          }
-          if (chunk.type === "start") started = true;
           if (retried.interrupted) {
             if (chunk.type === "text-delta") retried.rest += chunk.delta ?? "";
             return;
@@ -583,7 +662,14 @@ export function messengerChannels(options: {
           if (!retried.interrupted) return callback.onError(error);
           retried.failed = true;
         },
-        onInterrupted: (info) => callback.onInterrupted?.(info)
+        // The sub-agent tries a cut model call again within the turn, and
+        // goes on from where the cut attempt stopped. Before any text
+        // there is nothing to end: the retry is the reply.
+        onInterrupted(info) {
+          if (!streamed || retried.interrupted) return;
+          retried.interrupted = true;
+          return callback.onInterrupted?.(info);
+        }
       };
     };
     await deliverMessengerReply({
@@ -652,9 +738,12 @@ export function messengerChannels(options: {
       }
       if (mode === "apologize") {
         // As Think posts it: plain text.
-        await thread.post(
+        await postApology(
+          thread,
           definition.delivery?.interruptedResponseText ??
-            INTERRUPTED_MESSENGER_RESPONSE
+            INTERRUPTED_MESSENGER_RESPONSE,
+          definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+          () => record("completed")
         );
         record("completed");
       }
@@ -678,7 +767,29 @@ export function messengerChannels(options: {
 
   return {
     channels,
-    ids: definitions.map((definition) => definition.id),
+    get ids() {
+      return definitions.map((definition) => definition.id);
+    },
+    async fill(messengers) {
+      if (definitions.length > 0) {
+        throw new Error("The messengers are already mounted");
+      }
+      const declared = normalizeMessengers(messengers);
+      if (declared.some((definition) => definition.id === TURNS_KEY)) {
+        throw new Error(`"${TURNS_KEY}" is reserved and is not a messenger id`);
+      }
+      if (declared.length === 0) return;
+      for (const definition of declared) {
+        channels.internal_addChannel(
+          definition.id,
+          channelOfMessenger(definition)
+        );
+        definitions.push(definition);
+      }
+      // The start held back until there was a messenger to start for.
+      await streams.startNow();
+      await channels.startNow();
+    },
     channelOf(messageId) {
       return options.kv.get<ChannelMessageSurface>(askerKey(messageId))
         ?.channelKey;

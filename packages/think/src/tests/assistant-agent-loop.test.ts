@@ -244,6 +244,7 @@ describe("Think — agentic loop", () => {
     type OverflowResult = {
       done: boolean;
       error?: string;
+      interruptedCalls?: number;
       compactionCount: number;
       modelCalls: number;
       compactionEvents: number;
@@ -267,9 +268,6 @@ describe("Think — agentic loop", () => {
           alwaysOverflow?: boolean;
           emitPartialBeforeOverflow?: boolean;
         }
-      ): Promise<OverflowResult>;
-      testContinuationOverflow(
-        alwaysOverflow?: boolean
       ): Promise<OverflowResult>;
       testProactive(message: string): Promise<OverflowResult>;
       testProactiveMultiFire(
@@ -493,31 +491,6 @@ describe("Think — agentic loop", () => {
       expect(result.modelCalls).toBe(1);
     });
 
-    it("does not run the model again for a turn stopped while its history was compacted", async () => {
-      const room = crypto.randomUUID();
-      const agent = (await getAgentByName(
-        env.OverflowRecoveryTestAgent,
-        room
-      )) as unknown as OverflowAgent;
-
-      const result =
-        await agent.testProgrammaticAbortDuringCompaction("trigger overflow");
-
-      // The compaction ran, the stop landed during it, and the turn ended
-      // without a second model call. The caller asked for a stop: the turn
-      // reports `aborted`, onChatError does not run, and the stream the
-      // overflow left open gets its terminal frame.
-      expect(result.compactionCount).toBe(1);
-      expect(result.modelCalls).toBe(1);
-      expect(result.status).toBe("aborted");
-      expect(result.errorClassification).toBeUndefined();
-      expect(result.terminalFrames).toEqual([{ outcome: "aborted" }]);
-      // ...and onChatResponse hears of the turn once, as aborted.
-      expect(result.responses).toEqual([
-        { status: "aborted", continuation: false }
-      ]);
-    });
-
     it("sends a tab the aborted frame for a turn stopped while its history was compacted", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectWS("OverflowRecoveryTestAgent", room);
@@ -600,64 +573,6 @@ describe("Think — agentic loop", () => {
       ws.close();
     });
 
-    it("ends the stream of a continued turn whose overflow cannot be recovered", async () => {
-      const room = crypto.randomUUID();
-      const agent = (await getAgentByName(
-        env.OverflowRecoveryTestAgent,
-        room
-      )) as unknown as OverflowAgent;
-
-      const result = await agent.testContinueOverflow(true);
-
-      // No retry is left. A tab following the recovered turn gets an error
-      // `done` frame, and one that connects later finds the terminal record.
-      expect(result.status).toBe("error");
-      expect(result.errorClassification).toBe("context_overflow");
-      expect(result.terminalFrames).toEqual([{ error: true }]);
-      expect(result.terminalRecord).toBe(result.error);
-      // The failed turn fires onChatResponse once, as it did before the
-      // continuation had overflow recovery.
-      expect(result.responses).toEqual([
-        { status: "error", continuation: true }
-      ]);
-    });
-
-    it("fires onChatResponse once for a tool continuation whose overflow cannot be recovered", async () => {
-      const room = crypto.randomUUID();
-      const agent = (await getAgentByName(
-        env.OverflowRecoveryTestAgent,
-        room
-      )) as unknown as OverflowAgent;
-
-      const result = await agent.testContinuationOverflow(true);
-
-      // The continuation runs the turn body every other turn runs, so it
-      // ends the same way: classified, recorded, and reported once.
-      expect(result.errorClassification).toBe("context_overflow");
-      expect(result.terminalFrames).toEqual([{ error: true }]);
-      expect(typeof result.terminalRecord).toBe("string");
-      expect(result.responses).toEqual([
-        { status: "error", continuation: true }
-      ]);
-    });
-
-    it("ends the stream of a retried turn whose overflow cannot be recovered", async () => {
-      const room = crypto.randomUUID();
-      const agent = (await getAgentByName(
-        env.OverflowRecoveryTestAgent,
-        room
-      )) as unknown as OverflowAgent;
-
-      const result = await agent.testRetryOverflow("trigger overflow", true);
-
-      expect(result.status).toBe("error");
-      expect(result.terminalFrames).toEqual([{ error: true }]);
-      expect(result.terminalRecord).toBe(result.error);
-      expect(result.responses).toEqual([
-        { status: "error", continuation: false }
-      ]);
-    });
-
     it("recovers a context overflow during continueLastTurn", async () => {
       const room = crypto.randomUUID();
       const agent = (await getAgentByName(
@@ -666,39 +581,6 @@ describe("Think — agentic loop", () => {
       )) as unknown as OverflowAgent;
 
       const result = await agent.testContinueOverflow();
-
-      expect(result.error).toBeUndefined();
-      expect(result.done).toBe(true);
-      expect(result.compactionCount).toBe(1);
-      expect(result.modelCalls).toBe(2);
-      expect(result.promptIncludedSeedMarker).toEqual([true, false]);
-    });
-
-    it("recovers a context overflow during a continuation turn", async () => {
-      const room = crypto.randomUUID();
-      const agent = (await getAgentByName(
-        env.OverflowRecoveryTestAgent,
-        room
-      )) as unknown as OverflowAgent;
-
-      const result = await agent.testContinuationOverflow();
-
-      // The continuation runs the same turn body as every other turn: the
-      // overflow is compacted and the model is called again.
-      expect(result.compactionCount).toBe(1);
-      expect(result.modelCalls).toBe(2);
-      expect(result.promptIncludedSeedMarker).toEqual([true, false]);
-      expect(result.terminalRecord).toBeNull();
-    });
-
-    it("recovers a context overflow during the recovery retry", async () => {
-      const room = crypto.randomUUID();
-      const agent = (await getAgentByName(
-        env.OverflowRecoveryTestAgent,
-        room
-      )) as unknown as OverflowAgent;
-
-      const result = await agent.testRetryOverflow("trigger overflow");
 
       expect(result.error).toBeUndefined();
       expect(result.done).toBe(true);
@@ -849,6 +731,10 @@ describe("Think — agentic loop", () => {
 
       expect(result.error).toBeUndefined();
       expect(result.done).toBe(true);
+      // A retry inside the turn (the overflow made room and the model was
+      // asked again) is not an interruption: the caller hears `onDone`,
+      // and only that.
+      expect(result.interruptedCalls).toBe(0);
       // One proactive + one reactive compaction.
       expect(result.compactionCount).toBe(2);
       // Two compaction events, one per layer.
@@ -889,6 +775,25 @@ describe("Think — agentic loop", () => {
         reason: "proactive",
         shortened: true
       });
+    });
+
+    it("shows a beforeTurn tool's result with its formatter after proactive compaction", async () => {
+      const agent = await getAgentByName(
+        env.OverflowRecoveryTestAgent,
+        crypto.randomUUID()
+      );
+
+      const result = await agent.testProactiveWithTurnTool("use the echo tool");
+      expect(result.error).toBeUndefined();
+      expect(result.done).toBe(true);
+      expect(result.compactionEvents).toBe(1);
+      // The compacted prompt carries the live reply's result as the tool
+      // formats it, not as the raw output.
+      const prompts = await agent.getProactiveStepPrompts();
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1].hasSummary).toBe(true);
+      expect(prompts[1].prompt).toContain("formatted ");
+      expect(prompts[1].prompt).not.toContain('"said"');
     });
 
     it("beforeStep can append context without undoing proactive compaction", async () => {

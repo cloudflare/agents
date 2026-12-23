@@ -1,4 +1,12 @@
 {
   "extends": "agents/tsconfig",
-  "include": ["env.d.ts", "src/**/*.ts", "src/**/*.vue", "vite.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.vue",
+    "vite.config.ts",
+    ".cloudflare/types"
+  ],
+  "compilerOptions": {
+    "module": "esnext"
+  }
 }

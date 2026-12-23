@@ -28,6 +28,7 @@ import type {
   TurnConfig
 } from "@cloudflare/think";
 import { Agent, getAgentByName, routeAgentRequest } from "agents";
+import type { Connection, WSMessage } from "agents";
 import { genericObservability } from "agents/observability";
 import type { Observability, ObservabilityEvent } from "agents/observability";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -73,11 +74,36 @@ type Step =
       headers?: Record<string, string>;
       body?: string;
     }
+  /**
+   * The model call throws a platform transient before it streams: the
+   * plain "Network connection lost.", that error wrapped by a failed SQL
+   * query, or an error the platform flags `retryable`.
+   */
+  | { kind: "transient"; shape?: "sql-wrapped" | "retryable" }
   | { kind: "overflow" }
   | { kind: "auto" };
 
+/** A platform transient in each shape the platform has thrown one (#1730). */
+function shapedTransient(shape?: "sql-wrapped" | "retryable"): Error {
+  if (shape === "sql-wrapped") {
+    return new Error("SQL query failed: Network connection lost.", {
+      cause: new Error("Network connection lost.")
+    });
+  }
+  if (shape === "retryable") {
+    return Object.assign(new Error("probe: a retryable platform error"), {
+      retryable: true
+    });
+  }
+  return new Error("Network connection lost.");
+}
+
 type ProbeConfig = {
   script?: Step[];
+  /** Think: `actionPendingApprovalTtlMs`, how long a durable pause waits. */
+  pauseTtlMs?: number;
+  /** Think: the app no longer offers its actions. */
+  hideActions?: boolean;
   /** Any request whose messages JSON is longer than this gets a 400 overflow. */
   overflowOverChars?: number;
   /** Delay inside the compaction function. */
@@ -93,8 +119,8 @@ type ProbeConfig = {
   stallMs?: number;
   maxAttempts?: number;
   stableTimeoutMs?: number;
-  /** Throw from continueLastTurn while a recovery attempt runs it. */
-  throwInRecoveryContinue?: boolean;
+  /** onChatRecovery throws. */
+  throwInOnChatRecovery?: boolean;
   /** AIChatAgent: call abortAllRequests() inside onChatMessage after this delay. */
   abortAllInOnChatMessageMs?: number;
   /** AIChatAgent: pass the abort signal to streamText. */
@@ -103,12 +129,8 @@ type ProbeConfig = {
   overflow?: boolean;
   serverToolDelayMs?: number;
   concurrency?: unknown;
-  /** Throw a platform transient ("Network connection lost.") once from continueLastTurn in an attempt. */
-  transientInRecoveryOnce?: boolean;
   /** onChatRecovery declines from its Nth call on (1-based). */
   declineFromCall?: number;
-  /** Throw a platform transient once from waitUntilStable (the attempt's stable wait). */
-  transientInStableWaitOnce?: boolean;
   /** onChatRecovery stops the request it is asked about (a stop inside the stall route). */
   stopInOnChatRecovery?: boolean;
 };
@@ -153,6 +175,36 @@ function note(sql: SqlFn, value: unknown) {
   } catch {
     // storage may be gone
   }
+}
+
+/**
+ * Note each stop a tab sends at the moment it reaches the agent, before the
+ * agent handles it: the suite reads whether a stop came before its reply
+ * ended.
+ */
+function noteStops(
+  self: {
+    onMessage(connection: Connection, message: WSMessage): void | Promise<void>;
+  },
+  sql: SqlFn
+) {
+  const handle = self.onMessage.bind(self);
+  self.onMessage = (connection, message) => {
+    if (
+      typeof message === "string" &&
+      message.includes('"cf_agent_chat_request_cancel"')
+    ) {
+      try {
+        const frame = JSON.parse(message) as { type?: string; id?: string };
+        if (frame.type === "cf_agent_chat_request_cancel") {
+          note(sql, { stopReceived: frame.id ?? "" });
+        }
+      } catch {
+        // not JSON: not a stop
+      }
+    }
+    return handle(connection, message);
+  };
 }
 
 function eventSummary(event: ObservabilityEvent): Record<string, unknown> {
@@ -479,6 +531,11 @@ function fakeModel(sql: SqlFn): LanguageModel {
         forced = step;
         return http.doStream(options);
       }
+      if (step.kind === "transient") {
+        log("transient", { idx });
+        note(sql, { threwTransient: true });
+        throw shapedTransient(step.shape);
+      }
       log(step.kind === "tool" ? `tool-${step.name}` : "text", { idx });
       const tagMatch = lastUserText(messages).match(/msg (\d+)/g);
       const tag = tagMatch ? tagMatch[tagMatch.length - 1].slice(4) : undefined;
@@ -572,13 +629,6 @@ function readLog(sql: SqlFn) {
   return { events, responses, calls, notes };
 }
 
-function flagOnce(sql: SqlFn, key: string): boolean {
-  tables(sql);
-  const rows = sql`SELECT v FROM probe_cfg WHERE k = ${key}` as { v: string }[];
-  if (rows[0]) return false;
-  sql`INSERT OR REPLACE INTO probe_cfg (k, v) VALUES (${key}, '1')`;
-  return true;
-}
 function bump(sql: SqlFn, key: string): number {
   tables(sql);
   const rows = sql`SELECT v FROM probe_cfg WHERE k = ${key}` as { v: string }[];
@@ -663,6 +713,10 @@ function onRecovery(
   };
   note(sql, { onChatRecovery: true, kind: c.recoveryKind, attempt: c.attempt });
   const n = bump(sql, "recoveryCalls");
+  if (cfg.throwInOnChatRecovery) {
+    note(sql, { threwInOnChatRecovery: true });
+    throw new Error("probe: onChatRecovery threw");
+  }
   if (cfg.stopInOnChatRecovery && c.requestId) {
     note(sql, { stopInRoute: c.requestId.slice(0, 14) });
     stop(c.requestId);
@@ -670,36 +724,6 @@ function onRecovery(
   if (cfg.declineFromCall !== undefined && n >= cfg.declineFromCall)
     return { continue: false };
   return cfg.recoveryContinue === false ? { continue: false } : {};
-}
-
-/** Throws a recovery attempt's continueLastTurn as configured. */
-function beforeContinue(sql: SqlFn, options: SaveMessagesOptions | undefined) {
-  const cfg = readConfig(sql);
-  if (!options?.signal) return;
-  if (cfg.throwInRecoveryContinue) {
-    note(sql, { threwInRecoveryContinue: true });
-    throw new Error("probe: recovery attempt threw");
-  }
-  if (cfg.transientInRecoveryOnce && flagOnce(sql, "transientThrown")) {
-    note(sql, { threwTransient: true });
-    throw new Error("Network connection lost.");
-  }
-}
-
-/** Throws once from a recovery attempt's stable wait as configured. */
-function beforeStableWait(
-  sql: SqlFn,
-  options: { timeout?: number } | undefined
-) {
-  const cfg = readConfig(sql);
-  if (
-    cfg.transientInStableWaitOnce &&
-    options?.timeout !== undefined &&
-    flagOnce(sql, "stableTransientThrown")
-  ) {
-    note(sql, { threwTransientInStableWait: true });
-    throw new Error("Network connection lost.");
-  }
 }
 
 async function save(
@@ -726,6 +750,8 @@ export class ProbeChat extends AIChatAgent<Env> {
     super(ctx, env);
     applyRuntimeConfig(this, readConfig(this.s), this.s);
     bump(this.s, "starts");
+    // AIChatAgent has installed its chat handler by now.
+    noteStops(this, this.s);
   }
   private get s(): SqlFn {
     return this.sql.bind(this) as SqlFn;
@@ -768,20 +794,6 @@ export class ProbeChat extends AIChatAgent<Env> {
       this.abortRequest(id, "probe stop in route")
     );
   }
-  protected override async continueLastTurn(
-    body?: Record<string, unknown>,
-    options?: SaveMessagesOptions
-  ) {
-    beforeContinue(this.s, options);
-    return super.continueLastTurn(body, options);
-  }
-  protected override async waitUntilStable(options?: {
-    timeout?: number;
-    pendingInteraction?: () => boolean;
-  }) {
-    beforeStableWait(this.s, options);
-    return super.waitUntilStable(options);
-  }
 
   async probeSetConfig(cfg: ProbeConfig) {
     writeConfig(this.s, cfg);
@@ -822,8 +834,15 @@ export class ProbeThink extends Think<Env> {
     super(ctx, env);
     const cfg = readConfig(this.s);
     applyRuntimeConfig(this, cfg, this.s);
+    if (cfg.pauseTtlMs !== undefined) {
+      this.actionPendingApprovalTtlMs = cfg.pauseTtlMs;
+    }
     bump(this.s, "starts");
     this.contextOverflow = cfg.overflow ? { reactive: true } : undefined;
+  }
+  // Think installs its chat handler at start, before this hook.
+  override onStart(): void {
+    noteStops(this, this.s);
   }
   private get s(): SqlFn {
     return this.sql.bind(this) as SqlFn;
@@ -838,8 +857,24 @@ export class ProbeThink extends Think<Env> {
   override getTools(): ToolSet {
     return serverTools(readConfig(this.s));
   }
-  override getActions() {
+  override getActions(): ReturnType<Think<Env>["getActions"]> {
+    // An app that has stopped offering its actions.
+    if (readConfig(this.s).hideActions) return {};
     return {
+      // A durable-pause action that takes six seconds once approved.
+      pauseLong: action({
+        name: "pauseLong",
+        description: "A slow durable-pause action awaiting human approval",
+        inputSchema: z.object({ message: z.string() }),
+        kind: "durable-pause",
+        approvalSummary: "Approve the slow pause action",
+        execute: async ({ message }: { message: string }) => {
+          note(this.s, { longStart: true });
+          await sleep(6000);
+          note(this.s, { longEnd: true });
+          return `paused-long: ${message}`;
+        }
+      }),
       pauseAction: action({
         name: "pauseAction",
         description: "A durable-pause action awaiting human approval",
@@ -859,7 +894,8 @@ export class ProbeThink extends Think<Env> {
         "deleteFile",
         "getUserLocation",
         "getUserTimezone",
-        "pauseAction"
+        "pauseAction",
+        "pauseLong"
       ],
       ...(cfg.maxRetries !== undefined && { maxRetries: cfg.maxRetries })
     };
@@ -904,24 +940,13 @@ export class ProbeThink extends Think<Env> {
       this.abortRequest(id, "probe stop in route")
     );
   }
-  protected override async continueLastTurn(
-    body?: Record<string, unknown>,
-    options?: SaveMessagesOptions
-  ) {
-    beforeContinue(this.s, options);
-    return super.continueLastTurn(body, options);
-  }
-  protected override async waitUntilStable(options?: {
-    timeout?: number;
-    pendingInteraction?: () => boolean;
-  }) {
-    beforeStableWait(this.s, options);
-    return super.waitUntilStable(options);
-  }
 
   async probeSetConfig(cfg: ProbeConfig) {
     writeConfig(this.s, cfg);
     applyRuntimeConfig(this, cfg, this.s);
+    if (cfg.pauseTtlMs !== undefined) {
+      this.actionPendingApprovalTtlMs = cfg.pauseTtlMs;
+    }
     this.contextOverflow = cfg.overflow ? { reactive: true } : undefined;
     return cfg;
   }

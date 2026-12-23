@@ -59,8 +59,15 @@ export class ThinkProgressChild extends Think {
     if (this.ctx.storage.kv.get("test:long-reply")) {
       this.replyStarted.resolve();
       return createDelayedMultiChunkMockModel(
-        Array.from({ length: 20 }, (_, k) => `w${k} `),
+        Array.from({ length: 40 }, (_, k) => `w${k} `),
         250
+      );
+    }
+    // A reply a test resets this agent in the middle of.
+    if (this.ctx.storage.kv.get("test:reset-reply")) {
+      return createDelayedMultiChunkMockModel(
+        ["one ", "two ", "three ", "four ", "five ", "six "],
+        150
       );
     }
     // A reply long enough to still be streaming when a held report is let go.
@@ -239,6 +246,7 @@ export class ThinkProgressChild extends Think {
   ): ReturnType<Think["tailAgentToolRun"]> {
     const tail = await super.tailAgentToolRun(...args);
     this.tailOpens++;
+    this.tailFollowed.resolve();
     if (this.reportGate) {
       this.reportsPublished ??= gate();
       this.reportGate.resolve();
@@ -255,7 +263,48 @@ export class ThinkProgressChild extends Think {
     this.reportsPublished.resolve();
   }
 
-  /** Its replies stream for long (20 chunks, 250 ms apart), across resets. */
+  /**
+   * Its replies stream for long (40 chunks, 250 ms apart: 10 s), across
+   * resets. Long enough for a parent to be reset more often than its
+   * recovery budget on a slow machine: a reset, the restart and the rerun
+   * can take seconds each.
+   */
+  /**
+   * Report progress before the reply's first chunk: the progress frame is
+   * then the first frame of the run's stream, ahead of `start`.
+   */
+  async reportBeforeTheReplyForTest(
+    when: "tailed" | "early" = "tailed"
+  ): Promise<void> {
+    this.ctx.storage.kv.put("test:progress-first", when);
+  }
+
+  /** Opens when a parent has opened its tail of a run here. */
+  private readonly tailFollowed = gate();
+
+  override async beforeTurn(): Promise<void> {
+    const first = this.ctx.storage.kv.get<"tailed" | "early">(
+      "test:progress-first"
+    );
+    if (!first) return;
+    // `tailed`: once the parent follows the run, so the frame reaches it
+    // through the tail as the first frame of the stream. `early`: at once,
+    // before the tail opens, so the tail starts at a stored chunk whose
+    // place is past the frame's.
+    if (first === "tailed") await this.tailFollowed.promise;
+    await this.reportProgress({ message: "starting", fraction: 0 });
+  }
+
+  /** Its replies take about a second, so a test can reset it mid-reply. */
+  async streamToBeResetForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:reset-reply", true);
+  }
+
+  /** End this agent's isolate, as an eviction does. */
+  async resetChildForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
+
   async streamForLongForTest(): Promise<void> {
     this.ctx.storage.kv.put("test:long-reply", true);
   }
@@ -348,6 +397,40 @@ export class ThinkProgressParent extends Think {
   /** How many times this agent's tool has run the child's run (durable). */
   async childRunsForTest(): Promise<number> {
     return this.ctx.storage.kv.get<number>("test:n9-runs") ?? 0;
+  }
+
+  /**
+   * The progress credited to this agent's running turn for its child's
+   * output (Think keeps it on the turn's run). A test
+   * waits for it to grow before it resets the agent again.
+   */
+  async turnCreditForTest(): Promise<number> {
+    const harness = (
+      this as unknown as {
+        harness?: {
+          session(): {
+            id: string;
+            pending(): Promise<Array<{ status: string; operationId: string }>>;
+          };
+        };
+      }
+    ).harness;
+    if (!harness) {
+      throw new Error(
+        "turnCreditForTest: this agent has no harness to keep a turn's credit on its run"
+      );
+    }
+    const operationId = (await harness.session().pending()).find(
+      (operation) => operation.status === "running"
+    )?.operationId;
+    if (operationId === undefined) return 0;
+    const run =
+      this.tasks.peek(operationId) ??
+      this.tasks.peek(JSON.stringify([harness.session().id, operationId]));
+    const credit = (
+      run?.metadata?.chat as { progressCredit?: unknown } | undefined
+    )?.progressCredit;
+    return typeof credit === "number" ? credit : 0;
   }
 
   /** How many times this agent has opened its tail of the child's run. */
@@ -546,6 +629,161 @@ export class ThinkProgressParent extends Think {
         .map((chunk) => chunk.delta)
         .join("")
     };
+  }
+
+  /**
+   * As {@link runChildThenReplayForTest}, with the child's isolate reset
+   * once the first of its text reached this agent: the parent follows the
+   * child's recovered reply to its end. `resetAt` is how many frames had
+   * been broadcast when the child was reset.
+   */
+  async runChildThroughItsResetThenReplayForTest(runId: string): Promise<{
+    status: string;
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+    resetAt: number;
+  }> {
+    this.events = [];
+    const child = await this.subAgent(ThinkProgressChild, runId);
+    await child.streamToBeResetForTest();
+    const running = this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work"
+    });
+    const textReached = () =>
+      this.events.some(
+        (event) =>
+          event.event.kind === "chunk" &&
+          event.event.body.includes('"text-delta"')
+      );
+    const deadline = Date.now() + 10_000;
+    while (!textReached() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const resetAt = this.events.length;
+    await child.resetChildForTest().catch(() => {});
+    const result = await running;
+    const live = [...this.events];
+    const replay: AgentToolEventMessage[] = [];
+    const connection = {
+      id: "replay-capture",
+      send(body: string | ArrayBuffer | ArrayBufferView) {
+        if (typeof body !== "string") return;
+        const message = JSON.parse(body) as AgentToolEventMessage;
+        if (message.type === "agent-tool-event") replay.push(message);
+      }
+    };
+    await (
+      this as unknown as {
+        _agentTools: {
+          _replayAgentToolRuns(connection: unknown): Promise<void>;
+        };
+      }
+    )._agentTools._replayAgentToolRuns(connection);
+    return { status: result.status, live, replay, resetAt };
+  }
+
+  /**
+   * Run the child as a tool, then replay the run as a tab that connects
+   * afterwards is sent it: the frames this agent broadcast while the run
+   * went on, and the replay's.
+   */
+  async runChildThenReplayForTest(
+    runId: string,
+    /**
+     * The child reports progress before its reply's first chunk: once the
+     * parent's tail is open (`true` or `"tailed"`), or before it (`"early"`).
+     */
+    progressFirst?: boolean | "tailed" | "early"
+  ): Promise<{
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+  }> {
+    this.events = [];
+    if (progressFirst) {
+      await (
+        await this.subAgent(ThinkProgressChild, runId)
+      ).reportBeforeTheReplyForTest(
+        progressFirst === "early" ? "early" : "tailed"
+      );
+    }
+    await this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work"
+    });
+    const live = [...this.events];
+    const replay: AgentToolEventMessage[] = [];
+    const connection = {
+      id: "replay-capture",
+      send(body: string | ArrayBuffer | ArrayBufferView) {
+        if (typeof body !== "string") return;
+        const message = JSON.parse(body) as AgentToolEventMessage;
+        if (message.type === "agent-tool-event") replay.push(message);
+      }
+    };
+    await (
+      this as unknown as {
+        _agentTools: {
+          _replayAgentToolRuns(connection: unknown): Promise<void>;
+        };
+      }
+    )._agentTools._replayAgentToolRuns(connection);
+    return { live, replay };
+  }
+
+  /**
+   * Start the child as a DETACHED run; the call returns once it is
+   * started. `progressFirst`: as for `runChildThenReplayForTest`.
+   */
+  async startDetachedChildForTest(
+    runId: string,
+    progressFirst?: "tailed" | "early"
+  ): Promise<void> {
+    this.events = [];
+    if (progressFirst) {
+      await (
+        await this.subAgent(ThinkProgressChild, runId)
+      ).reportBeforeTheReplyForTest(progressFirst);
+    }
+    await this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work",
+      detached: true
+    });
+  }
+
+  /**
+   * The frames broadcast since the run was started, and what a tab that
+   * connects now is replayed.
+   */
+  async liveAndReplayForTest(): Promise<{
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+  }> {
+    const live = [...this.events];
+    const replay: AgentToolEventMessage[] = [];
+    const connection = {
+      id: "replay-capture",
+      send(body: string | ArrayBuffer | ArrayBufferView) {
+        if (typeof body !== "string") return;
+        const message = JSON.parse(body) as AgentToolEventMessage;
+        if (message.type === "agent-tool-event") replay.push(message);
+      }
+    };
+    await (
+      this as unknown as {
+        _agentTools: {
+          _replayAgentToolRuns(connection: unknown): Promise<void>;
+        };
+      }
+    )._agentTools._replayAgentToolRuns(connection);
+    return { live, replay };
   }
 
   /**

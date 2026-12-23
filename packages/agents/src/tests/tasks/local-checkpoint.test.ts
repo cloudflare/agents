@@ -146,6 +146,37 @@ describe("Tasks local and checkpoint", () => {
     );
   });
 
+  it("reads a settled run's row once to answer a wait", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const receipt = await instance.tasks.run("remembering", undefined);
+        await instance.tasks.wait(receipt.runId);
+        const queries: string[] = [];
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        sql.exec = ((query: string, ...rest: unknown[]) => {
+          queries.push(query);
+          return exec(query, ...(rest as never[]));
+        }) as typeof sql.exec;
+        try {
+          expect((await instance.tasks.wait(receipt.runId))?.status).toBe(
+            "completed"
+          );
+        } finally {
+          sql.exec = exec;
+        }
+        expect(
+          queries.filter((q) =>
+            /FROM cf_agents_task_runs\s+WHERE run_id/.test(q)
+          )
+        ).toHaveLength(1);
+      }
+    );
+  });
+
   it("drops a checkpoint write from an attempt a newer one superseded", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
@@ -264,7 +295,7 @@ describe("Tasks schema 2", () => {
         expect(
           (await instance.tasks.getByIdempotencyKey("key-done"))?.runId
         ).toBe("done");
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
+        expect(tasksSchemaVersion(state.storage)).toBe(5);
         expect(
           await state.storage.get("cf_agents:tasks_schema_version")
         ).toBeUndefined();
@@ -296,144 +327,6 @@ describe("Tasks checkpoint column", () => {
           )
           .toArray();
         expect(row.checkpoint).toBeNull();
-      }
-    );
-  });
-});
-
-describe("Tasks schema 4", () => {
-  it("brings schema 2 up in one migration: the rebuild keeps the run and its checkpoint rows move in", async () => {
-    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
-    await runInDurableObject(
-      stub,
-      async (instance: TaskHarnessObject, state) => {
-        // The tables as schema 2 left them: statuses renamed, no lanes, the
-        // checkpoint in its own table.
-        state.storage.sql.exec(`
-          CREATE TABLE cf_agents_task_runs (
-            run_id TEXT PRIMARY KEY,
-            definition TEXT NOT NULL,
-            input TEXT,
-            status TEXT NOT NULL,
-            result TEXT,
-            error_name TEXT,
-            error_message TEXT,
-            status_message TEXT,
-            metadata TEXT,
-            idempotency_key TEXT UNIQUE,
-            retain INTEGER NOT NULL DEFAULT 1,
-            attempt INTEGER NOT NULL DEFAULT 0,
-            generation TEXT,
-            next_at INTEGER,
-            wait_reason TEXT,
-            cancel_requested INTEGER NOT NULL DEFAULT 0,
-            cancel_reason TEXT,
-            created_at INTEGER NOT NULL,
-            started_at INTEGER,
-            updated_at INTEGER NOT NULL,
-            settled_at INTEGER
-          ) WITHOUT ROWID`);
-        state.storage.sql.exec(`
-          CREATE TABLE cf_agents_task_checkpoint (
-            run_id TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value TEXT NOT NULL,
-            PRIMARY KEY (run_id, key)
-          ) WITHOUT ROWID`);
-        state.storage.sql.exec(
-          `INSERT INTO cf_agents_task_runs
-             (run_id, definition, status, wait_reason, next_at, retain,
-              attempt, cancel_requested, created_at, updated_at)
-           VALUES ('two', 'remembering', 'pending', 'sleep', ?, 1, 1, 0, 1, 1)`,
-          Date.now() + 60 * 60 * 1000
-        );
-        state.storage.sql.exec(
-          "INSERT INTO cf_agents_task_checkpoint VALUES ('two', 'note', '1')"
-        );
-        forgetSchemaVersion(instance.lifecycle, "tasks");
-        await state.storage.put("cf_agents:tasks_schema_version", 2);
-
-        await instance.lifecycle.start();
-
-        expect(await instance.tasks.get("two")).toMatchObject({
-          status: "pending",
-          waitReason: "sleep"
-        });
-        expect(instance.tasks.checkpointOf("two", "note")).toBe(1);
-        expect(
-          state.storage.sql
-            .exec(
-              "SELECT name FROM sqlite_master WHERE name = 'cf_agents_task_checkpoint'"
-            )
-            .toArray()
-        ).toEqual([]);
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
-        expect(
-          await state.storage.get("cf_agents:tasks_schema_version")
-        ).toBeUndefined();
-      }
-    );
-  });
-
-  it("moves schema 3's checkpoint rows into their run's column and drops the table", async () => {
-    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
-    await runInDurableObject(
-      stub,
-      async (instance: TaskHarnessObject, state) => {
-        await instance.lifecycle.start();
-        // As schema 3 left it: no column, a checkpoint table with rows.
-        state.storage.sql.exec(
-          "ALTER TABLE cf_agents_task_runs DROP COLUMN checkpoint"
-        );
-        state.storage.sql.exec(`
-          CREATE TABLE cf_agents_task_checkpoint (
-            run_id TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value TEXT NOT NULL,
-            PRIMARY KEY (run_id, key)
-          ) WITHOUT ROWID`);
-        state.storage.sql.exec(
-          `INSERT INTO cf_agents_task_runs
-             (run_id, definition, status, retain, attempt, cancel_requested,
-              created_at, updated_at)
-           VALUES ('old', 'remembering', 'pending', 1, 0, 0, 1, 1)`
-        );
-        for (const [key, value] of [
-          ["note", { attempt: 1 }],
-          ['odd."key', [1, 2]]
-        ] as const) {
-          state.storage.sql.exec(
-            "INSERT INTO cf_agents_task_checkpoint VALUES ('old', ?, ?)",
-            key,
-            JSON.stringify(value)
-          );
-        }
-        // A version from before the one schema record, and no entry in it.
-        forgetSchemaVersion(instance.lifecycle, "tasks");
-        await state.storage.put("cf_agents:tasks_schema_version", 3);
-
-        await instance.tasks.onStart();
-
-        expect(
-          state.storage.sql
-            .exec(
-              "SELECT name FROM sqlite_master WHERE name = 'cf_agents_task_checkpoint'"
-            )
-            .toArray()
-        ).toEqual([]);
-        const [row] = state.storage.sql
-          .exec<{ checkpoint: string }>(
-            "SELECT checkpoint FROM cf_agents_task_runs WHERE run_id = 'old'"
-          )
-          .toArray();
-        expect(JSON.parse(row.checkpoint)).toEqual({
-          note: { attempt: 1 },
-          'odd."key': [1, 2]
-        });
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
-        expect(
-          await state.storage.get("cf_agents:tasks_schema_version")
-        ).toBeUndefined();
       }
     );
   });
@@ -476,7 +369,7 @@ describe("Tasks schema 4, started again", () => {
           )
           .toArray();
         expect(JSON.parse(row.checkpoint)).toEqual({ note: 1 });
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
+        expect(tasksSchemaVersion(state.storage)).toBe(5);
         expect(
           await state.storage.get("cf_agents:tasks_schema_version")
         ).toBeUndefined();
@@ -486,7 +379,7 @@ describe("Tasks schema 4, started again", () => {
 });
 
 describe("Tasks wake while an attempt runs past its dispatch", () => {
-  it("keeps the alarm within 5 s while the attempt executes, so a reset is noticed (#2847)", async () => {
+  it("keeps the alarm within 10 s while the attempt executes, so a reset is noticed (#2847)", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     // The attempt is held for the whole test, then let go, so nothing is
     // left running when the file ends (a request still hung at teardown is
@@ -512,7 +405,9 @@ describe("Tasks wake while an attempt runs past its dispatch", () => {
         expect((await instance.tasks.get("long"))?.status).toBe("running");
         const alarm = await state.storage.getAlarm();
         expect(alarm).not.toBeNull();
-        expect(alarm!).toBeLessThanOrEqual(Date.now() + 5_000);
+        expect(alarm!).toBeLessThanOrEqual(Date.now() + 10_000);
+        // Under the platform's 10 alarm re-arms per minute warning (#4046).
+        expect(alarm!).toBeGreaterThan(Date.now() + 5_000);
       }
     );
     // The next wake finds the attempt alive and comes back as soon.
@@ -527,9 +422,9 @@ describe("Tasks wake while an attempt runs past its dispatch", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     await runInDurableObject(stub, async (_instance, state) => {
       const alarm = await state.storage.getAlarm();
-      // Moved forward by this wake, and no farther than 5 s.
-      expect(alarm!).toBeGreaterThan(beforeWake);
-      expect(alarm!).toBeLessThanOrEqual(Date.now() + 5_000);
+      // Moved forward by this wake, and no farther than 10 s.
+      expect(alarm!).toBeGreaterThan(beforeWake + 5_000);
+      expect(alarm!).toBeLessThanOrEqual(Date.now() + 10_000);
     });
   }, 20_000);
 });

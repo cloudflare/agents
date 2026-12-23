@@ -12,13 +12,14 @@ export default defineConfig({
   plugins: [
     stripNodeModulesSourceMapReferences(),
     cloudflareTest({
-      wrangler: {
-        configPath: path.join(testsDir, "wrangler.jsonc")
-      }
+      config: path.join(testsDir, "cloudflare.config.ts")
     })
   ],
   test: {
     name: "workers",
+    // A test that reaches its end without one assertion fails: it proves
+    // nothing, and reads as coverage.
+    expect: { requireAssertions: true },
     include: [path.join(testsDir, "**/*.test.ts")],
     setupFiles: [path.join(testsDir, "setup.ts")],
     testTimeout: 10000,

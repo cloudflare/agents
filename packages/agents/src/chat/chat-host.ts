@@ -9,8 +9,21 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
+  type AgentContextStore
+} from "../internal_context";
+import {
+  getConnectionFlag,
+  isConnectionReadonly,
+  registerInternalConnectionKeys,
+  setConnectionFlag
+} from "../websockets/connection-flags";
 import { readUIMessageStream } from "ai";
+import { deltaJoiner } from "./joined-deltas";
+import { toolPartAsError } from "./tool-state";
 import type { UIMessage, UIMessageChunk } from "ai";
+import type { Session } from "../sessions/handle";
 import type { Sessions } from "../sessions/sessions";
 import type { Streams } from "../streams/streams";
 import type { Tasks } from "../tasks/tasks";
@@ -22,7 +35,7 @@ import type {
 } from "../tasks/types";
 import { withFiberStash } from "../fiber-stash";
 import type { StreamWriter } from "../streams/types";
-import type { Connection } from "agents";
+import type { Connection } from "../lifecycle/types";
 import type { ClientToolSchema } from "./client-tools";
 import type {
   ChatRecoveryConfig,
@@ -32,8 +45,9 @@ import type {
 import {
   chatRecoveryBackoffSeconds,
   retryAfterSeconds
-} from "./recovery-engine";
+} from "./recovery-backoff";
 import {
+  chatRecoveryAttemptNumber,
   evaluateChatRecoveryIncident,
   resolveChatRecoveryConfig
 } from "./recovery-incident";
@@ -41,6 +55,7 @@ import type { ChatRecoveryIncident } from "./recovery-incident";
 import { TaskSettlement } from "../tasks/settlement";
 import {
   continuationWaitsOnClient,
+  INTERRUPTED_TOOL_ERROR_TEXT,
   interruptedToolPartAsError,
   repairTranscriptBeforeTurn
 } from "./before-turn";
@@ -50,7 +65,7 @@ import {
   stripTrailingReasoning
 } from "./repair-transcript";
 import { settleInterruptedPart } from "./message-builder";
-import { transcriptEndsInAnswer } from "./continuation-turn";
+import { transcriptEndsInAnswer } from "./before-turn";
 import { TaskCancellation } from "../tasks/replay";
 import { frameText } from "./chat-frames";
 import { ChatStreamStalledError } from "./stall-watchdog";
@@ -59,12 +74,14 @@ import { sendIfOpen } from "./connection";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 import { responseSource } from "./reply-source";
 import { ROW_VALUE_BYTES, utf8Length } from "../internal/platform-limits";
+import { onlyServerToolCalls } from "./tab-tool-calls";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
   storableRequestContext
 } from "./request-context";
 export { CHAT_REQUEST_CONTEXT_KEY, storableRequestContext };
 import {
+  recentChatTerminal,
   recordRecentChatTerminal,
   type RecentTerminalsKv
 } from "./recent-terminals";
@@ -94,7 +111,7 @@ export interface ChatDeps {
    * keeps the ends of its last requests there, so a tab that was away when
    * its request ended learns how it ended.
    */
-  readonly kv: RecentTerminalsKv;
+  readonly kv: RecentTerminalsKv & { delete(key: string): unknown };
   /**
    * Publish an observability event where the hosts published it: the
    * `chat:*` events (`chat:transcript:repaired`, `chat:continuation:dropped`,
@@ -111,6 +128,46 @@ export interface ChatDeps {
    * write outside a turn: a tab's tool answer. Absent: stored as it is.
    */
   readonly sanitizeForPersistence?: (message: UIMessage) => UIMessage;
+  /**
+   * @internal The host's own view of the chat, when it keeps one that is
+   * not the whole stored transcript (a window bounded in bytes): what a
+   * tab is sent as the message list. `reread` reads storage first (for a
+   * write made outside a turn), which re-windows the view; without it the
+   * view is sent as it stands.
+   */
+  readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
+  /**
+   * @internal The messages the host holds in memory, in step with every
+   * stored write (the stored path to its newest message, whole or its
+   * newest part). A turn whose transcript ends at the newest of them gives
+   * the model these, and a message a tab sends back that equals the held
+   * one is known to be stored as it is: neither reads the stored messages
+   * again. The lists tabs are sent do not come from here. A host whose
+   * list is not that path now (a window of it, or not current) answers
+   * `undefined`: the dispatch then compares a tab's list with the host's
+   * `transcript` view instead, and the turn reads the stored messages.
+   */
+  readonly heldMessages?: () => readonly UIMessage[] | undefined;
+  /**
+   * @internal Whether those held messages are the WHOLE stored path, not
+   * its newest part within a byte budget. Only then may a transcript that
+   * ends at an older message be taken from them (the list cut there): a
+   * window cut at an older message would hold less than the stored path
+   * to it does.
+   */
+  readonly heldIsWhole?: () => boolean | Promise<boolean>;
+  /**
+   * @internal Open one of the host's grouping spans around `run`: the
+   * host's own helper (the Agent's `_withAgentSpan`), which adds its
+   * component and identity. The chat module names the span and gives the
+   * turn's attributes. Absent: `run` is called bare.
+   */
+  readonly span?: <T>(
+    name: string,
+    phase: string,
+    attributes: Readonly<Record<string, string | number | boolean | undefined>>,
+    run: () => T
+  ) => T;
   /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
@@ -188,18 +245,36 @@ export interface ChatHooks {
   onRecovery?(
     context: ChatRecoveryContext
   ): ChatRecoveryOptions | void | Promise<ChatRecoveryOptions | void>;
+  /**
+   * @internal One call of `respond` is over: its reply was read to the end
+   * (`completed`), stopped, failed, or will be asked again (`retry`). For
+   * a host that keeps something open for the length of a call (a span).
+   */
+  callEnded?(end: {
+    requestId: string;
+    status: ChatTurnResult["status"] | "retry";
+    error?: unknown;
+  }): void;
   /** Default: every error is terminal. */
   classifyError?(
     error: unknown,
     inBand: boolean
   ): "terminal" | "transient" | "overflow";
+  /**
+   * What the tabs are told of a model call that failed for good, in place
+   * of the error's own message: the app's say over the text a client
+   * sees, live and replayed. Default: the error's message. `error` is the
+   * failure's text when an earlier attempt failed (a retry the recovery
+   * declined). The turn's result keeps the error's own message.
+   */
+  errorText?(
+    error: unknown,
+    context: { readonly requestId: string; readonly inBand: boolean }
+  ): string;
   /** Make room, and say whether to call the model again. */
   onContextOverflow?(call: ChatModelCall): Promise<boolean>;
   /** Rewrite a chunk before it is stored and sent. */
-  transformChunk?(
-    chunk: UIMessageChunk,
-    parts: readonly UIMessage["parts"][number][]
-  ): UIMessageChunk;
+  transformChunk?(chunk: UIMessageChunk): UIMessageChunk;
   /**
    * Whether a chunk repeats a call the reply already held before this
    * stream (a provider replaying an earlier tool round trip, #1404). Such a
@@ -263,6 +338,41 @@ export interface ChatOptions {
 }
 
 /** Whether any tab is connected to the host. */
+
+/**
+ * The longest delta one chunk carries, in UTF-16 code units: its JSON is
+ * under a megabyte whatever its characters are (one that JSON escapes takes
+ * six bytes), so it fits a stored chunk and a frame.
+ */
+const DELTA_UNITS = 150_000;
+
+/**
+ * A text, reasoning or tool-input delta longer than one chunk carries, as
+ * several deltas of the same part that say the same; any other chunk as it
+ * is.
+ */
+function deltasThatFit(chunk: UIMessageChunk): UIMessageChunk[] {
+  const field =
+    chunk.type === "text-delta" || chunk.type === "reasoning-delta"
+      ? "delta"
+      : chunk.type === "tool-input-delta"
+        ? "inputTextDelta"
+        : undefined;
+  if (field === undefined) return [chunk];
+  // SAFETY: the three delta chunks carry their text in that field.
+  const whole = (chunk as unknown as Record<string, string>)[field];
+  if (typeof whole !== "string" || whole.length <= DELTA_UNITS) return [chunk];
+  const pieces: UIMessageChunk[] = [];
+  for (let at = 0; at < whole.length; at += DELTA_UNITS) {
+    let end = Math.min(at + DELTA_UNITS, whole.length);
+    // Never between the two halves of one character.
+    const code = whole.charCodeAt(end - 1);
+    if (end < whole.length && code >= 0xd800 && code <= 0xdbff) end -= 1;
+    pieces.push({ ...chunk, [field]: whole.slice(at, end) } as UIMessageChunk);
+    at = end - DELTA_UNITS;
+  }
+  return pieces;
+}
 function hasConnection(sockets: NonNullable<ChatDeps["webSockets"]>): boolean {
   for (const _ of sockets.getConnections()) return true;
   return false;
@@ -278,6 +388,69 @@ export interface ChatHost {
   respond(call: ChatModelCall): Promise<ChatModelStream | undefined>;
   readonly hooks?: ChatHooks;
   readonly options?: ChatOptions;
+}
+
+/** How many stored messages a walk back from the newest reads at a time. */
+const NEWEST_PAGE = 8;
+
+/**
+ * @internal The newest user message on the stored path, found from its
+ * end: the messages after it (a reply, a tool's) are few, so this reads a
+ * handful of messages whatever the chat's length.
+ *
+ * @param session - The chat's session.
+ * @param stopAt - A message id to stop at: the search is over when the walk
+ *   reaches it.
+ * @returns `id`: the newest user message's id, when there is one before
+ *   `stopAt` (or on the whole path, without `stopAt`). `reached`: whether
+ *   the walk met `stopAt`.
+ */
+export async function newestQuestion(
+  session: Session,
+  stopAt?: string
+): Promise<{ id?: string; reached: boolean }> {
+  let after: string | undefined;
+  for (;;) {
+    const page = await session.internal_storedPathRows({
+      skip: 0,
+      limit: NEWEST_PAGE,
+      ...(after !== undefined && { after })
+    });
+    for (const row of page) {
+      if (row.id === stopAt) return { reached: true };
+      const message = (await session.getMessage(row.id)) as {
+        role?: string;
+      } | null;
+      if (message?.role === "user") return { id: row.id, reached: false };
+    }
+    if (page.length < NEWEST_PAGE) return { reached: false };
+    after = page[page.length - 1].id;
+  }
+}
+
+/** The size of each message a host holds, measured once. */
+const heldSizes = new WeakMap<object, number>();
+
+/** Encodes a held message's JSON to count its bytes. */
+const heldEncoder = new TextEncoder();
+
+/**
+ * How large the messages a host holds in memory are, as bytes of JSON (the
+ * unit a windowed read counts a stored row in): what `hydrationByteBudget`
+ * is compared with before a turn takes them without reading storage. A
+ * message is measured once.
+ */
+function heldSize(messages: readonly UIMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    let size = heldSizes.get(message);
+    if (size === undefined) {
+      size = heldEncoder.encode(JSON.stringify(message)).byteLength;
+      heldSizes.set(message, size);
+    }
+    total += size;
+  }
+  return total;
 }
 
 /**
@@ -463,6 +636,87 @@ export interface ContinueRequests {
   clear(): void;
 }
 
+/** The storage key of the list of tool answers held for cut-off turns. */
+const HELD_ANSWERS_KEY = "cf:chat:held-answers";
+/** The storage key of one held answer, by its slot. */
+const HELD_ANSWER_PREFIX = "cf:chat:held-answer:";
+
+/**
+ * @internal A tab's answer to a tool call of a turn that was cut off, held
+ * until the attempt that recovers the turn has stored its reply. Stored, so
+ * that a reset before then keeps it: the tab does not send it twice. The
+ * list is in the order the answers came; each answer is a value of its own.
+ */
+export interface HeldAnswer {
+  /** The call it answers. */
+  readonly key: string;
+  readonly session: string;
+  /** The cut-off turn. */
+  readonly requestId: string;
+  readonly lane: { readonly definition: string; readonly lane: string };
+  readonly autoContinue?: boolean;
+  /** Where the answer itself is stored. */
+  readonly slot: string;
+}
+
+/** @internal The held answers this chat host stored, oldest first. */
+export function storedHeldAnswers(kv: ChatDeps["kv"]): HeldAnswer[] {
+  const stored = kv.get<HeldAnswer[]>(HELD_ANSWERS_KEY);
+  return Array.isArray(stored) ? stored : [];
+}
+
+/** @internal The answer a stored entry holds. */
+export function heldAnswerOf(kv: ChatDeps["kv"], held: HeldAnswer): unknown {
+  return kv.get(HELD_ANSWER_PREFIX + held.slot);
+}
+
+/**
+ * @internal Store a held answer.
+ *
+ * @returns False when the answer is too large for a stored value: it is
+ * held by this isolate only.
+ */
+export function storeHeldAnswer(
+  kv: ChatDeps["kv"],
+  held: HeldAnswer,
+  answer: unknown
+): boolean {
+  try {
+    kv.put(HELD_ANSWER_PREFIX + held.slot, answer);
+  } catch {
+    return false;
+  }
+  kv.put(HELD_ANSWERS_KEY, [...storedHeldAnswers(kv), held]);
+  return true;
+}
+
+/** @internal Remove the stored held answers `drop` names. */
+export function dropHeldAnswers(
+  kv: ChatDeps["kv"],
+  drop: (held: HeldAnswer) => boolean
+): void {
+  const stored = storedHeldAnswers(kv);
+  const dropped = stored.filter(drop);
+  if (dropped.length === 0) return;
+  if (dropped.length === stored.length) kv.delete(HELD_ANSWERS_KEY);
+  else {
+    kv.put(
+      HELD_ANSWERS_KEY,
+      stored.filter((held) => !dropped.includes(held))
+    );
+  }
+  for (const held of dropped) kv.delete(HELD_ANSWER_PREFIX + held.slot);
+}
+
+/**
+ * @internal Set by the module that applies tool answers. Called when a
+ * turn's attempt starts: the first time in an isolate, the answers an
+ * isolate that is gone held for the chat are read back and applied.
+ */
+export const heldAnswerRestorer: {
+  restore?: (deps: ChatDeps) => void;
+} = {};
+
 const continueRequests = new WeakMap<Streams, ContinueRequests>();
 
 /** @internal The replies of this chat host an answer asked to continue. */
@@ -513,6 +767,381 @@ export function liveTurnsOf(streams: Streams): Map<string, LiveTurn> {
   let turns = liveTurns.get(streams);
   if (!turns) liveTurns.set(streams, (turns = new Map()));
   return turns;
+}
+
+/** A turn's attempt, from its start until it has returned. */
+interface RunningTurn {
+  /** The turn's request. */
+  readonly requestId: string;
+  /** Aborted once the turn is stopped. */
+  readonly signal: AbortSignal;
+  /** Resolves when the attempt has stored what it keeps and returned. */
+  readonly ended: Promise<void>;
+}
+
+const runningTurns = new WeakMap<Streams, Map<string, RunningTurn>>();
+
+/**
+ * @internal The attempts running in this isolate, by session. Unlike a live
+ * turn, an attempt is here until it has returned: a stopped one is still
+ * storing what it keeps after its stream is gone.
+ */
+export function runningTurnsOf(streams: Streams): Map<string, RunningTurn> {
+  let turns = runningTurns.get(streams);
+  if (!turns) runningTurns.set(streams, (turns = new Map()));
+  return turns;
+}
+
+/**
+ * @internal Tell the tabs of `sockets` that `requestId` ended: those that
+ * `among` picks are recorded as told.
+ *
+ * @returns The connection ids told before, which are not sent it again.
+ *   Sockets that share an id (a tab's old socket and the one that replaced
+ *   it) are one tab: told, or not, together.
+ */
+export function toldBefore(
+  streams: Streams,
+  sockets: { getConnections(): Iterable<Connection> },
+  requestId: string,
+  among: (connection: Connection) => boolean = () => true
+): string[] {
+  const first = new Map<string, boolean>();
+  for (const connection of sockets.getConnections()) {
+    if (!among(connection) || first.has(connection.id)) continue;
+    first.set(connection.id, tellEnd(streams, connection.id, requestId));
+  }
+  return [...first].filter(([, isFirst]) => !isFirst).map(([id]) => id);
+}
+
+const recoveryEnds = new WeakMap<Streams, Set<string>>();
+
+/**
+ * @internal The requests whose recovery was said to be over in this
+ * isolate, by the attempt that ended it or by the stop that cancelled an
+ * attempt which never returned: the end is said once.
+ */
+export function recoveryEndsIn(streams: Streams): Set<string> {
+  let ends = recoveryEnds.get(streams);
+  if (!ends) recoveryEnds.set(streams, (ends = new Set()));
+  // The oldest goes: an end is only looked up while its turn is stopped.
+  if (ends.size >= 1024) {
+    const oldest = ends.values().next().value;
+    if (oldest !== undefined) ends.delete(oldest);
+  }
+  return ends;
+}
+
+/**
+ * @internal Whether the turn `requestId` is being recovered: an attempt of
+ * it was cut off or failed, and no attempt has ended it.
+ */
+export function recoveryOpen(deps: ChatDeps, requestId: string): boolean {
+  return (
+    deps.tasks.checkpointOf(requestId, INCIDENT_CHECKPOINT) !== undefined ||
+    deps.tasks.checkpointOf(requestId, FAILED_CHECKPOINT) !== undefined
+  );
+}
+
+/**
+ * @internal Run `run` under the host's grouping span `name`, or bare when
+ * the host gives none. A span adds no stored write and nothing awaited.
+ */
+export function spanned<T>(
+  deps: ChatDeps,
+  name: string,
+  phase: string,
+  attributes: Readonly<Record<string, string | number | boolean | undefined>>,
+  run: () => T
+): T {
+  return deps.span ? deps.span(name, phase, attributes, run) : run();
+}
+
+const heldTrust = new WeakMap<Streams, { trusted: boolean; epoch: number }>();
+
+/**
+ * @internal Whether the messages a host holds in memory may stand in for
+ * the stored chat, for the chat that uses `streams`.
+ *
+ * The held list follows every stored write, but it is only as good as what
+ * was put in it: a list set from a snapshot, or one a write overtook while
+ * a turn ran, can differ from storage in a message's content with the same
+ * ids. So it is trusted only from the end of a turn that read the stored
+ * chat (or a trusted list) and ended cleanly, with nothing else having
+ * touched the chat meanwhile, until the next thing that is not such a turn:
+ * a reset's recovery, a stop, a clear, an error, a tool answer or approval,
+ * a write from outside a turn, a reply stored with a call still open. A
+ * host that has just read the stored chat into its list (at its start) may
+ * trust it too. Untrusted, the stored chat is read, which is always right.
+ */
+export function heldTrustIn(streams: Streams): {
+  trusted: boolean;
+  epoch: number;
+} {
+  let trust = heldTrust.get(streams);
+  if (!trust) heldTrust.set(streams, (trust = { trusted: false, epoch: 0 }));
+  return trust;
+}
+
+/**
+ * @internal Something other than a clean turn touched the chat: the held
+ * messages are not taken for the stored chat until a turn has read it again.
+ */
+export function distrustHeld(streams: Streams): void {
+  const trust = heldTrustIn(streams);
+  trust.trusted = false;
+  trust.epoch++;
+}
+
+/** A tool part's states after which nothing more happens to it. */
+const SETTLED_TOOL_STATES = new Set([
+  "output-available",
+  "output-error",
+  "output-denied"
+]);
+
+/** Whether `message` holds a tool call that has not ended. */
+function hasOpenToolCall(message: UIMessage): boolean {
+  return message.parts.some((part) => {
+    const { type, state } = part as { type: string; state?: string };
+    return (
+      (type.startsWith("tool-") || type === "dynamic-tool") &&
+      (state === undefined || !SETTLED_TOOL_STATES.has(state))
+    );
+  });
+}
+
+/**
+ * @internal `store` (an agent context) with its connection read live: that
+ * same socket, while it is among `connections()` (never another socket that
+ * has its id: `_pk` is client-supplied, so two sockets can share one): work
+ * that outlives the tab that asked for it (a turn, an app's reply) is given
+ * no current connection once the tab has gone, not a closed socket. A store
+ * with no connection is returned as it is.
+ */
+export function whileConnected<
+  Store extends { readonly connection?: { readonly id: string } | undefined }
+>(
+  store: Store | undefined,
+  connections: () => Iterable<{ readonly id: string }> | undefined
+): Store | undefined {
+  const asker = store?.connection;
+  if (store === undefined || asker === undefined) return store;
+  return {
+    ...store,
+    get connection() {
+      for (const connection of connections() ?? []) {
+        if (connection === asker) return asker;
+      }
+      return undefined;
+    }
+  };
+}
+
+/**
+ * @internal What a chat run's metadata keeps (as `chat`) of the connection
+ * whose request, or tool answer, started it: its id, a key no other socket
+ * has, and whether it was readonly.
+ */
+export type ChatOrigin = {
+  readonly origin: string;
+  readonly originSocket?: string;
+  readonly originReadonly?: true;
+};
+
+/**
+ * A socket's key for `originSocket`. It is made by the server and kept in
+ * the socket's attachment, so it is the same after the object hibernates
+ * and a new socket under the same id has none.
+ */
+const CF_CHAT_SOCKET_KEY = "_cf_chat_socket";
+registerInternalConnectionKeys(CF_CHAT_SOCKET_KEY);
+
+function socketKeyOf(connection: Connection): string | undefined {
+  const key = getConnectionFlag(connection, CF_CHAT_SOCKET_KEY);
+  return typeof key === "string" ? key : undefined;
+}
+
+/** @internal The `chat` metadata of a run that `connection` starts. */
+export function chatOriginOf(connection: Connection): ChatOrigin {
+  let key = socketKeyOf(connection);
+  if (key === undefined) {
+    key = crypto.randomUUID();
+    setConnectionFlag(connection, CF_CHAT_SOCKET_KEY, key);
+  }
+  return {
+    origin: connection.id,
+    originSocket: key,
+    ...(isConnectionReadonly(connection) && { originReadonly: true })
+  };
+}
+
+/** @internal A run's `chat` metadata, when a connection started it. */
+export function chatOriginIn(
+  metadata: Readonly<Record<string, unknown>> | undefined
+): ChatOrigin | undefined {
+  const chat = metadata?.chat as Partial<ChatOrigin> | undefined;
+  return typeof chat?.origin === "string" ? (chat as ChatOrigin) : undefined;
+}
+
+/**
+ * @internal Whether a run's message `id` came from a readonly connection:
+ * the run's input lists those ids (`addOnly`: its own, or carried from a
+ * waiting turn it replaced), each stored only under an id the chat does not
+ * hold when the turn starts. A readonly run recorded before the list
+ * existed: all of its messages.
+ */
+export function isAddOnly(
+  input: unknown,
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  id: string
+): boolean {
+  const addOnly = (input as { readonly addOnly?: unknown } | null | undefined)
+    ?.addOnly;
+  return Array.isArray(addOnly)
+    ? addOnly.includes(id)
+    : chatOriginIn(metadata)?.originReadonly === true;
+}
+
+/**
+ * @internal The agent context for work a run does for the connection that
+ * started it: that socket while it is open, never another that has its id,
+ * and still readonly for `setState()` once it has gone when it was. None
+ * when no connection started the run, or it has gone and was writable.
+ */
+export function originContext(
+  agent: unknown,
+  origin: ChatOrigin | undefined,
+  connections: () => Iterable<Connection>
+): AgentContextStore | undefined {
+  if (origin?.originSocket === undefined) return undefined;
+  let socket: Connection | undefined;
+  for (const connection of connections()) {
+    if (socketKeyOf(connection) === origin.originSocket) {
+      socket = connection;
+    }
+  }
+  const readonlyCaller = origin.originReadonly === true;
+  if (socket === undefined && !readonlyCaller) return undefined;
+  return whileConnected(
+    {
+      agent,
+      connection: socket,
+      request: undefined,
+      email: undefined,
+      readonlyCaller
+    },
+    connections
+  );
+}
+
+const requestContexts = new WeakMap<
+  Streams,
+  Map<string, <T>(work: () => T) => T>
+>();
+
+/**
+ * @internal The context of each request whose turn has not started yet, by
+ * request id, for the chat that uses `streams`: the request's handler
+ * notes it when the turn is accepted (`AsyncLocalStorage.snapshot()`), and
+ * the turn runs inside it. In memory only: a turn recovered after a reset
+ * has no request here.
+ */
+export function requestContextsOf(
+  streams: Streams
+): Map<string, <T>(work: () => T) => T> {
+  let contexts = requestContexts.get(streams);
+  if (!contexts) requestContexts.set(streams, (contexts = new Map()));
+  return contexts;
+}
+
+const toldEnds = new WeakMap<Streams, Map<string, Set<string>>>();
+
+/**
+ * @internal The requests each tab (by connection id) was told the end of,
+ * live or replayed: a request ends once on a socket.
+ */
+export function toldEndsIn(streams: Streams): Map<string, Set<string>> {
+  let ends = toldEnds.get(streams);
+  if (!ends) toldEnds.set(streams, (ends = new Map()));
+  return ends;
+}
+
+/**
+ * @internal Record that `tab` is told how `requestId` ended.
+ *
+ * @returns `false` when it was told before: the end is not sent again.
+ */
+export function tellEnd(
+  streams: Streams,
+  tab: string,
+  requestId: string
+): boolean {
+  const all = toldEndsIn(streams);
+  let told = all.get(tab);
+  if (!told) all.set(tab, (told = new Set()));
+  if (told.has(requestId)) return false;
+  // The oldest goes: a tab asks again for its newest requests.
+  if (told.size >= 256) {
+    const oldest = told.values().next().value;
+    if (oldest !== undefined) told.delete(oldest);
+  }
+  told.add(requestId);
+  return true;
+}
+
+const endedDeliveries = new WeakMap<Streams, Set<string>>();
+
+/**
+ * @internal The requests whose current delivery has sent its end in this
+ * isolate, while its run may still be finishing (the host's response hook,
+ * the run's report). A request delivered again then is a new delivery: it
+ * waits for that run, and runs.
+ */
+export function endedDeliveriesIn(streams: Streams): Set<string> {
+  let ended = endedDeliveries.get(streams);
+  if (!ended) endedDeliveries.set(streams, (ended = new Set()));
+  // The oldest goes: a delivery is looked up while its run finishes.
+  if (ended.size >= 1024) {
+    const oldest = ended.values().next().value;
+    if (oldest !== undefined) ended.delete(oldest);
+  }
+  return ended;
+}
+
+/** A request delivered again that waits for its earlier delivery's run. */
+interface WaitingDelivery {
+  /** Stopped, or its chat cleared, while it waited: it does not run. */
+  stopped: boolean;
+  /** What its run would have kept: the tab that sent it, its messages' ids. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  /** The lane of the chat it was sent to: a clear of another leaves it. */
+  readonly lane?: string;
+}
+
+const waitingDeliveries = new WeakMap<Streams, Map<string, WaitingDelivery>>();
+
+/**
+ * @internal The requests delivered again that wait, in this isolate, for
+ * their earlier delivery's run to be over before they run. A stop that
+ * arrives meanwhile is for the waiting delivery: it is marked, and does not
+ * run.
+ */
+export function waitingDeliveriesIn(
+  streams: Streams
+): Map<string, WaitingDelivery> {
+  let waiting = waitingDeliveries.get(streams);
+  if (!waiting) waitingDeliveries.set(streams, (waiting = new Map()));
+  return waiting;
+}
+
+/**
+ * @internal Forget that any tab was told how `requestId` ended: the request
+ * was delivered again and runs again, and that delivery has an end of its
+ * own.
+ */
+export function forgetToldEnd(streams: Streams, requestId: string): void {
+  for (const told of toldEndsIn(streams).values()) told.delete(requestId);
 }
 
 /**
@@ -634,6 +1263,13 @@ const CONTEXT_CHECKPOINT = "chat:context";
 
 /** The run's checkpoint key holding the id of the reply it stored. */
 const REPLY_CHECKPOINT = "chat:reply";
+/**
+ * The run's checkpoint key: whether the chat held its question's id when
+ * the turn started, the question being a readonly connection's.
+ */
+const QUESTION_HELD_CHECKPOINT = "chat:question-held";
+/** The run's checkpoint key for the id its reply takes when it brings none. */
+const REPLY_ID_CHECKPOINT = "chat:reply-id";
 
 /** The model's own error, sent as an `error` chunk in the stream. */
 class InBandStreamError extends Error {}
@@ -804,7 +1440,28 @@ export interface ChatTurnInput {
    */
   readonly messages?: readonly UIMessage[];
   /** For a tool answer: the reply holding the answered call, to continue. */
+  /**
+   * @internal Whether the list the request brought ended at its question
+   * (`false`: messages follow it there, the replies the tab still shows).
+   * A question sent again with what followed it taken off starts a new
+   * branch under it; one sent with the whole list is answered at the end.
+   */
+  readonly questionIsLast?: boolean;
+  /**
+   * @internal The question was stored before and the request brings it
+   * again with its text changed, on a host where an edit answers the
+   * question anew: its reply starts a new branch under it.
+   */
+  readonly questionEdited?: boolean;
   readonly replyId?: string;
+  /**
+   * @internal The ids of `messages` a readonly connection brought (its own,
+   * or carried from a waiting turn this one replaced): the turn stores each
+   * only under an id the chat does not hold then, and rewrites no stored
+   * message from it. Kept beside the messages it names, so it is no larger
+   * than they are.
+   */
+  readonly addOnly?: readonly string[];
   /** A host turn that stores its tools and body as the request context. */
   readonly storeContext?: true;
 }
@@ -853,22 +1510,38 @@ async function storedChunks(
   return chunks;
 }
 
+/** Metadata keys the UI message reader does not merge. */
+const READER_SKIPPED_METADATA_KEYS = ["constructor", "prototype", "__proto__"];
+
 /** The message a list of chunks builds, continuing `message` when given. */
 async function messageOf(
   chunks: ReadableStream<UIMessageChunk>,
-  message?: UIMessage,
-  each?: (snapshot: UIMessage) => void
+  message?: UIMessage
 ): Promise<UIMessage | undefined> {
   let last = message;
   let failure: { error: unknown } | undefined;
   const descriptors = new Map<string, unknown>();
+  // The reader leaves out a metadata key named `constructor`, `prototype`
+  // or `__proto__` when it merges a chunk's metadata into the message's.
+  // They are an app's keys like any other: kept here, last value wins.
+  const shadowing = new Map<string, unknown>();
   // A stream error (and an in-band error chunk) ends the read, and is
   // rethrown here: the caller decides whether the turn recovers.
+  const joiner = deltaJoiner();
   const stream = chunks.pipeThrough(
     new TransformStream<UIMessageChunk, UIMessageChunk>({
       transform(chunk, controller) {
         if (chunk.type === "error") {
           failure ??= { error: new InBandStreamError(chunk.errorText) };
+        }
+        const metadata = (chunk as { messageMetadata?: unknown })
+          .messageMetadata;
+        if (metadata !== null && typeof metadata === "object") {
+          for (const key of READER_SKIPPED_METADATA_KEYS) {
+            if (Object.hasOwn(metadata, key)) {
+              shadowing.set(key, (metadata as Record<string, unknown>)[key]);
+            }
+          }
         }
         if (chunk.type === "tool-approval-request") {
           const descriptor = (chunk as { approvalDescriptor?: unknown })
@@ -877,13 +1550,33 @@ async function messageOf(
             descriptors.set(chunk.toolCallId, descriptor);
           }
         }
-        controller.enqueue(chunk);
+        // Only the last snapshot is read, and the reader copies the whole
+        // message for each chunk: a run of one part's deltas goes in as
+        // one delta, so building a reply costs its size once.
+        for (const out of joiner.push(chunk)) controller.enqueue(out);
+      },
+      flush(controller) {
+        for (const out of joiner.end()) controller.enqueue(out);
       }
     })
   );
   // The reader keeps an approval request's id only: what the host said of
   // the call (`approvalDescriptor`) is put on the stored call here.
   const described = (snapshot: UIMessage): UIMessage => {
+    if (
+      shadowing.size > 0 &&
+      snapshot.metadata !== null &&
+      typeof snapshot.metadata === "object"
+    ) {
+      for (const [key, value] of shadowing) {
+        Object.defineProperty(snapshot.metadata, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      }
+    }
     if (descriptors.size === 0) return snapshot;
     for (const part of snapshot.parts) {
       const call = part as {
@@ -911,7 +1604,6 @@ async function messageOf(
       }
     })) {
       last = described(snapshot);
-      each?.(last);
     }
   } catch (error) {
     // The reader throws the error chunk's text as its own error: the
@@ -945,7 +1637,7 @@ function isCutOffTool(part: UIMessage["parts"][number]): boolean {
  * Settle each tool part the interruption cut off: through the host's hook,
  * or reported to the model as interrupted.
  */
-function repairCutOffTools(
+export function repairCutOffTools(
   message: UIMessage,
   hooks: ChatHooks | undefined,
   clientTools: readonly ClientToolSchema[]
@@ -980,14 +1672,58 @@ function repairCutOffTools(
       if (own === null) return [];
       return (
         own ??
-        ({
-          ...toolPart,
-          state: "output-error",
-          errorText: "The tool call was interrupted before it finished."
-        } as InterruptedToolPart)
+        toolPartAsError(
+          toolPart,
+          "The tool call was interrupted before it finished."
+        )
       );
     })
   };
+}
+
+/**
+ * The chunks a reply's stream holds before the model is asked: its start,
+ * the error that ended it, metadata, and what the approved tools gave. A
+ * stream of only these did not reach the model.
+ */
+const CONTROL_CHUNKS = new Set<string>([
+  "start",
+  "error",
+  "message-metadata",
+  // What an approved tool gave, before the model was asked.
+  "tool-output-available",
+  "tool-output-error",
+  "tool-output-denied"
+]);
+
+/**
+ * The reply with each approved call that has no result reported to the
+ * model as interrupted: the tool may have run. A call the tab runs waits
+ * for the tab's result. The same message when it holds none.
+ */
+function settleApprovedCalls(
+  message: UIMessage,
+  clientTools: readonly ClientToolSchema[]
+): UIMessage {
+  const answeredByClient = new Set(clientTools.map((tool) => tool.name));
+  let changed = false;
+  const parts = message.parts.map((part) => {
+    const name = toolNameOf(part);
+    if (
+      (part as { state?: unknown }).state !== "approval-responded" ||
+      !isCutOffTool(part) ||
+      (name !== undefined && answeredByClient.has(name))
+    ) {
+      return part;
+    }
+    changed = true;
+    return {
+      ...part,
+      state: "output-error",
+      errorText: INTERRUPTED_TOOL_ERROR_TEXT.interrupted
+    } as typeof part;
+  });
+  return changed ? { ...message, parts } : message;
 }
 
 /** The reason a stop carries: Tasks' cancellation, an Error, or a string. */
@@ -995,6 +1731,86 @@ function cancelReason(reason: unknown): string {
   if (reason instanceof TaskCancellation) return reason.reason ?? "";
   if (reason instanceof Error) return reason.message;
   return String(reason);
+}
+
+/**
+ * @internal Says, by returning the reply's id, that the stored stream of the
+ * turn `requestId` is still open and holds the tool call `toolCallId` with
+ * no answer to it (`"result"`) or its approval request (`"approval"`): the
+ * reply of
+ * a turn whose attempt was cut (a stall, a reset) exists only there until
+ * an attempt rebuilds it. What a recovery declined to keep is not looked at.
+ */
+export async function storedStreamAwaits(
+  deps: ChatDeps,
+  requestId: string,
+  toolCallId: string,
+  kind: "result" | "approval",
+  /** The approval a decision names: one for another request is not this. */
+  approvalId?: string
+): Promise<{ replyId: string | undefined } | undefined> {
+  const streamId = chatTurnStreamId(requestId);
+  if ((await deps.streams.status(streamId))?.state !== "streaming") {
+    return undefined;
+  }
+  const discarded =
+    deps.tasks.checkpointOf<number>(requestId, DISCARDED_CHECKPOINT) ?? 0;
+  // A reply the turn continues is the one its chunks go into.
+  const base = deps.tasks.checkpointOf<{ id: string }>(
+    requestId,
+    BASE_CHECKPOINT
+  );
+  const chunks = (await storedChunks(deps.streams, streamId)).slice(discarded);
+  const of = (chunk: UIMessageChunk) =>
+    (chunk as { toolCallId?: unknown }).toolCallId === toolCallId;
+  const answered = chunks.some(
+    (chunk) =>
+      of(chunk) &&
+      ((chunk.type === "tool-output-available" &&
+        (chunk as { preliminary?: unknown }).preliminary !== true) ||
+        chunk.type === "tool-output-error" ||
+        chunk.type === "tool-output-denied")
+  );
+  if (answered) return undefined;
+  if (
+    !chunks.some(
+      (chunk) =>
+        of(chunk) &&
+        chunk.type ===
+          (kind === "result"
+            ? "tool-input-available"
+            : "tool-approval-request") &&
+        (kind === "result" ||
+          approvalId === undefined ||
+          (chunk as { approvalId?: unknown }).approvalId === approvalId)
+    )
+  ) {
+    return undefined;
+  }
+  const start = chunks.find((chunk) => chunk.type === "start");
+  return {
+    replyId:
+      base?.id ?? (start as { messageId?: string } | undefined)?.messageId
+  };
+}
+
+/**
+ * @internal Put a tab's answer to a tool call into the stored stream of the
+ * turn `requestId`, which no attempt is writing: the attempt that recovers
+ * the turn rebuilds its reply with the answer.
+ */
+export async function answerInStoredStream(
+  deps: ChatDeps,
+  requestId: string,
+  answer: Extract<
+    UIMessageChunk,
+    { type: "tool-output-available" | "tool-output-error" }
+  >
+): Promise<void> {
+  const writer = await deps.streams.open(chatTurnStreamId(requestId), {
+    tag: requestId
+  });
+  writer.append(answer as never);
 }
 
 /**
@@ -1022,6 +1838,27 @@ export function retryingTurn(
 }
 
 /**
+ * @internal The turn `requestId` when a reset cut its attempt and none of
+ * its attempts runs in this isolate yet (it waits to be woken): cancelled
+ * now, its handler never runs again to say how it ended.
+ */
+export function interruptedTurn(
+  deps: ChatDeps,
+  requestId: string
+):
+  | {
+      keep(): Promise<string | undefined>;
+      settle(keep: boolean): Promise<void>;
+    }
+  | undefined {
+  if (deps.tasks.peek(requestId)?.status !== "running") return undefined;
+  for (const turn of runningTurnsOf(deps.streams).values()) {
+    if (turn.requestId === requestId) return undefined;
+  }
+  return unfinishedStream(deps, requestId);
+}
+
+/**
  * The stream of a turn whose handler will not run again: keep what it holds
  * as the turn's stored reply, and close it.
  */
@@ -1041,6 +1878,21 @@ function unfinishedStream(
   const input = deps.tasks.inputOf<ChatTurnInput>(requestId);
   const streamId = chatTurnStreamId(requestId);
   const session = deps.sessions.session(input?.session ?? deps.session ?? "");
+  // A turn whose stream a reader replays after it ended (an agent-tool
+  // run's parent, run metadata `chat.keepStream`) keeps it. Read now: the
+  // run's record may be gone once it is cancelled.
+  const keepStream =
+    (
+      deps.tasks.peek(requestId)?.metadata?.chat as
+        | { keepStream?: unknown }
+        | undefined
+    )?.keepStream === true;
+  // What a recovery declined to keep stays out of that reader's replay:
+  // the run's end clears its checkpoints, the count among them, so it is
+  // kept with the run now.
+  if (keepStream && discarded > 0) {
+    deps.tasks.patchMetadata(requestId, "agentTool", { discarded });
+  }
   // What the turn streamed, as its stored reply.
   // The id of the reply it stored, if it stored one.
   const keep = async (): Promise<string | undefined> => {
@@ -1065,13 +1917,19 @@ function unfinishedStream(
         : undefined
     ).catch(() => undefined);
     if (!built || built.parts.length === 0) return undefined;
+    // Stored as the turn would have stored it: through the host's rule
+    // for what a reply keeps.
+    const kept = deps.sanitizeForPersistence?.(built) ?? built;
+    // The rule may leave nothing of it: then nothing is stored, as for a
+    // reply the turn itself stores.
+    if (kept.parts.length === 0) return undefined;
     await session.upsertMessage(
-      repairCutOffTools(built, undefined, input?.clientTools ?? []) as never,
+      repairCutOffTools(kept, undefined, input?.clientTools ?? []) as never,
       input?.trigger === "regenerate-message" && input.questionId !== undefined
         ? { parentId: input.questionId }
         : {}
     );
-    return built.id;
+    return kept.id;
   };
   return {
     keep,
@@ -1079,7 +1937,7 @@ function unfinishedStream(
       if ((await deps.streams.status(streamId))?.state !== "streaming") return;
       if (kept) await keep();
       const out = await deps.streams.open(streamId, { tag: requestId });
-      out.close({ discard: true });
+      out.close({ discard: !keepStream });
     }
   };
 }
@@ -1148,10 +2006,12 @@ export async function giveUpSealedTurn(
   const text = frameText(frame);
   const sockets = deps.webSockets;
   if (text !== undefined && sockets) {
-    if (sockets.broadcast) sockets.broadcast(text, []);
+    // A request ends once on a socket.
+    const without = toldBefore(deps.streams, sockets, requestId);
+    if (sockets.broadcast) sockets.broadcast(text, without);
     else {
       for (const connection of sockets.getConnections()) {
-        sendIfOpen(connection, text);
+        if (!without.includes(connection.id)) sendIfOpen(connection, text);
       }
     }
   }
@@ -1325,7 +2185,7 @@ export function chatTurnDefinition(
   input: unknown,
   step: TaskStep
 ) => Promise<ChatTurnResult | TaskSettlement> {
-  const attempt = async (
+  const run = async (
     input: unknown,
     step: TaskStep
   ): Promise<ChatTurnResult | TaskSettlement> => {
@@ -1333,6 +2193,11 @@ export function chatTurnDefinition(
     const requestId = step.id;
     const sessionId = given.session ?? deps.session ?? "";
     const session = deps.sessions.session(sessionId);
+    // The run's metadata, read once: what the turn takes from it (was it
+    // stopped before it started, the tab that asked, the request's
+    // messages, whether its stream is kept) is set before the turn starts
+    // and does not change while it runs.
+    const metadata = deps.tasks.peek(requestId)?.metadata;
     // Whether this attempt has said how the turn's recovery ended.
     let recoveryOver = false;
     const publish: NonNullable<ChatDeps["emit"]> = (type, payload) => {
@@ -1343,31 +2208,59 @@ export function chatTurnDefinition(
         type === "chat:recovery:failed"
       ) {
         recoveryOver = true;
+        // A stop that cancelled this attempt may have said so already.
+        const ends = recoveryEndsIn(deps.streams);
+        if (ends.has(requestId)) return;
+        ends.add(requestId);
       }
       deps.emit?.(type, payload);
     };
     const client =
       given.trigger === "submit-message" ||
       given.trigger === "regenerate-message";
+    // What the turn's grouping spans say of it.
+    const turnAttributes = {
+      "cloudflare.agents.turn.request_id": requestId,
+      ...(given.trigger !== undefined && {
+        "cloudflare.agents.turn.trigger": given.trigger
+      }),
+      "cloudflare.agents.turn.admission": "queue"
+    };
     // A regenerate a question sent after it overtook has nothing to answer:
     // it never runs, and leaves the stored tools and body alone.
     if (
       given.trigger === "regenerate-message" &&
       step.checkpoint.get(CONTEXT_CHECKPOINT) === undefined
     ) {
-      const noted = (
-        deps.tasks.peek(requestId)?.metadata?.chat as
-          | { questions?: unknown }
-          | undefined
-      )?.questions;
-      if (Array.isArray(noted)) {
-        const known = new Set([
-          ...(noted as string[]),
-          ...(given.messages ?? []).map((message) => message.id)
-        ]);
-        const overtaken = ((await session.getHistory()) as UIMessage[]).some(
-          (message) => message.role === "user" && !known.has(message.id)
+      // The newest question the chat held when the regenerate was sent
+      // (`""`: none). A user message newer than it, that the regenerate did
+      // not bring itself, overtook it. Found from the path's end: a few
+      // messages, whatever the chat's length.
+      const noted = (metadata?.chat as { question?: unknown } | undefined)
+        ?.question;
+      if (typeof noted === "string") {
+        const own = new Set(
+          (given.messages ?? []).map((message) => message.id)
         );
+        const newest = own.has(noted)
+          ? { reached: true }
+          : await newestQuestion(session, noted === "" ? undefined : noted);
+        // The newest user message on the path is not the noted one: it
+        // overtook the regenerate unless it is OLDER than the noted one,
+        // which happens when an earlier regenerate moved the chat onto
+        // another branch (the noted question is then off the path). The
+        // path that ends at the noted question holds every question older
+        // than it: read only in this case.
+        let overtaken = false;
+        if (newest.id !== undefined && !own.has(newest.id)) {
+          const older =
+            noted === ""
+              ? []
+              : ((await session.getHistory({
+                  leafId: noted
+                })) as UIMessage[]);
+          overtaken = !older.some((message) => message.id === newest.id);
+        }
         if (overtaken) {
           const frame = {
             type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
@@ -1375,14 +2268,21 @@ export function chatTurnDefinition(
             body: "",
             done: true,
             outcome: "skipped",
-            ...(messageIdsOf(deps.tasks.peek(requestId)?.metadata) && {
-              messageIds: messageIdsOf(deps.tasks.peek(requestId)?.metadata)
+            ...(messageIdsOf(metadata) && {
+              messageIds: messageIdsOf(metadata)
             })
           };
           const text = frameText(frame);
           if (deps.webSockets && text !== undefined) {
+            const without = toldBefore(
+              deps.streams,
+              deps.webSockets,
+              requestId
+            );
             for (const connection of deps.webSockets.getConnections()) {
-              sendIfOpen(connection, text);
+              if (!without.includes(connection.id)) {
+                sendIfOpen(connection, text);
+              }
             }
           }
           recordRecentChatTerminal(deps.kv, frame);
@@ -1398,9 +2298,7 @@ export function chatTurnDefinition(
     // A turn stopped before it started never ran: it leaves the context.
     const stoppedEarly =
       (
-        deps.tasks.peek(requestId)?.metadata?.[STOPPED_METADATA.key] as
-          | Record<string, unknown>
-          | undefined
+        metadata?.[STOPPED_METADATA.key] as Record<string, unknown> | undefined
       )?.[STOPPED_METADATA.field] === true;
     // A host turn fills what it does not bring from the stored context
     // first (it stores the result when told to); a client's request runs
@@ -1423,6 +2321,24 @@ export function chatTurnDefinition(
           ...(clientTools !== undefined && { clientTools }),
           ...(body !== undefined && { body })
         };
+      }
+    }
+    // A readonly connection's question under an id the chat held when the
+    // turn started (the reply that was streaming, say) is not stored: the
+    // turn answers at the end of the chat, after the questions carried
+    // with it. Decided once: a later attempt finds the question stored.
+    if (
+      run.questionId !== undefined &&
+      (run.messages ?? []).some((m) => m.id === run.questionId) &&
+      isAddOnly(run, metadata, run.questionId)
+    ) {
+      const held =
+        step.checkpoint.get<boolean>(QUESTION_HELD_CHECKPOINT) ??
+        (await session.getMessage(run.questionId)) !== null;
+      step.checkpoint.set(QUESTION_HELD_CHECKPOINT, held);
+      if (held) {
+        const { questionId: _held, ...unanchored } = run;
+        run = unanchored;
       }
     }
     const storeContext = async () => {
@@ -1478,6 +2394,19 @@ export function chatTurnDefinition(
             replayed.set(tab, requestId);
           }
         }
+        // A request ends once on a socket: a tab told its end already (its
+        // stop was answered at once, or a replay brought it) is not told
+        // again. A turn handed to recovery has not ended.
+        if (fields.done === true && fields.outcome !== "recovering") {
+          without.push(
+            ...toldBefore(
+              deps.streams,
+              sockets,
+              requestId,
+              (connection) => !without.includes(connection.id)
+            )
+          );
+        }
         if (sockets.broadcast) sockets.broadcast(text, without);
         else {
           for (const connection of sockets.getConnections()) {
@@ -1490,6 +2419,11 @@ export function chatTurnDefinition(
       if (fields.done === true && sockets) {
         recordRecentChatTerminal(deps.kv, frame);
       }
+      // The delivery has ended, whoever heard it: what the host still does
+      // for it (its response hook, the run's report) comes after its end.
+      if (fields.done === true && fields.outcome !== "recovering") {
+        endedDeliveriesIn(deps.streams).add(requestId);
+      }
     };
     // A regenerated reply is a new branch under its question.
     // So is the reply to a question a tab sent again with the replies after
@@ -1498,9 +2432,15 @@ export function chatTurnDefinition(
     const resent =
       run.trigger === "submit-message" &&
       run.questionId !== undefined &&
-      !(run.messages ?? []).some((m) => m.id === run.questionId) &&
-      ((await session.getLatestLeaf()) as { id?: string } | null)?.id !==
-        run.questionId &&
+      // Not carried to be stored, or carried because its text was edited.
+      (run.questionEdited === true ||
+        !(run.messages ?? []).some((m) => m.id === run.questionId)) &&
+      // The tab's list ended at that question: with the messages after it
+      // still in the list, nothing is taken off and the reply is added at
+      // the end.
+      run.questionIsLast !== false &&
+      // Only compared: the id, without reading the message.
+      (await session.internal_latestLeafId()) !== run.questionId &&
       (await session.getMessage(run.questionId)) !== null;
     const placement =
       (run.trigger === "regenerate-message" || resent) &&
@@ -1521,6 +2461,10 @@ export function chatTurnDefinition(
           continue;
         }
         if (tab.asked) offered.set(id, requestId);
+        // A tab parked by its own answer is not held back: it gets the
+        // turn live from here, its end included, so the acknowledgement of
+        // this offer has nothing to replay, whenever it comes.
+        else replayed.set(id, requestId);
       }
       releaseParked(parked, {
         type: CHAT_MESSAGE_TYPES.STREAM_RESUMING,
@@ -1531,6 +2475,23 @@ export function chatTurnDefinition(
     let finalReply: UIMessage | undefined;
     // The transcript the turn read (repaired), once it read it.
     let turnTranscript: UIMessage[] | undefined;
+    // The turn ended with an error and changed a stored message as it did
+    // (an approved call stored as interrupted): the tabs get the list.
+    let changedAtEnd = false;
+    // The held messages' trust when this attempt read its transcript, and
+    // the mark it left: the attempt trusts them again at its end only when
+    // nothing else touched the chat since (see `heldTrustIn`).
+    let heldAtStart: { trusted: boolean; epoch: number } | undefined;
+    /** What the tabs are told of a failed model call: the host's say. */
+    const failureText = (error: unknown, inBand: boolean): string => {
+      const own = error instanceof Error ? error.message : String(error);
+      try {
+        return host.hooks?.errorText?.(error, { requestId, inBand }) ?? own;
+      } catch (hookError) {
+        console.error("[chat] errorText hook threw", hookError);
+        return own;
+      }
+    };
     const report = async (
       result: ChatTurnResult,
       /** The model's own error chunk ended it: sent as an error frame. */
@@ -1545,11 +2506,34 @@ export function chatTurnDefinition(
        * clear that reaches a streaming reply ends its request `aborted`
        * for the tabs, as a stop does and as releases said.
        */
-      frameOutcome: ChatTurnResult["status"] = result.status
+      frameOutcome: ChatTurnResult["status"] = result.status,
+      /**
+       * The error text the tabs are told, when not the result's: a model
+       * failure's, as the host words it (`failureText`).
+       */
+      shown: string | undefined = result.error
     ) => {
+      host.hooks?.callEnded?.({
+        requestId,
+        status: result.status,
+        ...(result.error !== undefined && { error: result.error })
+      });
       // A settled turn is not recovered: what it stashed for that goes.
       if (step.checkpoint.get(STASH_CHECKPOINT) != null) {
         step.checkpoint.set(STASH_CHECKPOINT, null);
+      }
+      // The held messages stand in for the stored chat again only after a
+      // turn that ended cleanly with nothing else touching the chat: it
+      // read the stored chat or a trusted list, and the list now holds
+      // that and what the turn itself stored.
+      if (heldAtStart !== undefined) {
+        const trust = heldTrustIn(deps.streams);
+        trust.trusted =
+          trust.epoch === heldAtStart.epoch &&
+          result.status === "completed" &&
+          step.attempt === 1 &&
+          finalReply !== undefined &&
+          !hasOpenToolCall(finalReply);
       }
       // A turn that was being recovered ends its recovery with it, however
       // it ends (the hosts' recovering status reads this). A path that has
@@ -1607,17 +2591,14 @@ export function chatTurnDefinition(
       // request's end names the messages it came from.
       const continuation =
         run.trigger === "tool-answer" || run.mode === "continue";
-      const messageIds = messageIdsOf(deps.tasks.peek(requestId)?.metadata);
+      const messageIds = messageIdsOf(metadata);
       // The tabs get the stored transcript with the reply: before the end
       // frame for a reply that finished (the other tabs; the one that asked
       // read it from the stream), after it for a stop, so what the stream
       // showed and the transcript did not keep is dropped, not merged with
       // the stream a tab still reads.
-      const origin = (
-        deps.tasks.peek(requestId)?.metadata?.chat as
-          | { origin?: unknown }
-          | undefined
-      )?.origin;
+      const origin = (metadata?.chat as { origin?: unknown } | undefined)
+        ?.origin;
       const sendTranscript = async (exceptOrigin: boolean) => {
         const sockets = deps.webSockets;
         if (!sockets || !hasConnection(sockets)) return;
@@ -1630,7 +2611,9 @@ export function chatTurnDefinition(
                 finalReply
               ]
             : turnTranscript
-          : ((await session.getHistory()) as UIMessage[]);
+          : deps.transcript
+            ? [...(await deps.transcript(false))]
+            : ((await session.getHistory()) as UIMessage[]);
         // With the messages the waiting requests hold, named as queued.
         const text = frameText({
           type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
@@ -1660,7 +2643,8 @@ export function chatTurnDefinition(
         step.checkpoint.get(FAILED_CHECKPOINT) !== undefined;
       const transcriptAfterEnd =
         result.status === "aborted" ||
-        (recovered && result.messageId !== undefined);
+        (recovered && result.messageId !== undefined) ||
+        changedAtEnd;
       if (result.messageId !== undefined && !transcriptAfterEnd) {
         // A continuation's tab gets it too: it answered, it did not send
         // the reply's question.
@@ -1668,9 +2652,9 @@ export function chatTurnDefinition(
           client && host.options?.transcriptToOrigin !== true
         );
       }
-      if (inBand && result.error !== undefined) {
+      if (inBand && shown !== undefined) {
         send({
-          body: result.error,
+          body: shown,
           done: false,
           error: true,
           ...(continuation && { continuation: true })
@@ -1681,7 +2665,7 @@ export function chatTurnDefinition(
       } else if (result.status !== "completed" && result.status !== "skipped") {
         // One error frame per failed reply: the model's own error was it.
         send({
-          body: inBand ? "" : (result.error ?? ""),
+          body: inBand ? "" : (shown ?? ""),
           done: true,
           error: result.status === "error" && !inBand,
           outcome: result.status,
@@ -1699,12 +2683,12 @@ export function chatTurnDefinition(
       }
       // A tab away when the model's own error ended it learns that error:
       // the end is kept with it (the live end frame does not repeat it).
-      if (inBand && result.error !== undefined) {
+      if (inBand && shown !== undefined) {
         recordRecentChatTerminal(deps.kv, {
           id: requestId,
           done: true,
           error: true,
-          body: result.error,
+          body: shown,
           outcome: result.status,
           ...(continuation && { continuation: true }),
           ...(messageIds && { messageIds })
@@ -1720,7 +2704,14 @@ export function chatTurnDefinition(
      * so a crash leaves the live stream or the stored reply, never neither,
      * and a replay after it does not answer again.
      */
-    const storeReply = async (
+    const storeReply = (
+      out: StreamWriter,
+      message: UIMessage | undefined
+    ): Promise<string | undefined> =>
+      spanned(deps, "persist_chat_result", "turn", turnAttributes, () =>
+        storeReplyNow(out, message)
+      );
+    const storeReplyNow = async (
       out: StreamWriter,
       message: UIMessage | undefined
     ): Promise<string | undefined> => {
@@ -1736,11 +2727,8 @@ export function chatTurnDefinition(
       // A turn whose stream a reader replays after it ended (an agent-tool
       // run's parent, run metadata `chat.keepStream`) keeps it, completed.
       const keepStream =
-        (
-          deps.tasks.peek(requestId)?.metadata?.chat as
-            | { keepStream?: unknown }
-            | undefined
-        )?.keepStream === true;
+        (metadata?.chat as { keepStream?: unknown } | undefined)?.keepStream ===
+        true;
       try {
         out.close({
           discard: !keepStream,
@@ -1789,6 +2777,7 @@ export function chatTurnDefinition(
     // attempt continues it after a backoff, asking the app and the budget. A recovery attempt that fails this way counts against
     // `maxAttempts`, however little time passed.
     const tryAgainAfter = async (error: unknown) => {
+      host.hooks?.callEnded?.({ requestId, status: "retry", error });
       const before = step.checkpoint.get<{ failures: number; retries: number }>(
         FAILED_CHECKPOINT
       );
@@ -1834,10 +2823,58 @@ export function chatTurnDefinition(
           gaveUp: true
         });
       }
+      // The failure is observed here, so the recovery is detected and its
+      // attempt named here, before the retry is scheduled, as released
+      // (`detected`: "an interrupted chat fiber is first observed"). The
+      // next attempt does not say either again. `detected` is said once
+      // for a recovery: on its first failure.
+      // They say what the attempt that runs next will find: the reply is
+      // continued only when the stream holds some of it (chunks that only
+      // frame it are none), and the attempt is numbered as the turn's
+      // budget numbers it.
+      // A stalled stream is tried again at once, as released: the budget
+      // bounds it. A provider's failure backs off, and a provider that
+      // says how long to wait is believed, up to the cap.
+      const wakeAt = isStall(error)
+        ? Date.now()
+        : Date.now() +
+          chatRecoveryBackoffSeconds(failures, retryAfterSeconds(error)) * 1000;
+      const discarded = step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0;
+      const stored = (await deps.streams.status(streamId))
+        ? (await storedChunks(deps.streams, streamId)).slice(discarded)
+        : [];
+      const holdsReply = stored.some((chunk) =>
+        chunkCarriesContent(chunk.type)
+      );
+      const counted =
+        step.checkpoint.get<ChatRecoveryIncident>(INCIDENT_CHECKPOINT);
+      const observed = {
+        incidentId: requestId,
+        requestId,
+        attempt:
+          counted || stored.length > 0
+            ? chatRecoveryAttemptNumber(
+                counted ?? null,
+                discarded +
+                  (holdsReply ? stored.length : 0) +
+                  progressCreditOf(deps, requestId),
+                // As at the time the attempt runs: its own look is then.
+                wakeAt
+              )
+            : failures,
+        maxAttempts,
+        recoveryKind: holdsReply ? ("continue" as const) : ("retry" as const)
+      };
+      if (before === undefined && counted === undefined) {
+        publish("chat:recovery:detected", observed);
+      }
+      publish("chat:recovery:attempt", observed);
       step.checkpoint.set(FAILED_CHECKPOINT, {
         text: error instanceof Error ? error.message : String(error),
         // Until the next attempt has looked: this one ended itself.
         live: true,
+        // Its recovery's start was published above.
+        announced: true,
         failures,
         retries:
           (before?.retries ?? 0) +
@@ -1848,18 +2885,13 @@ export function chatTurnDefinition(
       publish("chat:recovery:scheduled", {
         incidentId: requestId,
         requestId,
-        attempt: failures,
+        // The number the attempt event above carries, and the app's hook is
+        // then given: 1 again after progress, not the count of failures.
+        attempt: observed.attempt,
         maxAttempts,
         recoveryKind: "continue"
       });
-      // A stalled stream is tried again at once, as released: the budget
-      // bounds it. A provider's failure backs off, and a provider that
-      // says how long to wait is believed, up to the cap.
-      if (isStall(error)) return TaskSettlement.retry(Date.now());
-      return TaskSettlement.retry(
-        Date.now() +
-          chatRecoveryBackoffSeconds(failures, retryAfterSeconds(error)) * 1000
-      );
+      return TaskSettlement.retry(wakeAt);
     };
 
     // An earlier attempt of this run was cut off: what it streamed is the
@@ -1876,25 +2908,52 @@ export function chatTurnDefinition(
     const stopped =
       step.attempt === 1 &&
       (
-        deps.tasks.peek(requestId)?.metadata?.[STOPPED_METADATA.key] as
-          | Record<string, unknown>
-          | undefined
+        metadata?.[STOPPED_METADATA.key] as Record<string, unknown> | undefined
       )?.[STOPPED_METADATA.field] === true;
     // A reply a tab sent back is a snapshot from before it finished: the
     // stored one stands.
-    for (const message of run.messages ?? []) {
-      // A stopped client request still stores its question (the tab sent
-      // it); a stopped server turn stores nothing.
-      if (stopped && (message.role !== "user" || run.trigger === "server")) {
-        continue;
+    const incoming = async () => {
+      const sent = run.messages ?? [];
+      // A tab's messages answer the server's tool calls; they do not make
+      // them (`onlyServerToolCalls`).
+      const messages = client
+        ? onlyServerToolCalls(
+            sent,
+            sent.some((message) => message.role === "assistant")
+              ? ((heldTrustIn(deps.streams).trusted
+                  ? deps.heldMessages?.()
+                  : undefined) ??
+                  (await deps.transcript?.(false)) ??
+                  [])
+              : []
+          )
+        : sent;
+      for (const message of messages) {
+        // A stopped client request still stores its question (the tab sent
+        // it); a stopped server turn stores nothing.
+        if (stopped && (message.role !== "user" || run.trigger === "server")) {
+          continue;
+        }
+        // A message a readonly connection brought is stored only under an
+        // id the chat does not hold, whatever was stored after it arrived.
+        if (
+          (message.role === "assistant" ||
+            isAddOnly(run, metadata, message.id)) &&
+          (await session.getMessage(message.id)) !== null
+        ) {
+          continue;
+        }
+        await session.upsertMessage(message as never);
       }
-      if (
-        message.role === "assistant" &&
-        (await session.getMessage(message.id)) !== null
-      ) {
-        continue;
-      }
-      await session.upsertMessage(message as never);
+    };
+    if ((run.messages ?? []).length > 0) {
+      await spanned(
+        deps,
+        "persist_incoming_messages",
+        "turn",
+        turnAttributes,
+        incoming
+      );
     }
     // The run ends aborted, as a stop of a running turn does.
     // Its tab was told it ended when it was stopped.
@@ -1939,10 +2998,47 @@ export function chatTurnDefinition(
       }
     }
     const earlier = await deps.streams.status(streamId);
+    // A request id delivered again after its turn ended is a new delivery
+    // (a new run's first attempt): whether it runs again or only reports
+    // how the kept stream ended, its end is told once more, to each socket
+    // once. An attempt that recovers a turn is the same delivery.
+    // Whether this request id was delivered before, as far as the chat
+    // still knows without a read of the transcript: a tab was told its
+    // end, or its end is among the last recorded.
+    const deliveredBefore =
+      [...toldEndsIn(deps.streams).values()].some((told) =>
+        told.has(requestId)
+      ) || recentChatTerminal(deps.kv, [requestId]) !== null;
+    if (
+      step.attempt === 1 &&
+      step.checkpoint.get(FAILED_CHECKPOINT) === undefined
+    ) {
+      forgetToldEnd(deps.streams, requestId);
+      endedDeliveriesIn(deps.streams).delete(requestId);
+    }
     if (earlier && earlier.state !== "streaming") {
+      // How the request ended is what the chat recorded when it did (one
+      // source: a give-up's text, an abort); the stream's own state and
+      // error only when no end is recorded any more.
+      const recorded = recentChatTerminal(deps.kv, [requestId]);
+      const outcome =
+        recorded?.outcome === "completed" ||
+        recorded?.outcome === "error" ||
+        recorded?.outcome === "aborted"
+          ? recorded.outcome
+          : recorded?.error
+            ? "error"
+            : undefined;
+      const status =
+        outcome ?? (earlier.state === "completed" ? "completed" : "error");
+      const error =
+        recorded?.error === true && recorded.body !== ""
+          ? recorded.body
+          : earlier.error;
       return report({
         requestId,
-        status: earlier.state === "completed" ? "completed" : "error"
+        status,
+        ...(status === "error" && error !== undefined && { error })
       });
     }
     let partial: UIMessage | undefined;
@@ -1959,11 +3055,11 @@ export function chatTurnDefinition(
       live?: boolean;
     }>(FAILED_CHECKPOINT);
     const endedItself = lastFailure?.live === true;
-    if (!earlier && lastFailure && endedItself) {
-      // Seen: an attempt after this one that dies is an interruption.
-      step.checkpoint.set(FAILED_CHECKPOINT, { ...lastFailure, live: false });
-    }
-    if (earlier || (step.attempt > 1 && !endedItself)) {
+    // Every recovery of a turn asks the app first, whatever path its
+    // failure took: an attempt that failed before it streamed and ended
+    // itself to be tried again is one too (the model call threw a
+    // provider's rate limit), as is one that died before it streamed.
+    if (earlier || step.attempt > 1 || endedItself) {
       // Chunks an earlier attempt streamed and recovery discarded are not
       // part of the reply.
       const stored = earlier
@@ -2001,20 +3097,42 @@ export function chatTurnDefinition(
       const baseMessage = base
         ? ((await session.getMessage(base.id)) as unknown as UIMessage | null)
         : null;
-      const built = await messageOf(
-        new ReadableStream({
-          start(controller) {
-            // An error the model sent is not part of the reply.
-            for (const chunk of stored) {
-              if (chunk.type !== "error") controller.enqueue(chunk);
-            }
-            controller.close();
-          }
-        }),
-        baseMessage && base
-          ? { ...baseMessage, parts: baseMessage.parts.slice(0, base.parts) }
-          : undefined
-      );
+      // An attempt that failed before it streamed, and ended itself to be
+      // tried again, left nothing of the reply: there is no partial. The
+      // reply it continues (a tool answer's) keeps its text and reasoning,
+      // but a call it approved has no result and may have run: the app's
+      // reply can throw the provider's error after it read the model's
+      // stream, in which the tool ran. The host cannot know, so the call
+      // is not run again: the model is told it was interrupted.
+      if (!earlier && endedItself && baseMessage) {
+        const settledBase = settleApprovedCalls(
+          baseMessage,
+          run.clientTools ?? []
+        );
+        if (settledBase !== baseMessage) {
+          await session.upsertMessage(settledBase as never);
+        }
+      }
+      const built =
+        !earlier && endedItself
+          ? undefined
+          : await messageOf(
+              new ReadableStream({
+                start(controller) {
+                  // An error the model sent is not part of the reply.
+                  for (const chunk of stored) {
+                    if (chunk.type !== "error") controller.enqueue(chunk);
+                  }
+                  controller.close();
+                }
+              }),
+              baseMessage && base
+                ? {
+                    ...baseMessage,
+                    parts: baseMessage.parts.slice(0, base.parts)
+                  }
+                : undefined
+            );
       // The partial is stored as a reply is: what the host keeps out of
       // the transcript stays out after a recovery too.
       const sanitized =
@@ -2036,6 +3154,16 @@ export function chatTurnDefinition(
           : undefined;
       if (repaired && !replyIsRemovedAsEmpty(repaired)) {
         partial = repaired;
+        // A result the host's repair gave a call (one too large for the
+        // stored stream, kept by the host) is work this run settled too.
+        settledWork ||= repaired.parts
+          .slice(base?.parts ?? 0)
+          .some(
+            (part) =>
+              "toolCallId" in part &&
+              part.state === "output-available" &&
+              (part as { preliminary?: unknown }).preliminary !== true
+          );
         await session.upsertMessage(partial as never, placement);
       } else if (removedReasoning > 0 || repaired) {
         // What it streamed is not part of the reply the next attempt writes.
@@ -2078,6 +3206,7 @@ export function chatTurnDefinition(
         failures: number;
         retries: number;
         live?: boolean;
+        announced?: boolean;
       }>(FAILED_CHECKPOINT);
       const thisAttempt = {
         isolate: instanceId(deps.tasks),
@@ -2171,8 +3300,24 @@ export function chatTurnDefinition(
           // starts again, so this budget is the one that ends the turn.
           deps.tasks.interruptionsCounted(requestId);
         }
+        // Published under the id every other event of this recovery and
+        // `onRecovery` carry (the request's), so an app can pair a
+        // recovery's start with its end. The budget's own record keeps its
+        // key.
         for (const { type, ...event } of evaluated.events) {
-          publish(type, event);
+          // An attempt that ended itself to be tried again said these as
+          // it failed, before its retry was scheduled.
+          // The recovery was detected when its first failure was seen,
+          // whatever became of the attempts since.
+          if (type === "chat:recovery:detected" && failed?.announced) continue;
+          if (
+            type === "chat:recovery:attempt" &&
+            failed?.live &&
+            failed.announced
+          ) {
+            continue;
+          }
+          publish(type, { ...event, incidentId: requestId });
         }
       }
       const exhausted = recovery === false || evaluated?.exhausted === true;
@@ -2289,18 +3434,27 @@ export function chatTurnDefinition(
               error: failed.text
             });
           }
-          return report({
-            requestId,
-            status: "error",
-            // The failure the app chose not to recover from, when there
-            // was one.
-            error:
-              failed?.text ??
-              host.options?.notContinuedMessage ??
-              "The turn was interrupted and not continued.",
-            gaveUp: true,
-            ...kept
-          });
+          return report(
+            {
+              requestId,
+              status: "error",
+              // The failure the app chose not to recover from, when there
+              // was one.
+              error:
+                failed?.text ??
+                host.options?.notContinuedMessage ??
+                "The turn was interrupted and not continued.",
+              gaveUp: true,
+              ...kept
+            },
+            false,
+            false,
+            undefined,
+            // The tabs are told that failure as the host words it.
+            failed?.text !== undefined
+              ? failureText(failed.text, false)
+              : undefined
+          );
         }
         // The budget is spent: the app is told why, and the client gets the
         // message the app chose for it.
@@ -2346,9 +3500,55 @@ export function chatTurnDefinition(
           : run.questionId !== undefined &&
               !partial &&
               run.trigger !== "tool-answer" &&
-              run.mode !== "continue"
+              run.mode !== "continue" &&
+              // A question the tab sent with the messages that follow it
+              // still in its list is answered at the end of the transcript.
+              run.questionIsLast !== false
             ? { leafId: run.questionId }
             : {};
+      // The host's own list, when it is the stored path this transcript
+      // ends: the whole of a long chat is then not read again for every
+      // turn. Its last two messages are checked against the stored path's
+      // (two rows, whatever the chat's length): a held list that an earlier
+      // turn cut short (a regenerate that stored no reply) or that an app
+      // changed differs there, and storage is read as before.
+      // Only a first attempt takes it: an attempt that recovers a turn
+      // reads the stored chat, which holds what the attempt before it
+      // stored, whatever a start has since read into the host's list.
+      const held =
+        heldAtStart?.trusted && step.attempt === 1
+          ? deps.heldMessages?.()
+          : undefined;
+      const newest = held?.at(-1);
+      const limit = host.options?.hydrationByteBudget;
+      if (
+        held &&
+        newest &&
+        // A list that has outgrown the byte budget is read again, windowed.
+        (limit === undefined ||
+          !Number.isFinite(limit) ||
+          limit <= 0 ||
+          heldSize(held) <= limit)
+      ) {
+        const tail = await session.internal_storedPathRows({
+          skip: 0,
+          limit: 2
+        });
+        if (tail[0]?.id === newest.id && tail[1]?.id === held.at(-2)?.id) {
+          if (leaf.leafId === undefined || leaf.leafId === newest.id) {
+            return [...held];
+          }
+          // A transcript that ends at an older message of that list (a
+          // regenerate of an earlier question): the list up to it, when
+          // the host says the list is the WHOLE stored path. The path to a
+          // message on the active path is that path's beginning; a window
+          // of the path, cut there, would hold less than storage does.
+          const at = held.findIndex((message) => message.id === leaf.leafId);
+          if (at >= 0 && (await deps.heldIsWhole?.()) === true) {
+            return held.slice(0, at + 1);
+          }
+        }
+      }
       // A byte budget reads only the newest messages that fit it.
       const budget = host.options?.hydrationByteBudget;
       // Zero, a negative or no finite budget reads the whole path, as the
@@ -2359,6 +3559,14 @@ export function chatTurnDefinition(
       }
       return (await session.getHistory(leaf)) as unknown as UIMessage[];
     };
+    // From here the held messages are not trusted until this attempt ends
+    // cleanly: whatever it was before decides what this attempt reads.
+    {
+      const trust = heldTrustIn(deps.streams);
+      const trusted = trust.trusted;
+      distrustHeld(deps.streams);
+      heldAtStart = { trusted, epoch: trust.epoch };
+    }
     const messages = await history();
     turnTranscript = messages;
     // "Continue the last turn", decided before anything is stored: with no
@@ -2496,6 +3704,10 @@ export function chatTurnDefinition(
         reason: "awaiting-client"
       });
     }
+    // It goes on to the model with the reply's calls answered: a wish to
+    // continue that an answer of that batch left is met by this, and is
+    // not kept for a call the model makes next.
+    if (partial !== undefined) continueRequestsOf(deps).delete(partial.id);
     const emptied = new Set(repaired.emptyReplyIds);
     if (
       repaired.removedToolCalls > 0 ||
@@ -2517,12 +3729,27 @@ export function chatTurnDefinition(
         })
       });
     }
-    for (let i = 0; i < repaired.messages.length; i++) {
-      const next = repaired.messages[i];
-      if (emptied.has(next.id)) continue;
-      if (next !== messages[i]) await session.upsertMessage(next as never);
+    const changedByRepair = repaired.messages.some(
+      (next, i) => !emptied.has(next.id) && next !== messages[i]
+    );
+    if (changedByRepair || emptied.size > 0) {
+      await spanned(
+        deps,
+        "repair_interrupted_tools",
+        "turn",
+        turnAttributes,
+        async () => {
+          for (let i = 0; i < repaired.messages.length; i++) {
+            const next = repaired.messages[i];
+            if (emptied.has(next.id)) continue;
+            if (next !== messages[i]) {
+              await session.upsertMessage(next as never);
+            }
+          }
+          if (emptied.size > 0) await session.deleteMessages([...emptied]);
+        }
+      );
     }
-    if (emptied.size > 0) await session.deleteMessages([...emptied]);
     messages.splice(
       0,
       messages.length,
@@ -2566,9 +3793,36 @@ export function chatTurnDefinition(
         step.do(name, () => fn() as Promise<TaskValue>) as Promise<T>,
       checkpoint: step.checkpoint
     };
-    const fallbackId = `${requestId}-reply`;
+    // The id of a reply that brings none of its own: the request's. A
+    // request id delivered again finds that id stored (its first delivery's
+    // reply): its reply is a new message with an id of its own, so it is
+    // added, to the transcript and to what the host keeps of it, and does
+    // not overwrite a message the turn's transcript has left behind. The
+    // id is chosen once for the delivery: the attempts that recover it
+    // extend the same message.
+    let fallbackId = step.checkpoint.get<string>(REPLY_ID_CHECKPOINT);
+    if (fallbackId === undefined) {
+      fallbackId = `${requestId}-reply`;
+      if (
+        // Asked only when the request was delivered before, whatever asks
+        // again (a resend, a regenerate, a question retention removed and
+        // the tab sent again), or its question was sent again (it is stored
+        // already, so the request does not carry it): a first delivery of
+        // a new question reads nothing here.
+        (deliveredBefore ||
+          (run.trigger === "submit-message" &&
+            run.questionId !== undefined &&
+            !(run.messages ?? []).some((m) => m.id === run.questionId))) &&
+        // Nothing of this delivery has streamed under an id yet: also true
+        // for an attempt that takes over one that died before it chose.
+        !earlier &&
+        (await session.getMessage(fallbackId)) !== null
+      ) {
+        fallbackId = `${requestId}-reply-${crypto.randomUUID().slice(0, 8)}`;
+        step.checkpoint.set(REPLY_ID_CHECKPOINT, fallbackId);
+      }
+    }
     let writer: StreamWriter | undefined;
-    let parts: UIMessage["parts"] = partial?.parts ?? [];
     let reply: UIMessage | undefined;
     let overflowTried = false;
     for (;;) {
@@ -2595,9 +3849,48 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
-        if (writer) writer.error(text);
-        return report({ requestId, status: "error", error: text });
+        // The result keeps the failure's own message; the tabs are told it
+        // as the host words it, once the reply it continues is settled.
+        const own = error instanceof Error ? error.message : String(error);
+        // The reply this continues (a tool answer's): a call it approved
+        // has no result and may have run before the app's reply threw. It
+        // is stored as interrupted, so the next turn does not tell the
+        // model it never ran.
+        const continued = step.checkpoint.get<{ id: string }>(BASE_CHECKPOINT);
+        const continuedReply = continued
+          ? ((await session.getMessage(
+              continued.id
+            )) as unknown as UIMessage | null)
+          : null;
+        if (continuedReply) {
+          const settledReply = settleApprovedCalls(
+            continuedReply,
+            run.clientTools ?? []
+          );
+          if (settledReply !== continuedReply) {
+            await session.upsertMessage(settledReply as never);
+            turnTranscript = turnTranscript?.map((message) =>
+              message.id === settledReply.id ? settledReply : message
+            );
+            changedAtEnd = true;
+          }
+        }
+        // A stream an earlier attempt left open ends with the error too:
+        // its readers are not left waiting.
+        const open =
+          writer ??
+          (earlier && earlier.state !== "completed"
+            ? await deps.streams.open(streamId, { tag: requestId })
+            : undefined);
+        const text = failureText(error, false);
+        open?.error(text);
+        return report(
+          { requestId, status: "error", error: own },
+          false,
+          false,
+          undefined,
+          text
+        );
       }
       if (!source) {
         writer?.close({ discard: true });
@@ -2661,18 +3954,21 @@ export function chatTurnDefinition(
       /** The seq of the last chunk this attempt stored. */
       let lastSeq: number | undefined;
       /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
-      const record = (chunk: UIMessageChunk): number => {
+      const record = (chunk: UIMessageChunk): number | undefined => {
         const json = JSON.stringify(chunk);
         const bytes = utf8Length(json);
-        let seq: number;
-        // One past the capability's chunk limit goes through the writer,
-        // which refuses it as it always has.
+        // One past what a row of the log holds (a tool's large result: a
+        // large delta was split before this) is not stored there. The tabs
+        // get it now and the reply's message holds it; a tab that joins
+        // later gets it with the message.
         if (bytes > Math.min(sync.maxChunkBytes, ROW_VALUE_BYTES)) {
-          seq = out.append(chunk as never);
-        } else {
-          seq = sync.appendJson(streamId, json, bytes, CHUNK_BATCH);
-          flushWhenQuiet();
+          console.warn(
+            `[chat] A ${chunk.type} chunk of ${bytes} bytes is not kept for replay: it is larger than a stored chunk can be.`
+          );
+          return undefined;
         }
+        const seq = sync.appendJson(streamId, json, bytes, CHUNK_BATCH);
+        flushWhenQuiet();
         firstSeq ??= seq;
         lastSeq = seq;
         // A tool call's input and its outcome are written at once: a tool
@@ -2784,8 +4080,7 @@ export function chatTurnDefinition(
               // Stored and sent like the model's chunks, through the host's
               // chunk hook.
               inject: (chunk) => {
-                const next =
-                  host.hooks?.transformChunk?.(chunk, parts) ?? chunk;
+                const next = host.hooks?.transformChunk?.(chunk) ?? chunk;
                 record(next);
                 // An answer the tab gave is durable before it is acted on.
                 sync.flush(streamId);
@@ -2830,7 +4125,7 @@ export function chatTurnDefinition(
               // what the stream stores, in the same order.
               const start =
                 inTurn(requestId, step, () =>
-                  host.hooks?.transformChunk?.(synthetic, parts)
+                  host.hooks?.transformChunk?.(synthetic)
                 ) ?? synthetic;
               const startSeq = record(start);
               seen.push(start);
@@ -2860,7 +4155,7 @@ export function chatTurnDefinition(
             // chunk hook may stash.
             const next =
               inTurn(requestId, step, () =>
-                host.hooks?.transformChunk?.(own, parts)
+                host.hooks?.transformChunk?.(own)
               ) ?? own;
             // An in-band error is stored only if it ends the turn, and the
             // tabs get it as an error frame when the turn ends.
@@ -2886,11 +4181,18 @@ export function chatTurnDefinition(
             // stored (the reader would reopen the settled part). Judged
             // against the reply as it was before this stream.
             if (!asked && host.hooks?.isReplay?.(replyBefore, next)) return;
-            for (const out of asked ? [next, asked] : [next]) {
-              const seq = record(out);
+            const outs = asked ? [next, asked] : deltasThatFit(next);
+            // A delta stored as several is one delta of the model's: every
+            // piece is written before any is sent, so a reset keeps what
+            // the tabs were sent of it.
+            const split = !asked && outs.length > 1;
+            const seqs = split ? outs.map(record) : undefined;
+            if (split) sync.flush(streamId);
+            for (const [at, out] of outs.entries()) {
+              const seq = seqs ? seqs[at] : record(out);
               seen.push(out);
               checkAnswered();
-              // A continuation's chunks name the message they go into (D70).
+              // A continuation's chunks name the message they go into.
               send({
                 body: JSON.stringify(forTabs(out)),
                 done: false,
@@ -2910,10 +4212,48 @@ export function chatTurnDefinition(
       // (no provider takes a reply that ends that way), nothing stored when
       // it then holds nothing.
       const keepSoFar = async (
-        failed?: string
+        /** The failure's text, as the tabs are told it, asked for last. */
+        failed?: () => string
       ): Promise<string | undefined> => {
         // From the reply as it was before this stream: the reader has
         // already put what this stream sent into `continuing`.
+        // A reply that failed before the model was asked (the app's call
+        // refused the request) leaves a call the user approved, and that
+        // did not start, as it was: the tab's result for it can still
+        // arrive and continue the reply.
+        const nothingRan =
+          failed !== undefined &&
+          seen.every((chunk) => CONTROL_CHUNKS.has(chunk.type));
+        const approvedBefore = new Map<string, UIMessage["parts"][number]>();
+        if (nothingRan) {
+          // Decided call by call: a call the stream says nothing about did
+          // not start. One whose result the stream holds keeps that result.
+          const inStream = new Set(
+            seen.map((chunk) => (chunk as { toolCallId?: unknown }).toolCallId)
+          );
+          for (const part of continuingBefore) {
+            const call = part as { toolCallId?: unknown; state?: unknown };
+            if (
+              typeof call.toolCallId === "string" &&
+              call.state === "approval-responded" &&
+              !inStream.has(call.toolCallId)
+            ) {
+              approvedBefore.set(call.toolCallId, structuredClone(part));
+            }
+          }
+        }
+        const asApproved = <M extends UIMessage | undefined>(message: M): M =>
+          message && approvedBefore.size > 0
+            ? ({
+                ...message,
+                parts: message.parts.map(
+                  (part) =>
+                    approvedBefore.get(
+                      (part as { toolCallId?: string }).toolCallId ?? ""
+                    ) ?? part
+                )
+              } as M)
+            : message;
         const base = partial && {
           ...partial,
           parts: structuredClone(continuingBefore).map(
@@ -2932,25 +4272,26 @@ export function chatTurnDefinition(
               // A text part the model had only opened holds nothing.
               .filter((part) => !(part.type === "text" && part.text === ""))
           });
-        const keep =
+        const keep = asApproved(
           settled && !replyIsRemovedAsEmpty(settled)
             ? repairCutOffTools(settled, host.hooks, run.clientTools ?? [])
-            : undefined;
+            : undefined
+        );
         // A failure with nothing to keep leaves its stream errored.
         if (!keep && failed !== undefined) {
-          out.error(failed);
+          out.error(failed());
           return undefined;
         }
         return storeReply(out, keep);
       };
       try {
-        reply = await messageOf(recorded, continuing, (snapshot) => {
-          parts = snapshot.parts;
-        });
+        reply = await messageOf(recorded, continuing);
         // A model stream that closed when the turn was stopped did not
         // finish: the turn ends stopped, as a thrown stop does.
         if (step.signal.aborted)
           throw step.signal.reason ?? new Error("stopped");
+        // The reply was read to its end: what follows stores it.
+        host.hooks?.callEnded?.({ requestId, status: "completed" });
         break;
       } catch (error) {
         if (live.get(liveKey)?.requestId === requestId) live.delete(liveKey);
@@ -3021,27 +4362,35 @@ export function chatTurnDefinition(
         if (verdict === "transient" && recovery !== false) {
           return tryAgainAfter(error);
         }
-        const text = error instanceof Error ? error.message : String(error);
+        const own = error instanceof Error ? error.message : String(error);
+        const inBand = error instanceof InBandStreamError;
         // A reply that failed as it streamed says so, as it always has.
-        if (seen.length > 0 || error instanceof InBandStreamError) {
+        if (seen.length > 0 || inBand) {
           publish("chat:request:failed", {
             requestId,
             stage: "stream",
             messagesPersisted: true,
-            error: text
+            error: own
           });
         }
+        // What the tabs are told, as the host words it: asked for once
+        // what the reply streamed is stored, so the host's hook finds it.
+        let text: string | undefined;
+        const shown = () => (text ??= failureText(error, inBand));
         // A failed reply keeps what it streamed too, and the tabs see it
         // stored before the error frame.
-        const kept = await keepSoFar(text);
+        const kept = await keepSoFar(shown);
         return report(
           {
             requestId,
             status: "error",
-            error: text,
+            error: own,
             ...(kept && { messageId: kept })
           },
-          error instanceof InBandStreamError
+          inBand,
+          false,
+          undefined,
+          shown()
         );
       }
     }
@@ -3080,6 +4429,74 @@ export function chatTurnDefinition(
       status: "completed",
       ...(storedId && { messageId: storedId })
     });
+  };
+  const attempt = (
+    input: unknown,
+    step: TaskStep
+  ): Promise<ChatTurnResult | TaskSettlement> => {
+    const sessionId =
+      ((input ?? {}) as ChatTurnInput).session ?? deps.session ?? "";
+    const running = runningTurnsOf(deps.streams);
+    let end!: () => void;
+    const mine: RunningTurn = {
+      requestId: step.id,
+      signal: step.signal,
+      ended: new Promise<void>((resolve) => (end = resolve))
+    };
+    running.set(sessionId, mine);
+    // The answers an isolate that is gone held for the chat's cut-off turn
+    // (this one, or one that has ended since) are applied by this one.
+    heldAnswerRestorer.restore?.(deps);
+    // The run's own promise is returned: Tasks settles it no later than
+    // before.
+    const trigger = ((input ?? {}) as ChatTurnInput).trigger;
+    // The turn runs in the context of the request that asked for it, when
+    // that request's handler is here: a turn that waited behind another is
+    // otherwise started by the one before it as that one ends, in the
+    // context of a request whose handler is about to return, and what it
+    // traces is cut off with that request.
+    // Only what it traces follows the request: who the turn runs for (the
+    // agent's own context: its connection, its request) stays what the run
+    // was started with. A turn is not handled on a tab's behalf: the tab
+    // may close while it runs, and a tool that asks for the current
+    // connection is given none, as before.
+    const requests = requestContextsOf(deps.streams);
+    const entered = requests.get(step.id);
+    requests.delete(step.id);
+    // A turn that starts at once starts inside its request's handler, whose
+    // context names the asking tab: the turn names it only while that tab
+    // is still connected.
+    const own = whileConnected(agentContext.getStore(), () =>
+      deps.webSockets?.getConnections()
+    );
+    const inRequest = <T>(work: () => T): T =>
+      entered
+        ? entered(() => agentContext.run(own as never, work))
+        : agentContext.run(own as never, work);
+    const result = inRequest(() =>
+      spanned(
+        deps,
+        "chat_turn",
+        "turn",
+        {
+          "cloudflare.agents.turn.request_id": step.id,
+          ...(trigger !== undefined && {
+            "cloudflare.agents.turn.trigger": trigger
+          }),
+          "cloudflare.agents.turn.admission": "queue",
+          ...(step.attempt > 1 && {
+            "cloudflare.agents.turn.attempt": step.attempt
+          })
+        },
+        () => run(input, step)
+      )
+    );
+    const over = () => {
+      if (running.get(sessionId) === mine) running.delete(sessionId);
+      end();
+    };
+    result.then(over, over);
+    return result;
   };
   // A stopped attempt still storing what it streamed is waited for by Tasks:
   // the lane's next run starts once it has returned.

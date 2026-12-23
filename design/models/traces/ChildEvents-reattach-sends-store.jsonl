@@ -1,0 +1,7 @@
+{"action":"ParentReset","state":{"phase":"gone","away":true}}
+{"action":"Replay","state":{"phase":"replayed","order":[]}}
+{"action":"Emit","params":["chunk"],"state":{"frames":["chunk"],"order":[]}}
+{"action":"Emit","params":["chunk"],"state":{"frames":["chunk","chunk"],"order":[]}}
+{"action":"Reattach","state":{"away":false}}
+{"action":"Emit","params":["chunk"],"state":{"frames":["chunk","chunk","chunk"],"order":[1,2,3]}}
+{"action":"RunEnd","state":{"ended":true,"order":[1,2,3]}}

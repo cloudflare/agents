@@ -1,14 +1,17 @@
 import { recentChatTerminal } from "../../chat/recent-terminals";
 import { isReplayChunk } from "../../chat/message-builder";
 import { env, runInDurableObject } from "cloudflare:test";
+import { readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
 import {
   CHAT_CLEARED,
   chatRecoveryGaveUp,
   chatTurnDefinition,
+  heldTrustIn,
   chatTurnStreamId,
   giveUpSealedTurn,
+  tellEnd,
   runningChatTurn
 } from "../../chat/chat-host";
 import { seedTaskRun } from "../capabilities/tasks";
@@ -86,6 +89,111 @@ describe("chatTurnDefinition", () => {
       expect(instance.results).toEqual([
         { requestId: runId, status: "completed", messageId: history[1].id }
       ]);
+    });
+  });
+
+  it("builds a reply without copying it once per delta: the copies do not grow with the reply", async () => {
+    // The AI SDK's message reader copies the whole message for each chunk
+    // it reads. Fed a delta at a time, a reply of n deltas was copied n
+    // times, so its cost grew with the square of its size (BIG-1).
+    const copies = async (deltas: number) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      return runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        await instance.sessions.session("s1").appendMessage({
+          id: "u1",
+          role: "user",
+          parts: [{ type: "text", text: "Hi" }]
+        } as never);
+        instance.reply = [
+          { type: "start", messageId: "a1" },
+          { type: "text-start", id: "t1" },
+          ...Array.from({ length: deltas }, (_unused, i) => ({
+            type: "text-delta" as const,
+            id: "t1",
+            delta: `w${i} `
+          })),
+          { type: "text-end", id: "t1" },
+          { type: "finish" }
+        ];
+        const clone = globalThis.structuredClone;
+        let count = 0;
+        globalThis.structuredClone = ((value: unknown, options?: never) => {
+          count++;
+          return clone(value, options);
+        }) as typeof structuredClone;
+        try {
+          await runTurn(instance, {
+            trigger: "submit-message",
+            questionId: "u1"
+          });
+        } finally {
+          globalThis.structuredClone = clone;
+        }
+        const history = await instance.sessions.session("s1").getHistory();
+        // Every delta is in the stored reply, in order.
+        expect(
+          (history[1].parts as Array<{ type: string; text?: string }>).find(
+            (part) => part.type === "text"
+          )?.text
+        ).toBe(
+          Array.from({ length: deltas }, (_unused, i) => `w${i} `).join("")
+        );
+        return count;
+      });
+    };
+    const few = await copies(4);
+    const many = await copies(400);
+    expect(many).toBe(few);
+  });
+
+  it("builds the message the reader builds a chunk at a time, also when a delta in the middle of a run carries provider metadata", async () => {
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "reasoning-start", id: "r1" },
+      { type: "reasoning-delta", id: "r1", delta: "think " },
+      { type: "reasoning-delta", id: "r1", delta: "hard" },
+      { type: "reasoning-end", id: "r1" },
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: "one " },
+      { type: "text-delta", id: "t1", delta: "two " },
+      {
+        type: "text-delta",
+        id: "t1",
+        delta: "three ",
+        providerMetadata: { test: { mark: 1 } }
+      },
+      { type: "text-delta", id: "t1", delta: "four " },
+      { type: "text-delta", id: "t1", delta: "five" },
+      { type: "text-end", id: "t1" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    let expected: UIMessage | undefined;
+    for await (const snapshot of readUIMessageStream({
+      stream: new ReadableStream<UIMessageChunk>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        }
+      })
+    })) {
+      expected = snapshot;
+    }
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      await instance.sessions.session("s1").appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      instance.reply = chunks;
+      await runTurn(instance, { trigger: "submit-message", questionId: "u1" });
+      const history = await instance.sessions.session("s1").getHistory();
+      expect(history[1].parts).toEqual(expected?.parts);
+      expect(JSON.stringify(history[1].parts)).toContain(
+        "one two three four five"
+      );
     });
   });
 
@@ -903,6 +1011,13 @@ describe("chatTurnDefinition", () => {
         "chat:recovery:attempt",
         "chat:recovery:completed"
       ]);
+      // One incident, one id: an app pairs a recovery's start with its end
+      // by it, and `onChatRecovery` is given the same.
+      expect(
+        instance.events
+          .filter((event) => event.type.startsWith("chat:recovery:"))
+          .map((event) => event.payload.incidentId)
+      ).toEqual(["run-1", "run-1", "run-1"]);
     });
   });
 
@@ -1407,6 +1522,69 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("tells the host when each call of respond is over: asked again, then read to its end before the reply is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      const kept = new Map<string, unknown>();
+      // What happened, in order: a call's end, and the reply being stored.
+      const order: string[] = [];
+      let asked = 0;
+      const definition = definitionOf(instance, {
+        respond: async (call) => {
+          if (++asked === 1) throw new Error("overloaded");
+          // The reply's chunks, with a note when the last one was taken.
+          const reply = await instance.host.respond(call);
+          return (async function* () {
+            for await (const chunk of reply as AsyncIterable<UIMessageChunk>) {
+              yield chunk;
+            }
+            order.push("drained");
+          })();
+        },
+        hooks: {
+          classifyError: () => "transient",
+          callEnded: ({ status }) => void order.push(status),
+          sanitizeForPersistence: (message) => {
+            order.push("stored");
+            return message;
+          }
+        }
+      });
+      expect(
+        await definition(
+          { trigger: "server" },
+          laterAttempt("run-ce", 1, undefined, kept)
+        )
+      ).toBeInstanceOf(TaskSettlement);
+      expect(order).toEqual(["retry"]);
+      expect(
+        await definition(
+          { trigger: "server" },
+          laterAttempt("run-ce", 2, undefined, kept)
+        )
+      ).toMatchObject({ status: "completed" });
+      // The second call was read to its end, then the host was told so,
+      // then its reply was stored. (The turn's own end is told too.)
+      expect(order.slice(0, 4)).toEqual([
+        "retry",
+        "drained",
+        "completed",
+        "stored"
+      ]);
+      expect((await session.getHistory()).map((m) => m.role)).toEqual([
+        "user",
+        "assistant"
+      ]);
+    });
+  });
+
   it("gives up a turn whose model keeps failing transiently before it streams, at maxAttempts", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
@@ -1525,12 +1703,28 @@ describe("chatTurnDefinition", () => {
       expect(kept.get("chat:failed")).toMatchObject({
         text: "Chat stream stalled: no activity for 20ms; the turn was aborted by the stall watchdog."
       });
-      // The turn's recovery is announced as soon as the retry is planned.
+      // The turn's recovery is announced as the failure is seen, in the
+      // released order: detected, its attempt, then the retry scheduled.
+      const recoveryEvents = () =>
+        instance.events
+          .map((event) => event.type)
+          .filter((type) => type.startsWith("chat:recovery:"));
+      expect(recoveryEvents()).toEqual([
+        "chat:recovery:detected",
+        "chat:recovery:attempt",
+        "chat:recovery:scheduled"
+      ]);
       expect(
-        instance.events.some(
-          (event) => event.type === "chat:recovery:scheduled"
-        )
-      ).toBe(true);
+        instance.events.find((event) => event.type === "chat:recovery:detected")
+          ?.payload
+      ).toMatchObject({
+        incidentId: "run-2",
+        requestId: "run-2",
+        attempt: 1,
+        // Only the reply's `start` was streamed: there is nothing of it to
+        // continue, and the attempt that follows answers again.
+        recoveryKind: "retry"
+      });
       // The stall is published, with the timeout that caught it.
       expect(
         instance.events.filter((event) => event.type === "chat:stream:stalled")
@@ -1544,6 +1738,387 @@ describe("chatTurnDefinition", () => {
       expect(
         await instance.streams.status(chatTurnStreamId("run-2"))
       ).toMatchObject({ state: "streaming" });
+      // The attempt that tries again does not say the recovery was
+      // detected, or name its attempt, a second time: it only ends it.
+      const again = await definitionOf(instance, {
+        respond: async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-start", id: "t1" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "t1",
+                delta: "Done"
+              });
+              controller.enqueue({ type: "text-end", id: "t1" });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          })
+      })({ trigger: "server" }, laterAttempt("run-2", 2, undefined, kept));
+      expect(again).toMatchObject({ status: "completed" });
+      expect(recoveryEvents()).toEqual([
+        "chat:recovery:detected",
+        "chat:recovery:attempt",
+        "chat:recovery:scheduled",
+        "chat:recovery:completed"
+      ]);
+    });
+  });
+
+  it("says a recovery was detected once, though a reset cuts the attempt that tried again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const kept = new Map<string, unknown>();
+      const transient = { classifyError: () => "transient" as const };
+      // The first attempt fails before it streams, and is to be retried.
+      await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("overloaded");
+        },
+        hooks: transient
+      })({ trigger: "server" }, laterAttempt("run-r", 1, undefined, kept));
+      // The retry streams some of the reply and is cut by a reset: it
+      // never returns. The attempt after it finds its stream.
+      const cut = new AbortController();
+      const dead = definitionOf(instance, {
+        respond: async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "start", messageId: "a1" });
+              controller.enqueue({ type: "text-start", id: "t1" });
+              controller.enqueue({ type: "text-delta", id: "t1", delta: "Hi" });
+            }
+          }),
+        hooks: transient
+      })({ trigger: "server" }, laterAttempt("run-r", 2, cut.signal, kept));
+      await vi.waitFor(async () =>
+        expect(
+          (await instance.streams.status(chatTurnStreamId("run-r")))?.cursor
+        ).toBeGreaterThan(0)
+      );
+      const result = await definitionOf(instance, {
+        respond: async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-delta", id: "t1", delta: "!" });
+              controller.enqueue({ type: "text-end", id: "t1" });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          }),
+        hooks: transient
+      })({ trigger: "server" }, laterAttempt("run-r", 3, undefined, kept));
+      expect(result).toMatchObject({ status: "completed" });
+      expect(
+        instance.events.filter(
+          (event) => event.type === "chat:recovery:detected"
+        )
+      ).toHaveLength(1);
+      cut.abort();
+      await dead.catch(() => undefined);
+    });
+  });
+
+  it.each([
+    ["goes on when the hook says nothing", undefined, "completed"],
+    ["ends the turn when the hook says not to continue", false, "error"]
+  ] as const)(
+    "asks onRecovery before it tries again a model call that threw before it streamed: %s",
+    async (_what, proceed, status) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        const kept = new Map<string, unknown>();
+        const asked: Array<{ kind: string; parts: number }> = [];
+        let calls = 0;
+        const hooks = {
+          classifyError: () => "transient" as const,
+          onRecovery: (context: {
+            recoveryKind: string;
+            partialParts: unknown[];
+          }) => {
+            asked.push({
+              kind: context.recoveryKind,
+              parts: context.partialParts.length
+            });
+            return proceed === false ? { continue: false } : undefined;
+          }
+        };
+        // The provider's rate limit, thrown by the model call itself.
+        const first = await definitionOf(instance, {
+          respond: async () => {
+            calls++;
+            throw new Error("rate limited");
+          },
+          hooks
+        })({ trigger: "server" }, laterAttempt("run-t", 1, undefined, kept));
+        expect(first).toBeInstanceOf(TaskSettlement);
+        // Nothing was asked yet: the first attempt is not a recovery.
+        expect(asked).toEqual([]);
+        const second = await definitionOf(instance, {
+          respond: async () => {
+            calls++;
+            return new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "start", messageId: "a1" });
+                controller.enqueue({ type: "text-start", id: "t1" });
+                controller.enqueue({
+                  type: "text-delta",
+                  id: "t1",
+                  delta: "Hi"
+                });
+                controller.enqueue({ type: "text-end", id: "t1" });
+                controller.enqueue({ type: "finish" });
+                controller.close();
+              }
+            });
+          },
+          hooks
+        })({ trigger: "server" }, laterAttempt("run-t", 2, undefined, kept));
+        // The app is asked first, told there is nothing of the reply yet.
+        expect(asked).toEqual([{ kind: "retry", parts: 0 }]);
+        expect(second).toMatchObject({ status });
+        // A hook that says no means the model is not asked again.
+        expect(calls).toBe(proceed === false ? 1 : 2);
+      });
+    }
+  );
+
+  it("settles an approved call with no result as interrupted before it tries again a continuation whose model call threw: the tool may have run", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      // The reply the tool answer continues: an answered call, an approved
+      // call with no result, and reasoning last. The app's reply threw the
+      // provider's error after it read the model's stream, so the approved
+      // tool may have run already: the host cannot know.
+      const parts = [
+        {
+          type: "tool-ask",
+          toolCallId: "c1",
+          state: "output-available",
+          input: {},
+          output: "yes"
+        },
+        {
+          type: "tool-run",
+          toolCallId: "c2",
+          state: "approval-responded",
+          input: {},
+          approval: { id: "ap-1", approved: true }
+        },
+        { type: "reasoning", text: "thinking", state: "done" }
+      ];
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts
+      } as never);
+      const kept = new Map<string, unknown>();
+      const hooks = { classifyError: () => "transient" as const };
+      const input = { trigger: "tool-answer", replyId: "a1" };
+      const step = (attempt: number) =>
+        ({
+          ...laterAttempt("cont-t", attempt, undefined, kept),
+          // Past the coalesce window.
+          createdAt: Date.now() - 1_000
+        }) as never;
+      const first = await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("rate limited");
+        },
+        hooks
+      })(input, step(1));
+      expect(first).toBeInstanceOf(TaskSettlement);
+      let seen: unknown;
+      await definitionOf(instance, {
+        respond: async () => {
+          // What the retry finds stored when it asks the model again.
+          seen = ((await session.getMessage("a1")) as { parts: unknown[] })
+            .parts;
+          return new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          });
+        },
+        hooks
+      })(input, step(2));
+      // The approved call is not run again: the model is told it was
+      // interrupted. The answered call and the reasoning stay as they were.
+      expect(seen).toEqual([
+        parts[0],
+        {
+          ...parts[1],
+          state: "output-error",
+          errorText:
+            "The tool call was interrupted before a result was recorded. The tool may still have run."
+        },
+        parts[2]
+      ]);
+    });
+  });
+
+  it("stores an approved call with no result as interrupted when its continuation ends with an error the app threw", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      const approved = {
+        type: "tool-run",
+        toolCallId: "c2",
+        state: "approval-responded",
+        input: {},
+        approval: { id: "ap-1", approved: true }
+      };
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Let me." }, approved]
+      } as never);
+      const sent: Array<Record<string, unknown>> = [];
+      const tab = {
+        id: "tab-1",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      };
+      // The error is not one to try again: the turn ends with it.
+      await chatTurnDefinition(
+        {
+          tasks: instance.tasks,
+          streams: instance.streams,
+          sessions: instance.sessions,
+          kv: instance.kv,
+          session: "s1",
+          webSockets: { getConnections: () => [tab] } as never
+        },
+        {
+          respond: async () => {
+            throw new Error("rate limited");
+          }
+        }
+      )({ trigger: "tool-answer", replyId: "a1" }, {
+        ...laterAttempt("cont-e", 1, undefined, new Map()),
+        createdAt: Date.now() - 1_000
+      } as never);
+      // The tool may have run before the throw: the next turn must not
+      // tell the model that it never did.
+      expect(
+        ((await session.getMessage("a1")) as { parts: unknown[] }).parts
+      ).toEqual([
+        { type: "text", text: "Let me." },
+        {
+          ...approved,
+          state: "output-error",
+          errorText:
+            "The tool call was interrupted before a result was recorded. The tool may still have run."
+        }
+      ]);
+      // The tabs are sent the list with it, after the end.
+      const end = sent.findIndex((f) => f.done === true);
+      const list = sent
+        .map((f) => f.type)
+        .lastIndexOf("cf_agent_chat_messages");
+      expect(end).toBeGreaterThanOrEqual(0);
+      expect(list).toBeGreaterThan(end);
+      expect(JSON.stringify(sent[list])).toContain('"state":"output-error"');
+    });
+  });
+
+  it("ends the stream an earlier attempt left open when a later attempt's reply throws an error not to try again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      await instance.sessions.session("s1").appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      // The earlier attempt streamed some text, then the object reset.
+      const cut = await instance.streams.open(chatTurnStreamId("q3n"), {
+        tag: "q3n"
+      });
+      for (const chunk of [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t1" },
+        { type: "text-delta", id: "t1", delta: "Hel" }
+      ]) {
+        cut.append(chunk as never);
+      }
+      const result = await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("rate limited");
+        }
+      })({ trigger: "server" }, laterAttempt("q3n", 2, undefined, new Map()));
+      expect(result).toMatchObject({ status: "error" });
+      // Its readers are not left waiting.
+      expect(
+        (await instance.streams.status(chatTurnStreamId("q3n")))?.state
+      ).toBe("errored");
+    });
+  });
+
+  it("numbers a recovery's attempt at the failure as the hook is then given it: 1 again after progress", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const kept = new Map<string, unknown>();
+      const hookAttempts: number[] = [];
+      // Each attempt streams some of the reply, then stalls.
+      const stalling = (text: string, first: boolean) => async () =>
+        new ReadableStream({
+          start(controller) {
+            if (first) controller.enqueue({ type: "start", messageId: "a1" });
+            controller.enqueue({ type: "text-start", id: text });
+            controller.enqueue({ type: "text-delta", id: text, delta: text });
+            // Then nothing.
+          }
+        });
+      const attempt = (n: number, text: string) =>
+        definitionOf(instance, {
+          respond: stalling(text, n === 1),
+          options: { recovery: { stallTimeoutMs: 20 } },
+          hooks: {
+            onRecovery: (context) => void hookAttempts.push(context.attempt)
+          }
+        })({ trigger: "server" }, laterAttempt("run-n", n, undefined, kept));
+      await attempt(1, "one");
+      await attempt(2, "two");
+      await attempt(3, "three");
+      const named = instance.events
+        .filter((event) => event.type === "chat:recovery:attempt")
+        .map((event) => event.payload.attempt);
+      // Every attempt moved the reply on, so each recovery is the first of
+      // its run of failures; the event and the hook agree.
+      expect(named).toEqual([1, 1, 1]);
+      expect(hookAttempts).toEqual([1, 1]);
+      // The event that says the next attempt is scheduled carries the same
+      // number, as think 0.24 did (1 after progress, not the failure count).
+      expect(
+        instance.events
+          .filter((event) => event.type === "chat:recovery:scheduled")
+          .map((event) => event.payload.attempt)
+      ).toEqual([1, 1, 1]);
+      // Detected once for the turn.
+      expect(
+        instance.events.filter(
+          (event) => event.type === "chat:recovery:detected"
+        )
+      ).toHaveLength(1);
     });
   });
 
@@ -2481,6 +3056,139 @@ describe("chatTurnDefinition", () => {
       })({ trigger: "server" }, laterAttempt("o-1", 1));
       expect(seen[0]).toEqual(["u1", "u2", "u3"]);
       expect(seen[1]).toEqual(["u2", "u3"]);
+    });
+  });
+
+  it.each([
+    [1, true],
+    [2, false]
+  ] as const)(
+    "attempt %i of a turn on a host with a trusted list is given that list: %s",
+    async (attempt, fromHeld) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        const session = instance.sessions.session("s1");
+        // The host's list: the stored ids, with a text that says where a
+        // transcript came from.
+        const held: UIMessage[] = [];
+        for (const id of ["u1", "u2"]) {
+          await session.appendMessage({
+            id,
+            role: "user",
+            parts: [{ type: "text", text: id }]
+          } as never);
+          held.push({
+            id,
+            role: "user",
+            parts: [{ type: "text", text: `held ${id}` }]
+          });
+        }
+        heldTrustIn(instance.streams).trusted = true;
+        const seen: string[] = [];
+        await chatTurnDefinition(
+          {
+            tasks: instance.tasks,
+            streams: instance.streams,
+            sessions: instance.sessions,
+            kv: instance.kv,
+            session: "s1",
+            heldMessages: () => held
+          },
+          {
+            respond: async (call) => {
+              seen.push(JSON.stringify(call.messages));
+              return instance.host.respond(call);
+            }
+          }
+        )({ trigger: "server" }, laterAttempt(`a-${attempt}`, attempt));
+        // A recovered attempt reads the stored chat.
+        expect(seen).toHaveLength(1);
+        expect(seen[0].includes("held u1")).toBe(fromHeld);
+        // Either way it is the whole chat: both messages, in order.
+        const texts = (
+          JSON.parse(seen[0]) as { parts: { text: string }[] }[]
+        ).map((message) => message.parts[0].text);
+        expect(texts).toEqual(fromHeld ? ["held u1", "held u2"] : ["u1", "u2"]);
+      });
+    }
+  );
+  it("asks again after an overflow with the host's own list as it is then, when that list is trusted", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      // The host's list: the stored messages, held in memory. Its text
+      // says where a transcript came from.
+      let held: UIMessage[] = [];
+      for (const id of ["u1", "u2", "u3"]) {
+        await session.appendMessage({
+          id,
+          role: "user",
+          parts: [{ type: "text", text: id }]
+        } as never);
+        held.push({
+          id,
+          role: "user",
+          parts: [{ type: "text", text: `held ${id}` }]
+        });
+      }
+      heldTrustIn(instance.streams).trusted = true;
+      const seen: string[][] = [];
+      const transcripts: string[][] = [];
+      await chatTurnDefinition(
+        {
+          tasks: instance.tasks,
+          streams: instance.streams,
+          sessions: instance.sessions,
+          kv: instance.kv,
+          session: "s1",
+          heldMessages: () => held
+        },
+        {
+          respond: async (call) => {
+            seen.push(call.messages.map((m) => JSON.stringify(m.parts)));
+            transcripts.push(
+              call.transcript.map((m) => `${m.id}: ${JSON.stringify(m.parts)}`)
+            );
+            if (seen.length === 1) {
+              return new ReadableStream({
+                start(controller) {
+                  controller.error(new Error("too long"));
+                }
+              });
+            }
+            return instance.host.respond(call);
+          },
+          hooks: {
+            classifyError: () => "overflow",
+            // Room is made in storage, and the host's list follows it.
+            onContextOverflow: async () => {
+              await session.deleteMessages(["u1"]);
+              held = held.slice(1);
+              return true;
+            }
+          }
+        }
+      )({ trigger: "server" }, laterAttempt("o-held", 1));
+      // Both calls were given the host's list, the second without `u1`.
+      expect(seen).toHaveLength(2);
+      expect(seen[0].map((parts) => parts.includes("held"))).toEqual([
+        true,
+        true,
+        true
+      ]);
+      expect(seen[1]).toEqual(seen[0].slice(1));
+      // The transcript the host is handed for the call follows too.
+      // It is the host's list both times (its text says so), the second
+      // without `u1`.
+      expect(transcripts[0]).toEqual(
+        ["u1", "u2", "u3"].map(
+          (id) =>
+            `${id}: ${JSON.stringify([{ type: "text", text: `held ${id}` }])}`
+        )
+      );
+      expect(transcripts[1]).toEqual(transcripts[0].slice(1));
     });
   });
 
@@ -3439,6 +4147,23 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("a part's first delta too long for one chunk is written at once, whole", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const turn = await heldTurn(instance, [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t1" },
+        { type: "text-delta", id: "t1", delta: "x".repeat(400_000) }
+      ]);
+      // Stored as three deltas: all of them, not only the first, so a reset
+      // keeps what the tabs were sent.
+      expect(
+        (await turn.stored()).filter((type) => type === "text-delta")
+      ).toHaveLength(3);
+      await turn.finish();
+    });
+  });
+
   it("a finished step is written at once", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
@@ -3546,7 +4271,7 @@ describe("chatTurnDefinition", () => {
     });
   });
 
-  it("a chunk over the capability's chunk limit is refused, not buffered", async () => {
+  it("a text delta over the capability's chunk limit is stored as several, and the reply holds it whole", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await instance.lifecycle.start();
@@ -3566,7 +4291,13 @@ describe("chatTurnDefinition", () => {
             }
           })
       })({ trigger: "server" }, laterAttempt("big-1", 1));
-      expect(result).toMatchObject({ status: "error" });
+      expect(result).toMatchObject({ status: "completed", messageId: "a1" });
+      const stored = (await instance.sessions
+        .session("s1")
+        .getMessage("a1")) as { parts: Array<{ type: string; text?: string }> };
+      expect(stored.parts.map((part) => part.text?.length)).toEqual([
+        1_100_000
+      ]);
     });
   });
 
@@ -4381,7 +5112,16 @@ describe("chatTurnDefinition", () => {
       await instance.lifecycle.start();
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
+      const written = () => {
+        const sync = instance.streams.__DO_NOT_USE_WILL_BREAK__sync();
+        return sync.readChunks(chatTurnStreamId("pf-1"), 0, 100).length;
+      };
       const sent: number[] = [];
+      // How many chunks were stored when each delta was sent, and when the
+      // first and the last one were.
+      const storedAtEachDelta: number[] = [];
+      let firstDeltaAt = 0;
+      let lastDeltaAt = 0;
       const pending = chatTurnDefinition(
         {
           tasks: instance.tasks,
@@ -4401,6 +5141,9 @@ describe("chatTurnDefinition", () => {
                 if (i > 0) {
                   await new Promise((resolve) => setTimeout(resolve, 60));
                 }
+                storedAtEachDelta.push(written());
+                lastDeltaAt = Date.now();
+                if (i === 0) firstDeltaAt = lastDeltaAt;
                 yield { type: "text-delta", id: "t1", delta: `${i}` } as never;
                 sent.push(i);
               }
@@ -4409,15 +5152,22 @@ describe("chatTurnDefinition", () => {
             })()
         }
       )({ trigger: "server" }, laterAttempt("pf-1", 1));
-      const written = () => {
-        const sync = instance.streams.__DO_NOT_USE_WILL_BREAK__sync();
-        return sync.readChunks(chatTurnStreamId("pf-1"), 0, 100).length;
-      };
       await vi.waitFor(() => expect(sent).toHaveLength(4));
       // The first pause wrote what there was (the start, the text's start
-      // and the first delta). The three deltas since are inside the window
-      // of that write: none of their pauses wrote again.
-      expect(written()).toBe(3);
+      // and the first delta). The deltas since wrote again only as often as
+      // the window allows: on a quick run they are all inside the window of
+      // that first write, so there is one write; a run slow enough to
+      // stretch the pauses past a window is allowed one more for each
+      // window that passed. A write per pause would be four in 180 ms.
+      // Judged by what was stored as each delta was sent, against the time
+      // between the first and the last of them: not by when this test got
+      // to look.
+      const elapsed = lastDeltaAt - firstDeltaAt;
+      const writes = [...new Set(storedAtEachDelta)].filter(
+        (count) => count > 0
+      );
+      expect(writes[0]).toBe(3);
+      expect(writes.length).toBeLessThanOrEqual(1 + Math.floor(elapsed / 250));
       // Once the window passes, all of it is written.
       await vi.waitFor(() => expect(written()).toBe(6), { timeout: 2000 });
       release();
@@ -4464,13 +5214,34 @@ describe("a chat turn the memory-limit breaker seals", () => {
             }
           }
         };
+        // A host that sends its frames through its own broadcast (as
+        // AIChatAgent does) is given the turn's end through it.
+        // One of its two tabs was told the end already: it is left out.
+        const broadcasts: Array<{
+          frame: Record<string, unknown>;
+          without: string[];
+        }> = [];
+        const tabOf = (id: string) =>
+          ({ id, readyState: 1, send: () => {} }) as never;
+        tellEnd(instance.streams, "tab-told", "run-1");
+        const sealedDeps = {
+          ...instance.deps,
+          webSockets: {
+            getConnections: () => [tabOf("tab-told"), tabOf("tab-fresh")],
+            broadcast: (text: string, without: string[] = []) =>
+              void broadcasts.push({
+                frame: JSON.parse(text) as Record<string, unknown>,
+                without: [...without]
+              })
+          }
+        };
         instance.tasks.register(
           "__cf_chat_turn_sealed",
           chatTurnDefinition(instance.deps, host, {
             name: "__cf_chat_turn_sealed"
           }),
           {
-            onSealed: (runId) => giveUpSealedTurn(instance.deps, host, runId)
+            onSealed: (runId) => giveUpSealedTurn(sealedDeps, host, runId)
           }
         );
 
@@ -4491,6 +5262,16 @@ describe("a chat turn the memory-limit breaker seals", () => {
         } as never);
 
         expect(exhausted).toEqual(["out_of_memory"]);
+        expect(broadcasts).toEqual([
+          {
+            frame: expect.objectContaining({
+              id: "run-1",
+              done: true,
+              error: true
+            }),
+            without: ["tab-told"]
+          }
+        ]);
         expect(
           instance.events.filter((event) => event.type.startsWith("chat:"))
         ).toMatchObject([

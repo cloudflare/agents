@@ -60,17 +60,9 @@ describe("a durable pause approved while its parking reply is not stored yet", (
     expect(await agent.getDurablePauseModelCallCount()).toBe(3);
   }, 30_000);
 
-  it("writes the outcome of a pause approved while its reply is held and then cut off by a reset", async (ctx) => {
+  it("writes the outcome of a pause approved while its reply is held and then cut off by a reset", async () => {
     const name = `dp-mid-reset-${crypto.randomUUID()}`;
     const agent = () => getAgentByName(env.ThinkToolsTestAgent, name);
-    // Skipped on the Think class, visibly: in-process the class does not
-    // come to rest after this reset within the test's time (on a deployment
-    // it writes the outcome, verify 3 of 3). With the lead in report-land.
-    if (!(await (await agent()).harnessBackedForTest())) {
-      ctx.skip(
-        "the class does not come to rest after this reset in-process (with the lead)"
-      );
-    }
     await (await agent()).keepDurablePauseActionForTest();
     await (await agent()).holdParkingReplyForTest();
     void (await agent()).testChat("call pauseAction").catch(() => undefined);

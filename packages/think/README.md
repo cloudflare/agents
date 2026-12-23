@@ -34,19 +34,34 @@ export default {
 } satisfies ExportedHandler<Env>;
 ```
 
-Export the class from the Worker entry and configure its binding and migration:
+Export the class from the Worker entry and declare its export and binding in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "main": "src/server.ts",
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "class_name": "MyAgent", "name": "MyAgent" }]
-  },
-  "migrations": [{ "new_sqlite_classes": ["MyAgent"], "tag": "v1" }]
-}
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-think-agent",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+// Bindings to this Worker's own classes reference `worker`, not its name, so
+// that they are typed.
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 Think handles the WebSocket chat protocol, message persistence, the agentic loop, message sanitization, stream resumption, client tool support, and workspace file tools. Connect from the browser with `useAgentChat` from `@cloudflare/think/react`.
@@ -327,10 +342,11 @@ run as Python Dynamic Workers; Bash scripts run through `just-bash`.
 
 Script execution requires a Worker Loader binding:
 
-```jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }]
-}
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: { ...worker, env: { LOADER: bindings.workerLoader() } }
+});
 ```
 
 ## Exports
@@ -537,8 +553,8 @@ work such as creating a Workflow run or writing a run ledger. Delivery is
 at-least-once; use `idempotencyKey` or `occurrenceKey` for your own durable
 idempotency.
 
-Declared tasks are armed on the root agent only. A sub-agent that declares
-tasks arms none of them and logs a warning.
+Declared tasks are armed on the agent that declares them, a sub-agent
+included: each sub-agent arms its own, and its root wakes it when one is due.
 
 Each task is one durable job holding its next occurrence. Static declarations
 reconcile on startup. If `getScheduledTasks()` reads product-owned data that can change
@@ -713,7 +729,7 @@ interface TurnConfig {
   /** @deprecated Prefer instructions. */
   system?: string;
   messages?: ModelMessage[]; // override assembled messages
-  tools?: ToolSet; // extra tools to merge (additive)
+  tools?: ToolSet; // extra tools to merge (additive); not advised, see below
   activeTools?: string[]; // limit which tools the model can call
   toolChoice?: ToolChoice; // force a specific tool
   maxSteps?: number; // override maxSteps for this turn
@@ -738,6 +754,8 @@ interface TurnConfig {
   experimental_telemetry?: TelemetrySettings;
 }
 ```
+
+Returning `tools` from `beforeTurn` is supported for backward compatibility but not advised: providers cache a prompt by its prefix, which includes the tool definitions, so a tool list that changes between turns misses the cache. Keep the model's tools static and reach changing tools through a tool-search tool ([`examples/think-tool-search`](https://github.com/cloudflare/agents/tree/main/examples/think-tool-search)) or codemode; see [Per-turn Tool Overrides](https://github.com/cloudflare/agents/blob/main/docs/think/tools.md#per-turn-tool-overrides).
 
 ### Client tools
 
@@ -986,7 +1004,7 @@ For values you want broadcast to connected clients, use `state` / `setState` fro
 - **WebSocket protocol** — wire-compatible with `useAgentChat` from `@cloudflare/think/react`
 - **Built-in workspace** — every agent gets `this.workspace` with file tools auto-wired
 - **Lifecycle hooks** — `beforeTurn`, `beforeStep`, `onStepFinish`, `onChunk`, `onChatResponse` fire on every turn
-- **Stream resumption** — page refresh replays the reply's stored chunks
+- **Stream resumption** — page refresh replays the stored chunks of the reply in flight
 - **Client tools** — accept tool schemas from clients, handle results and approvals
 - **Durable submissions** — accept webhook/RPC-triggered turns with idempotent retry and status inspection
 - **Messengers** — receive Chat SDK webhooks and deliver streamed replies with provider-safe recovery
@@ -1018,7 +1036,7 @@ getTools() {
 }
 ```
 
-Requires `@cloudflare/codemode` and a `worker_loaders` binding in `wrangler.jsonc`.
+Requires `@cloudflare/codemode` and a Worker Loader binding (`bindings.workerLoader()`) in `cloudflare.config.ts`.
 
 ## Fetch tool
 

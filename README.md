@@ -83,19 +83,33 @@ function Counter() {
 
 State changes sync to all connected clients automatically. Call methods like they're local functions.
 
-The agent is a Durable Object, so it needs a binding and a SQLite migration in `wrangler.jsonc`:
+The agent is a Durable Object, so it needs a SQLite-backed export and a binding in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "name": "counter",
-  "main": "server.ts",
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
-  "durable_objects": {
-    "bindings": [{ "name": "CounterAgent", "class_name": "CounterAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CounterAgent"] }]
-}
+```ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "counter",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    CounterAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      CounterAgent: bindings.durableObject({
+        worker,
+        exportName: "CounterAgent"
+      })
+    }
+  }
+});
 ```
 
 ## Features
@@ -131,7 +145,6 @@ The agent is a Durable Object, so it needs a binding and a SQLite migration in `
 | [`@cloudflare/ai-chat`](packages/ai-chat)               | Higher-level AI chat — persistent messages, resumable streaming, tool execution               |
 | [`@cloudflare/think`](packages/think)                   | Opinionated chat agent base — agentic loop, stream resumption, client tools, workspace tools  |
 | [`@cloudflare/codemode`](packages/codemode)             | LLMs write executable code that calls your tools, instead of one tool call at a time          |
-| [`@cloudflare/shell`](packages/shell)                   | Deprecated: use [`@cloudflare/computer`](https://github.com/cloudflare/computer) workspaces   |
 | [`@cloudflare/voice`](packages/voice)                   | Deprecated compatibility wrapper for the `agents/voice` exports                               |
 | [`@cloudflare/worker-bundler`](packages/worker-bundler) | Build and bundle Workers at runtime, for use with the Worker Loader binding                   |
 | [`hono-agents`](packages/hono-agents)                   | Hono middleware for adding agents to Hono apps                                                |
@@ -166,7 +179,6 @@ npm start
 - [`docs/`](docs) directory in this repo (synced upstream)
 - [Anthropic Patterns guide](guides/anthropic-patterns) — sequential, routing, parallel, orchestrator, evaluator
 - [Human-in-the-Loop guide](guides/human-in-the-loop) — approval workflows with pause/resume
-- [`design/`](design) — architecture and design decision records (chat API, sub-agents, agent tools, workspace, voice, browser tools, retries, and more)
 
 ## Repository Structure
 
@@ -176,7 +188,6 @@ npm start
 | [`packages/ai-chat/`](packages/ai-chat)               | AI chat layer                                            |
 | [`packages/think/`](packages/think)                   | Opinionated chat agent base                              |
 | [`packages/codemode/`](packages/codemode)             | Code Mode                                                |
-| [`packages/shell/`](packages/shell)                   | Deprecated sandboxed execution + filesystem              |
 | [`packages/voice/`](packages/voice)                   | Deprecated Voice compatibility wrapper                   |
 | [`packages/worker-bundler/`](packages/worker-bundler) | Runtime Workers bundler                                  |
 | [`packages/hono-agents/`](packages/hono-agents)       | Hono integration                                         |
@@ -185,7 +196,6 @@ npm start
 | [`guides/`](guides)                                   | In-depth pattern tutorials                               |
 | [`docs/`](docs)                                       | Markdown docs synced to developers.cloudflare.com        |
 | [`site/`](site)                                       | Deployed websites (agents.cloudflare.com, AI playground) |
-| [`design/`](design)                                   | Architecture and design decision records                 |
 | [`scripts/`](scripts)                                 | Repo-wide tooling                                        |
 
 ## Development
@@ -208,7 +218,7 @@ Changes to `packages/` need a changeset:
 pnpm exec changeset
 ```
 
-See [`AGENTS.md`](AGENTS.md) for deeper contributor guidance.
+See [`AGENTS.md`](AGENTS.md) for the rules coding agents follow here.
 
 ## Contributing
 

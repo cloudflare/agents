@@ -15,8 +15,7 @@ cd examples/think-chat-sdk
 npm start
 ```
 
-Set these environment variables in `.dev.vars` for local development, or with
-`wrangler secret put` before deploying:
+Set these environment variables in `.dev.vars`:
 
 ```bash
 TELEGRAM_BOT_TOKEN=123456:telegram-bot-token
@@ -36,6 +35,21 @@ Telegram will then send updates to:
 
 ```text
 https://<your-worker-or-tunnel>/messengers/telegram/webhook
+```
+
+## Deploy
+
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass your `.dev.vars` file, from `examples/think-chat-sdk`:
+
+```bash
+npx cf deploy --secrets-file .dev.vars
+```
+
+Later deploys only need `npm run deploy`. To change a secret afterwards:
+
+```bash
+npx cf workers secrets update <NAME> --worker think-chat-sdk-example
 ```
 
 ## Key Pattern

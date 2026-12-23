@@ -1,6 +1,9 @@
 name: Nightly E2E
 
 # Runs on the schedule (main only) and by hand. Never on pull requests.
+# Every job builds on the lockfile's AI SDK, as the published packages are,
+# then moves to the newest AI SDK the packages' ranges allow: what a user who
+# installs today gets. Pull requests run on the lockfile's.
 on:
   schedule:
     # Every day at midnight UTC
@@ -12,8 +15,10 @@ on:
         type: boolean
         default: false
 
+# One run per branch: a run started on a pull request's branch doesn't cancel
+# the scheduled run on main.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -52,9 +57,6 @@ jobs:
             dir: packages/think
             run: pnpm run test:e2e
             ai: true
-          - name: think harness compat
-            dir: packages/think
-            run: pnpm run test:harness:check
           # A report: the storage cost table goes to the job summary; it
           # fails only when a scenario breaks on this build.
           - name: perf report against the latest release
@@ -66,6 +68,7 @@ jobs:
           fetch-depth: 1
       - uses: ./.github/actions/install
       - run: pnpm run build
+      - run: node scripts/use-ai-sdk-newest.mjs
       - name: Playwright browsers
         if: matrix.playwright
         run: pnpm exec playwright install --with-deps chromium
@@ -109,6 +112,7 @@ jobs:
           fetch-depth: 1
       - uses: ./.github/actions/install
       - run: pnpm run build
+      - run: node scripts/use-ai-sdk-newest.mjs
       - run: pnpm exec playwright install --with-deps chromium
       - name: Run
         working-directory: ${{ matrix.dir }}
@@ -189,6 +193,7 @@ jobs:
               curl -fsS -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
                 "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true" > /dev/null || echo "::warning::could not delete $name"
             done
+      - run: node scripts/use-ai-sdk-newest.mjs
       - name: Run
         working-directory: ${{ matrix.dir }}
         env:

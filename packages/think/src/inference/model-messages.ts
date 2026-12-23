@@ -8,7 +8,6 @@
 import type { ModelMessage, ToolSet, UIMessage } from "ai";
 import { convertToModelMessages } from "ai";
 import {
-  CONTINUE_CHECKPOINT_PROMPT,
   MODEL_RECENT_WINDOW,
   ensureValidContinueCheckpoint,
   truncateOlderMessages,
@@ -90,37 +89,6 @@ export function toProviderSafeExecutionOutcomeMessage(
 // The continue prompt and the rule that ends a request in it are the chat
 // module's, shared with `AIChatAgent`.
 export { ensureValidContinueCheckpoint };
-
-/**
- * Carry a context reminder (`Context.prepare()`) after the cached
- * prefix without persisting it. It joins the final user message when there is
- * one, since not every provider accepts two user messages in a row. A request
- * ending in a partial assistant message gets the continue checkpoint here,
- * carrying the reminder, so `ensureValidContinueCheckpoint` adds nothing.
- *
- * @internal
- */
-export function withContextReminder(
-  messages: ModelMessage[],
-  reminder: string | null
-): ModelMessage[] {
-  if (!reminder || messages.length === 0) return messages;
-  const part = { type: "text" as const, text: reminder };
-  const lastIndex = messages.length - 1;
-  const last = messages[lastIndex];
-  if (last.role === "user") {
-    const content =
-      typeof last.content === "string"
-        ? [{ type: "text" as const, text: last.content }, part]
-        : [...last.content, part];
-    return [...messages.slice(0, lastIndex), { ...last, content }];
-  }
-  const content =
-    last.role === "assistant"
-      ? [{ type: "text" as const, text: CONTINUE_CHECKPOINT_PROMPT }, part]
-      : [part];
-  return [...messages, { role: "user", content }];
-}
 
 /**
  * What {@link modelMessagesFromHistory} needs besides the repaired history.

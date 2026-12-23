@@ -424,9 +424,14 @@ describe("useAgent RPC robustness", () => {
         })
       ).resolves.toBeGreaterThan(0);
 
-      await vi.waitFor(() => {
-        expect(latestAgent?.connectionError).toMatchObject({ code: 1008 });
-      });
+      // The close frame crosses a real socket to a loaded browser: the
+      // default 1 s is not a bound on that (CI saw it miss by under a second).
+      await vi.waitFor(
+        () => {
+          expect(latestAgent?.connectionError).toMatchObject({ code: 1008 });
+        },
+        { timeout: 10000 }
+      );
 
       setOptions!({
         ...baseOptions,
@@ -434,9 +439,12 @@ describe("useAgent RPC robustness", () => {
         name: `terminal-address-b-${crypto.randomUUID()}`
       });
 
-      await vi.waitFor(() => {
-        expect(latestAgent?.connectionError).toBeNull();
-      });
+      await vi.waitFor(
+        () => {
+          expect(latestAgent?.connectionError).toBeNull();
+        },
+        { timeout: 10000 }
+      );
 
       await expect(latestAgent!.call("add", [1, 2])).rejects.toThrow(
         /timed out after 200ms/

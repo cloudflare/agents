@@ -8,18 +8,8 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
-import { Think } from "../think";
 
 const CHAT_RESPONSE = "cf_agent_use_chat_response";
-
-/**
- * The class Think stores a tool answer's and an approval's continuation as
- * a second assistant message, which is the bug this rule ends: those two
- * cases run on the harness-backed Think only, until it is the one class.
- */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
 
 type Frame = Record<string, unknown>;
 
@@ -95,102 +85,96 @@ const assistants = (messages: UIMessage[]) =>
   messages.filter((message) => message.role === "assistant");
 
 describe("one reply is one assistant message, streamed as it is stored", () => {
-  it.skipIf(classThink)(
-    "a client tool result's continuation goes into the reply that made the call",
-    async () => {
-      const room = crypto.randomUUID();
-      const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
-      const client = await tab("think-client-tools-agent", room);
-      await agent.persistToolCallMessage([
-        {
-          id: "u-ask",
-          role: "user",
-          parts: [{ type: "text", text: "use the tool" }]
-        },
-        {
-          id: "a-call",
-          role: "assistant",
-          parts: [
+  it("a client tool result's continuation goes into the reply that made the call", async () => {
+    const room = crypto.randomUUID();
+    const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
+    const client = await tab("think-client-tools-agent", room);
+    await agent.persistToolCallMessage([
+      {
+        id: "u-ask",
+        role: "user",
+        parts: [{ type: "text", text: "use the tool" }]
+      },
+      {
+        id: "a-call",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-one",
+            toolName: "client_action",
+            state: "input-available",
+            input: {}
+          }
+        ]
+      } as unknown as UIMessage
+    ]);
+    const from = client.frames.length;
+    client.send({
+      type: "cf_agent_tool_result",
+      toolCallId: "tc-one",
+      toolName: "client_action",
+      output: "done",
+      autoContinue: true
+    });
+    await client.next(ended);
+    client.ws.close();
+
+    const stored = assistants((await agent.getMessages()) as UIMessage[]);
+    const sent = streamed(client.frames, from);
+    // One reply: the message that made the call.
+    expect(stored.map((message) => message.id)).toEqual(["a-call"]);
+    // Every chunk the tab got names that message, and its text is there.
+    expect(sent.ids).toEqual(["a-call"]);
+    expect(sent.text.length).toBeGreaterThan(0);
+    expect(textOf(stored[0])).toBe(sent.text);
+  });
+
+  it("an approval's continuation goes into the reply that asked, and is streamed to the tab that approved", async () => {
+    const room = crypto.randomUUID();
+    const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
+    await agent.setServerApprovalToolMode(true);
+    const client = await tab("think-client-tools-agent", room);
+    client.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-approve",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [
             {
-              type: "tool-client_action",
-              toolCallId: "tc-one",
-              toolName: "client_action",
-              state: "input-available",
-              input: {}
+              id: "u-approve",
+              role: "user",
+              parts: [{ type: "text", text: "update my trigger" }]
             }
           ]
-        } as unknown as UIMessage
-      ]);
-      const from = client.frames.length;
-      client.send({
-        type: "cf_agent_tool_result",
-        toolCallId: "tc-one",
-        toolName: "client_action",
-        output: "done",
-        autoContinue: true
-      });
-      await client.next(ended);
-      client.ws.close();
+        })
+      }
+    });
+    await client.next(ended);
+    const asked = streamed(client.frames);
+    const [asking] = assistants((await agent.getMessages()) as UIMessage[]);
+    expect(asked.ids).toEqual([asking?.id]);
 
-      const stored = assistants((await agent.getMessages()) as UIMessage[]);
-      const sent = streamed(client.frames, from);
-      // One reply: the message that made the call.
-      expect(stored.map((message) => message.id)).toEqual(["a-call"]);
-      // Every chunk the tab got names that message, and its text is there.
-      expect(sent.ids).toEqual(["a-call"]);
-      expect(sent.text.length).toBeGreaterThan(0);
-      expect(textOf(stored[0])).toBe(sent.text);
-    }
-  );
+    const from = client.frames.length;
+    client.send({
+      type: "cf_agent_tool_approval",
+      toolCallId: "tc-server-approval-1",
+      approved: true,
+      autoContinue: true
+    });
+    await client.next(ended);
+    client.ws.close();
 
-  it.skipIf(classThink)(
-    "an approval's continuation goes into the reply that asked, and is streamed to the tab that approved",
-    async () => {
-      const room = crypto.randomUUID();
-      const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
-      await agent.setServerApprovalToolMode(true);
-      const client = await tab("think-client-tools-agent", room);
-      client.send({
-        type: "cf_agent_use_chat_request",
-        id: "req-approve",
-        init: {
-          method: "POST",
-          body: JSON.stringify({
-            messages: [
-              {
-                id: "u-approve",
-                role: "user",
-                parts: [{ type: "text", text: "update my trigger" }]
-              }
-            ]
-          })
-        }
-      });
-      await client.next(ended);
-      const asked = streamed(client.frames);
-      const [asking] = assistants((await agent.getMessages()) as UIMessage[]);
-      expect(asked.ids).toEqual([asking?.id]);
-
-      const from = client.frames.length;
-      client.send({
-        type: "cf_agent_tool_approval",
-        toolCallId: "tc-server-approval-1",
-        approved: true,
-        autoContinue: true
-      });
-      await client.next(ended);
-      client.ws.close();
-
-      const stored = assistants((await agent.getMessages()) as UIMessage[]);
-      const sent = streamed(client.frames, from);
-      // Still the one reply, under the id the tab was first told.
-      expect(stored.map((message) => message.id)).toEqual([asking?.id]);
-      // The continuation reached the tab live, naming that message.
-      expect(sent.text.length).toBeGreaterThan(0);
-      expect(sent.ids).toEqual([asking?.id]);
-      expect(textOf(stored[0])).toBe(sent.text);
-    }
-  );
+    const stored = assistants((await agent.getMessages()) as UIMessage[]);
+    const sent = streamed(client.frames, from);
+    // Still the one reply, under the id the tab was first told.
+    expect(stored.map((message) => message.id)).toEqual([asking?.id]);
+    // The continuation reached the tab live, naming that message.
+    expect(sent.text.length).toBeGreaterThan(0);
+    expect(sent.ids).toEqual([asking?.id]);
+    expect(textOf(stored[0])).toBe(sent.text);
+  });
 
   it("a reply a reset cut off is continued in the message the tab was first told, and a returning tab is replayed that message", async () => {
     const room = crypto.randomUUID();
@@ -274,12 +258,11 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
     // The returning tab was sent exactly what is stored. (A piece sent
     // just before the reset may not have been kept: the replay, not the
     // first tab's last frames, is what the stored reply holds.)
-    // Asserted on the harness-backed Think. The class Think can end the
-    // returning tab's request before the continuation has streamed, and
-    // the stored reply then grows after the tab was told it was done (in
-    // one run of four here the tab had 'one ' and the reply 'one Hello
-    // from the assistant!'): that race is the class's, and goes with it.
-    if (!classThink) expect(textOf(stored[0])).toBe(after.text);
+    // think@0.24.0 could end the returning tab's request before the
+    // continuation had streamed, and the stored reply then grew after the
+    // tab was told it was done (in one run of four the tab had 'one ' and
+    // the reply 'one Hello from the assistant!'). Think has no such race.
+    expect(textOf(stored[0])).toBe(after.text);
   }, 30_000);
 
   it("a reply whose model call stalls and is continued stays the message the tab was first told", async () => {
@@ -317,10 +300,7 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
     expect(sent.ids).toEqual([stored[0]?.id]);
     // And its text is what is stored: nothing dropped, nothing twice.
     expect(sent.text.length).toBeGreaterThan(0);
-    // (The class Think ends the tab's request at the stall and the stored
-    // reply grows afterwards, so its tab is sent less than is stored: a
-    // known difference that goes with the class.)
-    if (!classThink) expect(textOf(stored[0])).toBe(sent.text);
+    expect(textOf(stored[0])).toBe(sent.text);
   });
 
   it("a direct continueLastTurn() adds an assistant message; a recovery continuation does not", async () => {

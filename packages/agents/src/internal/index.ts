@@ -14,8 +14,23 @@
 
 export { TaskSettlement } from "../tasks/settlement";
 export { RECENT_MESSAGE_LIMIT } from "../sessions/core";
+export { moveReleaseStreams } from "../streams/release-migration";
+export {
+  chatOriginIn,
+  distrustHeld,
+  heldTrustIn,
+  originContext,
+  whileConnected
+} from "../chat/chat-host";
+export { onlyServerToolCalls } from "../chat/tab-tool-calls";
 export { SUPERSEDED_BY } from "../tasks/tasks";
-export { TURN_NOT_CONTINUED } from "../harness/think/not-continued";
+export { importTaskRun, type ImportedTaskRun } from "../tasks/store";
+export { setSessionConfig } from "../sessions/release-config";
+export { removeReleaseTable } from "../release-migration";
+export {
+  GAVE_UP_TEXT_MAX,
+  TURN_NOT_CONTINUED
+} from "../harness/think/not-continued";
 export { CONTEXT_REMINDER_MESSAGE_ID } from "../context/context";
 export {
   MAX_FRAMEWORK_METADATA_BYTES,
@@ -128,5 +143,15 @@ export { REPLAY_PAGE_BYTES, utf8Length } from "./platform-limits";
 export {
   FIBER_TASK,
   legacyFiberOpen,
-  legacyFiberSnapshot
+  legacyFiberSnapshot,
+  legacyOpenFibers
 } from "../fiber-runs";
+export {
+  openAISDKOperation,
+  runInAISDKOperation,
+  type AISDKOperationTrace
+} from "../observability/ai/wrapper/wrap";
+export { tracer as agentTracer } from "../observability/tracing/cloudflare";
+export type { AgentTracer } from "../observability/tracing/tracer";
+export { turnTelemetryV6 } from "../harness/think/telemetry";
+export { recordingOf, resolveTracing } from "../observability/otlp/tracing";

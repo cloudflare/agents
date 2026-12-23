@@ -31,6 +31,12 @@ import {
 
 const MINUTES = Number(process.env.FUZZ_MINUTES ?? 6);
 const TABS = 4;
+// A tab tries an open this many times (a real tab keeps trying), and a room
+// may see this many failed opens in all. One was seen in about one room in
+// thirty before they were counted; the bound is a first guess to be tightened
+// once a night's counts are known.
+const OPEN_ATTEMPTS = 3;
+const REFUSED_OPENS_MOST = 2;
 const SEED = Number(process.env.FUZZ_SEED ?? Math.floor(Math.random() * 1e9));
 console.log(`fuzz seed ${SEED} (replay with FUZZ_SEED=${SEED})`);
 
@@ -202,15 +208,46 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
       }
     });
 
+  // A real tab (the hook's socket) tries again when an open fails; the
+  // driver gave up at once and lost the room with no word of why. It now
+  // tries as a tab does, and every failed open is kept: more than
+  // REFUSED_OPENS_MOST of them in a room fails it, so a build that refuses
+  // opens cannot pass by being retried.
+  const refused: string[] = [];
+  const openTab = async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await new Tab(cls, room).open();
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        refused.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${why}`);
+        log(`open failed (attempt ${attempt}): ${why}`);
+        if (attempt === OPEN_ATTEMPTS) {
+          // The room ends here, before its result file is written: leave
+          // the failed opens and the trace where a red run's files are kept.
+          const dir = path.join(import.meta.dirname, "results");
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(
+            path.join(dir, `fuzz-${room}.json`),
+            JSON.stringify({ seed, refused, trace }, null, 2)
+          );
+          throw new Error(
+            `${OPEN_ATTEMPTS} opens in a row failed in room ${room}:\n${refused.join("\n")}\nlast of the trace:\n${trace.slice(-60).join("\n")}`
+          );
+        }
+        await wait(250 * attempt);
+      }
+    }
+  };
   const reopen = async (slot: number) => {
-    const tab = await new Tab(cls, room).open();
+    const tab = await openTab();
     react(tab);
     tab.send({ type: MT.RESUME_REQUEST, requestIds: openIds(slot) });
     slots[slot].push(tab);
     return tab;
   };
   for (let i = 0; i < TABS; i++) {
-    const tab = await new Tab(cls, room).open();
+    const tab = await openTab();
     react(tab);
     slots.push([tab]);
   }
@@ -286,7 +323,7 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
   log("stop");
 
   const state = await settle(cls, room, { quietMs: 6000, maxMs: 150_000 });
-  const late = await new Tab(cls, room).open();
+  const late = await openTab();
   late.send({ type: MT.RESUME_REQUEST });
   const offer = await late
     .waitFor(
@@ -375,6 +412,10 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
   const dupUsers = users.filter((u, i) => users.indexOf(u) !== i);
   if (dupUsers.length)
     checks.push(`user messages stored twice: ${dupUsers.join(", ")}`);
+  if (refused.length > REFUSED_OPENS_MOST)
+    checks.push(
+      `${refused.length} socket opens failed (at most ${REFUSED_OPENS_MOST}): ${refused.join(" | ")}`
+    );
 
   const run: Run = { state, tabs, lateTab: late.frames, extra: {}, checks };
   const bad = violations(run);
@@ -388,6 +429,7 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
       {
         seed,
         bad,
+        refused,
         trace,
         requests: sent.map((q) => ({
           ...q,
@@ -418,6 +460,11 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
       1
     )
   );
+  // Said for a passing room too (vitest drops a passing test's console).
+  if (refused.length)
+    process.stdout.write(
+      `fuzz room ${room}: ${refused.length} failed socket open(s): ${refused.join(" | ")}\n`
+    );
   return { room, seed, submits, resets, starts: state.starts, bad, trace };
 }
 
@@ -428,11 +475,45 @@ const ROOMS: [Cls, string][] = [
   ["chat", "latest"]
 ];
 
+/**
+ * A request ended twice on one socket. The release did this (in a six
+ * minute run think@0.24.0 ended 38 requests twice and ai-chat@0.12.3 51,
+ * most of them on a connection a reconnect then replaced). A request now
+ * ends once per socket: any is a failure.
+ */
+const ENDED_TWICE = /request \S+ ended \d+ times$/;
+const ENDED_TWICE_CEILING: Record<string, number> = { think: 0, chat: 0 };
+const endedTwice: Record<string, string[]> = { think: [], chat: [] };
+
+/**
+ * Room seeds that found a fault once, run every night beside the night's
+ * own: `[class, mode, room seed, what it found]`.
+ */
+const PINNED: [Cls, string, number, string][] = [
+  // 4 Dec: AIChatAgent left a client tool call open in the stored chat and
+  // moved past it (the held message list, #3877).
+  ["chat", "queue", 985727069, "NIGHTLY-FUZZ-1"],
+  ["chat", "latest", 985727070, "NIGHTLY-FUZZ-1"]
+];
+
 describe.concurrent("reset fuzz", () => {
-  ROOMS.forEach(([cls, mode], i) => {
-    const seed = SEED + i;
+  const rooms: [Cls, string, number, string][] = [
+    ...ROOMS.map(([cls, mode], i): [Cls, string, number, string] => [
+      cls,
+      mode,
+      SEED + i,
+      `FUZZ_SEED=${SEED}`
+    ]),
+    ...PINNED.map(([cls, mode, seed, row]): [Cls, string, number, string] => [
+      cls,
+      mode,
+      seed,
+      `pinned, ${row}`
+    ])
+  ];
+  rooms.forEach(([cls, mode, seed, label]) => {
     // The seed is in the name, so a green run shows it too.
-    it(`${cls}, ${mode} (FUZZ_SEED=${SEED}, room seed ${seed}): ${MINUTES} min of seeded actions and resets, then every invariant`, async () => {
+    it(`${cls}, ${mode} (${label}, room seed ${seed}): ${MINUTES} min of seeded actions and resets, then every invariant`, async () => {
       process.env.PROBE_URL = inject("probeUrl");
       process.env.PROBE_KEY = inject("probeKey");
       const res = await fuzzRoom(cls, mode, seed);
@@ -443,10 +524,34 @@ describe.concurrent("reset fuzz", () => {
       ).toBeGreaterThanOrEqual(1);
       // The object restarted after a reset: it started more than once.
       expect(res.starts, "the object never restarted").toBeGreaterThan(1);
+      endedTwice[cls].push(
+        ...res.bad
+          .filter((line) => ENDED_TWICE.test(line))
+          .map((line) => `${cls}, ${mode} (room seed ${seed}): ${line}`)
+      );
+      const bad = res.bad.filter((line) => !ENDED_TWICE.test(line));
       expect(
-        res.bad,
-        `seed ${SEED} (room ${res.room}, room seed ${seed}, ${res.submits} requests, ${res.resets} resets)\n${res.bad.join("\n")}\nlast of the trace:\n${res.trace.slice(-60).join("\n")}`
+        bad,
+        `seed ${SEED} (room ${res.room}, room seed ${seed}, ${res.submits} requests, ${res.resets} resets)\n${bad.join("\n")}\nlast of the trace:\n${res.trace.slice(-60).join("\n")}`
       ).toEqual([]);
     });
   });
+});
+
+// After the rooms: their requests that ended twice, against the release's.
+describe("reset fuzz: requests ended twice on one socket", () => {
+  for (const [cls, ceiling] of Object.entries(ENDED_TWICE_CEILING)) {
+    // The release's count is for six minutes.
+    const most = Math.ceil((ceiling * MINUTES) / 6);
+    it(`${cls}: no more than the release's ${most} (FUZZ_SEED=${SEED})`, () => {
+      const lines = endedTwice[cls];
+      console.log(
+        `${cls}: ${lines.length} requests ended twice (at most ${most})`
+      );
+      expect(
+        lines.length,
+        `${cls}: ${lines.length} requests ended twice, the release ${most}\n${lines.join("\n")}`
+      ).toBeLessThanOrEqual(most);
+    });
+  }
 });

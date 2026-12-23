@@ -9,11 +9,14 @@ export default defineConfig({
   plugins: [
     stripNodeModulesSourceMapReferences(),
     cloudflareTest({
-      wrangler: { configPath: path.join(testsDir, "wrangler.jsonc") }
+      config: path.join(testsDir, "cloudflare.config.ts")
     })
   ],
   test: {
     name: "harness-think",
+    // A test that reaches its end without one assertion fails: it proves
+    // nothing, and reads as coverage.
+    expect: { requireAssertions: true },
     // The eviction tests crash objects with abortAllDurableObjects(), which
     // reaches every object in the runtime, including other files' objects.
     fileParallelism: false,

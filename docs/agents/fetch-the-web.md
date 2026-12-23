@@ -8,14 +8,19 @@ The host decides which URLs can be fetched, how much is read, and how long a fet
 
 ## Quick Start
 
-You need an `AI` binding in `wrangler.jsonc`. The tool fetches pages with the Worker's own `fetch` and uses `env.AI.toMarkdown()` from [Workers AI Markdown Conversion](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/) to turn HTML and documents into Markdown. There is no API token to set up.
+You need an `AI` binding in `cloudflare.config.ts`. The tool fetches pages with the Worker's own `fetch` and uses `env.AI.toMarkdown()` from [Workers AI Markdown Conversion](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/) to turn HTML and documents into Markdown. There is no API token to set up.
 
-```jsonc
-{
-  // No local implementation: under `wrangler dev` or `vite dev`, conversions
-  // run against the account you are logged in to.
-  "ai": { "binding": "AI", "remote": true }
-}
+```typescript
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      // No local implementation: under `cf dev` or `vite dev`, conversions
+      // run against the account you are logged in to.
+      AI: bindings.ai({ dev: { remote: true } })
+    }
+  }
+});
 ```
 
 Pages that are already Markdown, JSON, or plain text never reach the binding. The tool asks for `text/markdown` first, so sites with [Markdown for Agents](https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/) enabled answer in Markdown and skip conversion.
@@ -170,7 +175,7 @@ webFetchTool({
 });
 ```
 
-No DNS lookup is done: a public name that resolves to a private address is the runtime's to refuse. Deployed Workers cannot reach private networks. Under `wrangler dev` they can, which is why the private-host rule exists, and why `allowPrivateHosts` is the switch for testing against a server on `localhost`:
+No DNS lookup is done: a public name that resolves to a private address is the runtime's to refuse. Deployed Workers cannot reach private networks. Under `cf dev` they can, which is why the private-host rule exists, and why `allowPrivateHosts` is the switch for testing against a server on `localhost`:
 
 ```ts
 webFetchTool({
@@ -229,7 +234,7 @@ With pi-durable's code mode installed beside the tool (setup in [Browse the Web]
 { url, status, contentType, title?, content, offset, nextOffset, totalChars }
 ```
 
-`url` is the URL after redirects. `content` stays wrapped in the `<untrusted_web_content>` tags, so text a script hands back to the model is still marked as data. Pass `nextOffset` as `offset` to read on; it is `null` at the end. A failed fetch rejects with the model's text. The model's own result is the same text as before.
+`url` is the URL after redirects. `content` stays wrapped in the `<untrusted_web_content>` tags, so text a script hands back to the model is still marked as data. Pass `nextOffset` as `offset` to read on; it is `null` at the end. A failed fetch rejects with the model's text. The model's own result is the same text as before. The script's result lists each call it made by its `{ url }` (its `subject`), whole even where the call's arguments are cut for display. A fetch that completed after a redirect also gives `finalUrl`, where it landed. Pi keeps a subject of up to 1,024 characters as JSON: a URL longer than about 1,000 characters gives the call no subject, and `finalUrl` is left out when it would go past that.
 
 With `web_search` installed too, one script can search and read the results in parallel:
 

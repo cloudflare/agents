@@ -46,6 +46,7 @@ import { TEST_TIMING } from "./timing";
 import { fauxModels, TEST_SETTINGS } from "./faux";
 import {
   PiHarness,
+  type PiAbortResult,
   type PiOnAbort,
   type PiOperationResult,
   type PiReceipt,
@@ -784,8 +785,28 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
     await this.harness.dispose();
   }
 
-  async abort(operationId?: string): Promise<boolean> {
-    return this.harness.abort({ operationId });
+  /**
+   * The harness's abort, with each withdrawn input as its text, so the
+   * stub's return type stays shallow enough for TypeScript.
+   */
+  async abort(operationId?: string): Promise<
+    | boolean
+    | {
+        withdrawn: Array<
+          Omit<PiAbortResult["withdrawn"][number], "input" | "entry"> & {
+            input: string;
+          }
+        >;
+      }
+  > {
+    const result = await this.harness.abort({ operationId });
+    if (typeof result === "boolean") return result;
+    return {
+      withdrawn: result.withdrawn.map(({ entry: _entry, input, ...rest }) => ({
+        ...rest,
+        input: typeof input === "string" ? input : JSON.stringify(input)
+      }))
+    };
   }
 
   async createSession(): Promise<string> {
@@ -1233,6 +1254,16 @@ export class PiNoDefaultsTestObject extends DurableObject<Cloudflare.Env> {
   async alarmTime(): Promise<number | null> {
     return this.ctx.storage.getAlarm();
   }
+
+  /** The harness's pending Lifecycle jobs: its wake, until that has run. */
+  wakeJobs(): string[] {
+    return this.ctx.storage.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM cf_agents_jobs WHERE capability = 'pi-harness'"
+      )
+      .toArray()
+      .map((row) => row.id);
+  }
 }
 
 /** A bare object whose SQLite database the storage conformance suite uses. */
@@ -1246,5 +1277,6 @@ export {
   PiFlakyFactoryTestObject
 } from "./factory-fixture";
 export { PiWireTestObject } from "./wire-fixture";
+export { PiTracingTestObject } from "./tracing-fixture";
 
 export default { fetch: () => new Response("Not found", { status: 404 }) };

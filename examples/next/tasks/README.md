@@ -69,7 +69,7 @@ curl -X DELETE http://localhost:8787/agents/report-object/demo/reports/<runId>
 ```
 
 The interesting part: start a run with a long hold (`"holdSeconds": 120`),
-stop `wrangler dev` mid-hold, and start it again. Local Durable Object
+stop `cf dev` mid-hold, and start it again. Local Durable Object
 storage persists across restarts, so the run resumes from its journal — the
 draft step does not execute a second time, the sleep keeps its original
 deadline, and the report still publishes.

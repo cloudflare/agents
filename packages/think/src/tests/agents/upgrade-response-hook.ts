@@ -84,8 +84,29 @@ export class ThinkUpgradeResponseHookAgent extends Think {
     return requestId;
   }
 
+  /** What the app sets up in its `onStart`, as its hooks expect to find it. */
+  #appStarted = false;
+
+  override onStart(): void {
+    this.#appStarted = true;
+  }
+
+  /** For each response hook call: whether the app's `onStart` had run. */
+  async startedWhenHookRanForTest(): Promise<boolean[]> {
+    return this.ctx.storage.kv.get("test:started-at-hook") ?? [];
+  }
+
+  /** From now on, across resets: the response hook throws. */
+  async throwInHookForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hook-throws", true);
+  }
+
   override onChatResponse(result: ChatResponseResult): void {
     const kv = this.ctx.storage.kv;
+    kv.put("test:started-at-hook", [
+      ...(kv.get<boolean[]>("test:started-at-hook") ?? []),
+      this.#appStarted
+    ]);
     const seen =
       kv.get<{ requestId: string; messageId: string; status: string }[]>(
         RESPONSES_KEY
@@ -100,6 +121,9 @@ export class ThinkUpgradeResponseHookAgent extends Think {
       ...(kv.get<Array<number | null>>(ATTACHMENTS_KEY) ?? []),
       Array.isArray(result.attachments) ? result.attachments.length : null
     ]);
+    if (kv.get<boolean>("test:hook-throws")) {
+      throw new Error("the app's response hook failed");
+    }
   }
 
   /** Each hook's `attachments` length, or null when it had none. */
@@ -167,6 +191,29 @@ export class ThinkUpgradeResponseHookAgent extends Think {
 
   async stableWithinForTest(timeout: number): Promise<boolean> {
     return this.waitUntilStable({ timeout });
+  }
+
+  /** A key the release kept for a reply that is not stored. */
+  async leaveReleasedOwedHookWithoutReplyForTest(): Promise<void> {
+    await this.ctx.storage.put(
+      `${RELEASED_PENDING_RESPONSE_HOOK_PREFIX}r-gone`,
+      {
+        requestId: "r-gone",
+        messageId: "a-gone",
+        continuation: false,
+        status: "completed"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
+  /** How many owed-hook keys of the release are still stored. */
+  async owedHookKeysForTest(): Promise<number> {
+    return (
+      await this.ctx.storage.list({
+        prefix: RELEASED_PENDING_RESPONSE_HOOK_PREFIX
+      })
+    ).size;
   }
 
   async owedHookLeftForTest(): Promise<boolean> {

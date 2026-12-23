@@ -23,6 +23,7 @@ import {
   SunIcon
 } from "@phosphor-icons/react";
 import { useAgent } from "agents/react";
+import { toPaymentInfo, type PaymentInfo } from "./payment";
 import { nanoid } from "nanoid";
 import "./styles.css";
 
@@ -37,14 +38,6 @@ interface ToolResult {
   text: string;
   isError: boolean;
   timestamp: number;
-}
-
-interface PaymentInfo {
-  resource: string;
-  address: string;
-  network: string;
-  amount: string;
-  id: string;
 }
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
@@ -115,15 +108,7 @@ function App() {
           parsed.type === "payment_required" &&
           Array.isArray(parsed.requirements)
         ) {
-          const p = parsed.requirements[0] || {};
-          const amt = (Number(p.maxAmountRequired) / 1e6).toString();
-          setPayment({
-            resource: p.resource || "—",
-            address: p.payTo || "—",
-            network: p.network || "—",
-            amount: amt,
-            id: parsed.confirmationId || "—"
-          });
+          setPayment(toPaymentInfo(parsed));
         }
       } catch {
         // ignore non-JSON messages

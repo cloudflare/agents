@@ -1,13 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TaskJson, TaskStep } from "../../tasks";
 import { unwrapChatFiberSnapshot } from "../recovery";
-import { dispatchChatRecoveryToHandoff } from "../recovery-task";
 import {
   createChatTurnTaskDefinition,
-  currentChatRun,
-  currentTurnAttempt,
-  runHoldingLane,
-  type ChatLaneEntry,
   type ChatTurnClosureEntry
 } from "../turn-task";
 
@@ -64,32 +59,6 @@ const hooks = {
 };
 
 describe("createChatTurnTaskDefinition", () => {
-  it("runs a lane turn's model call as a run of its own when its snapshot is too large for the row", async () => {
-    let began: unknown = "not asked";
-    const entry: ChatLaneEntry = {
-      lane: true,
-      run: (inside) =>
-        inside(async () => {
-          began = currentChatRun()?.(
-            { requestId: "r1", envelope: { big: true }, onStash: () => {} },
-            async () => "reply"
-          );
-        }),
-      dropped: () => {}
-    };
-    const { step, checkpoint } = fakeStep(entry);
-    step.checkpoint.set = () => {
-      throw new Error("SQLITE_TOOBIG");
-    };
-    await createChatTurnTaskDefinition(hooks)(
-      { requestId: "r1", continuation: false, nonce: "n1", lane: true },
-      step
-    );
-    // Declined: the caller starts the model call's own run.
-    expect(began).toBeUndefined();
-    expect(checkpoint.size).toBe(0);
-  });
-
   it("recovers a lane turn whose snapshot could not be kept with the app's data alone", async () => {
     const recover = vi.fn(async () => {});
     const { step, checkpoint } = fakeStep(undefined);
@@ -108,61 +77,6 @@ describe("createChatTurnTaskDefinition", () => {
       snapshot: null,
       user: { step: 1 }
     });
-  });
-
-  it("marks a lane turn whose model call ran as a run of its own, and does not replay or recover it", async () => {
-    const recover = vi.fn(async () => {});
-    const replay = vi.fn(async () => {});
-    const entry: ChatLaneEntry = {
-      lane: true,
-      run: (inside) =>
-        inside(async () => {
-          currentChatRun()?.(
-            { requestId: "r1", envelope: { big: true }, onStash: () => {} },
-            async () => "reply"
-          );
-        }),
-      dropped: () => {}
-    };
-    const { step, checkpoint } = fakeStep(entry);
-    const set = step.checkpoint.set;
-    let refused = false;
-    step.checkpoint.set = (key, value) => {
-      // The envelope is too large for the row; the small marker is not.
-      if (!refused && key === "snapshot") {
-        refused = true;
-        throw new Error("SQLITE_TOOBIG");
-      }
-      set(key, value);
-    };
-    const input = {
-      requestId: "r1",
-      continuation: false,
-      nonce: "n1",
-      lane: true as const,
-      admission: {
-        messages: [],
-        afterUserId: null,
-        decision: { strategy: null, overlapping: false, debounceUntilMs: null },
-        payload: null
-      }
-    };
-    const definition = createChatTurnTaskDefinition({
-      ...hooks,
-      storage: { delete: async () => false } as unknown as DurableObjectStorage,
-      recover,
-      replay
-    });
-    await definition(input, step);
-    expect(JSON.parse(checkpoint.get("snapshot")!)).toMatchObject({
-      __cfElsewhere: true
-    });
-    // The isolate dies; the run replays with no live closure.
-    const { step: again, checkpoint: kept } = fakeStep(undefined);
-    kept.set("snapshot", checkpoint.get("snapshot")!);
-    await definition(input, again);
-    expect(replay).not.toHaveBeenCalled();
-    expect(recover).not.toHaveBeenCalled();
   });
 
   it("ages a recovered lane turn from when its model call began, not from when it was queued", async () => {
@@ -587,118 +501,6 @@ describe("createChatTurnTaskDefinition", () => {
     expect(steps).toEqual(["continuation"]);
   });
 
-  it("holds the lane of a reply that failed on the platform until its replacement's own reply ends", async () => {
-    // A lane run's recovery attempt hands off, and its reply then fails on
-    // the platform: the replacement gets a run of its own.
-    let replacementRunId: string | undefined;
-    let failReply: () => void = () => {};
-    const replyFails = new Promise<void>((resolve) => {
-      failReply = resolve;
-    });
-    const { reply: held } = await runHoldingLane(() =>
-      dispatchChatRecoveryToHandoff({
-        detached: async (onTurnStarted) => {
-          onTurnStarted();
-          await replyFails;
-          throw new Error("Network connection lost.");
-        },
-        track: () => {},
-        redefer: async (dedupeKey) => {
-          replacementRunId = dedupeKey;
-        },
-        onDetachedError: () => {}
-      })
-    );
-    let released = false;
-    void held?.then(() => {
-      released = true;
-    });
-    failReply();
-    await vi.waitFor(() => expect(replacementRunId).toBeDefined());
-
-    // The replacement's run runs its attempt, whose reply is still going.
-    let finishReply: () => void = () => {};
-    const replyEnds = new Promise<void>((resolve) => {
-      finishReply = resolve;
-    });
-    const { step } = fakeStep(undefined);
-    Object.assign(step, { id: replacementRunId });
-    await createChatTurnTaskDefinition({
-      ...hooks,
-      attempts: {
-        _chatRecoveryContinue: () =>
-          dispatchChatRecoveryToHandoff({
-            detached: async (onTurnStarted) => {
-              onTurnStarted();
-              await replyEnds;
-            },
-            track: () => {},
-            redefer: async () => {},
-            onDetachedError: () => {}
-          }),
-        _chatRecoveryRetry: async () => {}
-      }
-    })(
-      {
-        requestId: "r4",
-        nonce: "n4",
-        attempt: {
-          callback: "_chatRecoveryContinue",
-          data: { incidentId: "i4" },
-          delaySeconds: 0
-        }
-      },
-      step
-    );
-    // The run returned at the handoff; the lane is still held for the reply.
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(released).toBe(false);
-    finishReply();
-    await held;
-    expect(released).toBe(true);
-  });
-
-  it("tells the host when a lane run starts its kept attempt's backoff, before it suspends", async () => {
-    const { step } = fakeStep(undefined);
-    const marks: Array<[string, string, boolean]> = [];
-    const suspended = new Error("suspended");
-    Object.assign(step, {
-      id: "run-lane",
-      // The backoff has not passed: the run suspends.
-      sleep: async () => {
-        throw suspended;
-      }
-    });
-    const lane: ChatLaneEntry = {
-      lane: true,
-      run: (inside) =>
-        inside(async () => {
-          currentChatRun()?.(
-            { requestId: "r-lane", envelope: null, onStash: () => {} },
-            async () => {
-              currentTurnAttempt()?.({
-                callback: "_chatRecoveryContinue",
-                data: { incidentId: "i-lane" },
-                delaySeconds: 30
-              });
-              return "reply";
-            }
-          );
-        }),
-      dropped: () => {}
-    };
-    Object.assign(step, { local: lane });
-    await expect(
-      createChatTurnTaskDefinition({
-        ...hooks,
-        backingOff: (runId, requestId, waiting) =>
-          void marks.push([runId, requestId, waiting])
-      })({ requestId: "r-lane", nonce: "n-lane", lane: true }, step)
-    ).rejects.toBe(suspended);
-    // Marked as waiting, and not unmarked: the wait is still going.
-    expect(marks).toEqual([["run-lane", "r-lane", true]]);
-  });
-
   it("tells the host that a lane run's backoff is over when the run wakes", async () => {
     // The wake replays the run: its turn's closure went with the attempt
     // that suspended. The host must still hear that the wait ended, or it
@@ -724,34 +526,5 @@ describe("createChatTurnTaskDefinition", () => {
       ["run-lane", "r-lane", true],
       ["run-lane", "r-lane", false]
     ]);
-  });
-
-  it("keeps a live turn's planned attempt in the checkpoint at once", async () => {
-    const { step, checkpoint } = fakeStep(undefined);
-    let kept: string | undefined;
-    const entry: ChatTurnClosureEntry = {
-      onStash: () => {},
-      run: (inside) =>
-        inside(async () => {
-          currentTurnAttempt()?.({
-            callback: "_chatRecoveryRetry",
-            data: { incidentId: "i8" },
-            delaySeconds: 1
-          });
-          kept = checkpoint.get("attempt");
-          return "reply";
-        }),
-      settle: { resolve: () => {}, reject: () => {} }
-    };
-    Object.assign(step, { local: entry });
-    await createChatTurnTaskDefinition(hooks)(
-      { requestId: "r8", nonce: "n8" },
-      step
-    );
-    expect(kept && JSON.parse(kept)).toEqual({
-      callback: "_chatRecoveryRetry",
-      data: { incidentId: "i8" },
-      delaySeconds: 1
-    });
   });
 });

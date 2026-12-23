@@ -180,22 +180,34 @@ function Chat() {
 }
 ```
 
-### Wrangler configuration
+### cloudflare.config.ts
 
-Export each top-level Think class from the Worker entry and configure its
-Durable Object binding and migration explicitly.
+Export each top-level Think class from the Worker entry and declare its
+SQLite-backed Durable Object export and binding explicitly.
 
-```jsonc
-{
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "class_name": "MyAgent", "name": "MyAgent" }]
-  },
-  "migrations": [{ "new_sqlite_classes": ["MyAgent"], "tag": "v1" }],
-  "main": "src/server.ts"
-}
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-think-agent",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 ## Think vs AIChatAgent
@@ -567,10 +579,14 @@ bundled scripts through `run_skill_script`. It is experimental; prefer keeping
 skills in a Workspace and running scripts with `exec`. It needs a Worker Loader
 binding:
 
-```jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }]
-}
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { LOADER: bindings.workerLoader() }
+  }
+});
 ```
 
 ```typescript
@@ -583,7 +599,10 @@ Outside Think, import it from `agents/skills/runner`. It is a separate entry
 point because it loads `just-bash` and `@cloudflare/codemode`.
 
 The runner runs JavaScript, Python, and Bash scripts under `scripts/`. Python
-runs as Python Dynamic Workers and Bash runs through `just-bash`. There is no
+runs as Python Dynamic Workers and Bash runs through `just-bash`. `just-bash`
+is an optional peer dependency that the runner loads when a Bash script runs:
+install it if your skills have Bash scripts. A Worker that extends Think
+bundles without it. There is no
 in-Worker bundler: a JavaScript script must be one self-contained module, so
 compile TypeScript or multi-file scripts (for example with esbuild) before
 storing the skill.
@@ -616,6 +635,8 @@ Network access, tools, and workspace writes are opt-in. The default timeout is
 
 Think always wraps chat turns in recoverable fibers. If the Durable Object is evicted mid-stream, Think reconstructs any buffered chunks, persists partial output, and schedules either a continuation of the assistant turn or a retry of the unanswered user turn. A continuation streams into the interrupted assistant message, so the recovered answer stays one message. An interrupted regeneration recovers on its own branch, beside the response it replaces. `chatRecovery = false` is no longer supported; assign an object only to tune recovery.
 
+A continuation is a new model call, and with no output limit set a reasoning model can spend the provider's default budget on reasoning and add no text, so where that matters, return a `maxOutputTokens` from [`beforeTurn`](./lifecycle-hooks.md#turnconfig).
+
 A stream-stall watchdog abort (`chatStreamStallTimeoutMs`, above) is treated as just another interruption and routes into this same bounded path. Think calls `onChatRecovery` (see below), preserves the settled partial, and schedules a continuation, so a transient hang recovers automatically. If the stall happens before the model produces its first chunk, there is no partial to continue, so Think retries the unanswered user message instead. A persistently hanging provider exhausts the budget and terminalizes through the **same** exhaustion handling as a deploy/eviction interruption: `onExhausted` fires, the `chat:recovery:exhausted` event is emitted, and the configured `terminalMessage` is shown (not a raw stall error).
 
 For a stall, `onChatRecovery` runs while the turn is still live. `recoveryData` is the latest value the turn passed to `this.stash()`, and `createdAt` is when the turn started. Returning `{ continue: false }` ends the turn as interrupted, and `{ persist: false }` discards the partial unless it holds settled tool results. `recoveryKind` describes the partial the hook was shown: if the hook discards it, or it holds nothing Think persists, the user's message is the latest message again and Think retries that turn instead of continuing. A `chat()` caller receives `onInterrupted()` for the stalled attempt, because the recovered answer arrives later through the transcript rather than through its callback.
@@ -645,6 +666,34 @@ export class MyAgent extends Think<Env> {
 
 The same recovery events are available through `agents/observability` on the `chat` channel. Transcript repairs are emitted on the `transcript` channel.
 
+#### A server tool a restart cut off
+
+A server tool whose call a restart cut off is not run again by default. When the turn recovers, the model is told the call was interrupted and may or may not have taken effect, and it decides what to do next. This keeps a payment, an email or any other side effect from happening twice without the model knowing.
+
+A tool that is safe to run twice, such as a read or an idempotent write, can opt into running again after a restart. Mark it with `recovery: "rerun"`:
+
+```typescript
+import { tool } from "ai";
+import { z } from "zod";
+
+export class MyAgent extends Think<Env> {
+  getTools() {
+    return {
+      lookup: {
+        ...tool({
+          description: "Look up an order",
+          inputSchema: z.object({ id: z.string() }),
+          execute: async ({ id }) => this.env.ORDERS.get(id)
+        }),
+        recovery: "rerun"
+      }
+    };
+  }
+}
+```
+
+Calls the conversation moved past (an approval that was never given, an approved call that never ran, a client tool that was never answered) are repaired as described below; `recovery` does not change them.
+
 #### Repairing interrupted tool calls
 
 When a turn is interrupted mid-flight, the transcript can contain a tool call with no settled result. Before the next provider call, Think repairs each such call so the model does not silently re-run it and the provider does not reject the transcript with `AI_MissingToolResultsError`. The default flips the interrupted call to an errored tool result, so the record survives and conversion still has a tool result for it.
@@ -653,7 +702,7 @@ This covers a client tool call or approval request the user never answered befor
 
 The same repair removes the reasoning a reply ends in. A reply cut off right after the model's reasoning would otherwise fail every later request on Anthropic, which rejects an assistant message whose final block is a thinking block.
 
-A reply that holds nothing once that reasoning is gone (it was cut off while the model was still reasoning) is not stored, and one that is already stored is removed. Refer to [A reply that holds nothing](../agents/client-tools-continuation.md#a-reply-that-holds-nothing).
+A reply that holds nothing once that reasoning is gone (it was cut off while the model was still reasoning) is not stored, and one that is already stored is removed. Refer to [A reply that holds nothing](https://github.com/cloudflare/agents/blob/main/docs/agents/client-tools-continuation.md#a-reply-that-holds-nothing).
 
 Override `repairInterruptedToolPart` to customize the repaired shape. The common case is a client-resolved tool — for example an `ask_user` question that has no server `execute` and is normally answered by the user's next message. Converting it to a plain text part lets the model treat it as ordinary conversation rather than a tool error, and keeps the question verbatim through compaction:
 
@@ -821,9 +870,9 @@ work such as creating a Workflow run or writing a run ledger. Delivery is
 at-least-once; use `idempotencyKey` or `occurrenceKey` for your own durable
 idempotency.
 
-Declared tasks are armed on the root agent only. A sub-agent that declares
-tasks arms none of them and logs a warning. To run a schedule per user, give
-each user their own Durable Object and declare the task there.
+Declared tasks are armed on the agent that declares them, a sub-agent
+included: each sub-agent arms its own, and its root wakes it when one is due.
+To run a schedule once for many sub-agents, declare the task on the root.
 
 Each task is one durable job holding its next occurrence. Static declarations reconcile on startup. A changed schedule, timezone or
 `retry` re-arms the task from now; a changed prompt, handler or `metadata`
@@ -931,6 +980,51 @@ A block declared without a `provider` is auto-wired to durable per-agent SQLite,
 
 The assembled blocks are available as `this.context` once the Lifecycle has started.
 
+### Upgrading from 0.24
+
+- **A tool that finishes after its tab closed keeps its result.** When the browser tab that started a turn closes while a server tool is running, the tool runs to its end and its result is stored. Before, the call was stored as interrupted (an error), although the tool had run. Code that treated such an error as "the tool did not run" now sees the tool's output.
+
+- **A recovered turn keeps its request id and ends once.** When Think recovers a turn after a restart, the reply goes on streaming under the request id it started with, and the tab gets one `done` frame for it at the end. Before, the tab saw the request end as aborted and the recovered reply arrive under a new request id. If your app has its own WebSocket client, do not wait for a new request id after a recovery: keep listening on the original one until its `done` frame.
+
+- **A continued reply is one message.** When a reply goes on after a client tool result, an approval or a durable pause's outcome, the rest is added to the same assistant message; it used to start a second one, and a client tool's continuation moved into it when the turn ended. A UI that counts messages or keys on their ids sees one message per reply. Conversations stored before the upgrade keep their two messages and still render.
+
+- **A waiting submission reads `pending`.** A submission accepted while another turn runs reads `pending` until its own turn starts, as [Programmatic submissions](./programmatic-submissions.md) says. Before, it read `running` from the moment Think picked it up, also while it still waited. Code that treats `running` as "the model is being asked" is now right; `onSubmissionStatus` for one cancelled while it waited reports `pending`, then `aborted`.
+
+- **`cancelSubmission()` says what the submission wrote.** `messagesApplied` is `false` for a submission cancelled before it stored anything, also when a message with the same id was already in the conversation. Before, a message that was already there counted. If you retry on `messagesApplied: false`, that retry now happens in this case too.
+
+- **A submission ends when its recovery hook throws.** If `onChatRecovery` throws while Think recovers a submission's turn after a restart, the submission ends `error`. Before, it stayed `running` for good. A caller waiting on it gets an answer.
+
+- **A reply streaming during the upgrade continues.** If a reply was streaming when your agent was upgraded, Think keeps the text already streamed and continues the reply under the same request id (a submission's reply: under its submission id): at once for a chat turn, and, when the turn was a submission, after a wait of the same length as a redeploy of the previous release takes (seconds to under a minute for an ordinary reply, in our runs).
+
+- **A tab that returns after a reply ended in an error is sent the stored messages.** They hold the partial reply; the error follows. Before, the reply's chunks were replayed first. The screen is the same. A client of your own that rebuilt the reply from replayed chunks reads it from the message list instead.
+
+- **`continueLastTurn()` leaves a waiting call waiting.** While the latest reply waits on a client tool result or an approval, `continueLastTurn()` changes nothing and returns `{ status: "skipped", reason: "awaiting-client" }`; the client's answer starts the continuation. Before, it called the model again and the waiting call ended as an error. If you called it to move such a reply on, answer or reject the call instead.
+
+- **`this.context` is a `Context`.** It takes every call it took before (`getBlock`, `setBlock`, `appendToBlock`, `addBlock`, `removeBlock`, `reminder`, `freezeSystemPrompt`, `refreshSystemPrompt`, `tools`). If your code names its type, write `Context` where it says `ContextBlocks`; both come from `agents/context`. Nothing else changes.
+
+- **`recovery: "rerun"` is new.** A server tool whose call a restart cut off is not run again, as before: the call is stored as an error and the model is told it was interrupted. A tool that is safe to repeat can now opt into running again; see [A server tool that a restart cut off](#a-server-tool-a-restart-cut-off).
+
+- **Rate limits and provider outages are retried.** Think reads a provider's 429, 408, 5xx or 529 itself and retries the turn within the `chatRecovery` budget, honouring `Retry-After` up to 60 s. Before, such a turn ended with the error unless `classifyChatError` named it. To fail one at once, return `"fatal"` for it from `classifyChatError`.
+
+- **`saveMessages()` on a turn that stalls.** It resolves when recovery has finished the reply, with how it ended. Before, it resolved `aborted` at the stall while recovery went on to finish the reply.
+
+- **A request delivered twice while its reply streams is answered once.** Before, it was answered twice.
+
+- **An old durable pause is dropped.** A durable pause that has waited for its approval longer than `actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent starts; 0.24 kept it across a restart. Set it to `false` to keep them. See [Actions](./actions.md).
+- **A workflow is told after a reset.** An agent reset (not a deploy) in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the reset and the workflow is told. A workflow 0.24 already left waiting this way is not repaired by the upgrade.
+- **An approval sent while the reply still streams is kept.** An approval or a denial sent while the reply that asked for it is still streaming is kept when the agent restarts before that reply is stored. On 0.24 it was lost: the call went back to waiting for approval, or sometimes ended as an error, and the tool never ran.
+- **The current AI SDK 7.x releases.** Think's Workers and React tests, and its recorded messenger replays, pass on `ai` 7.0.188 and `@ai-sdk/react` 4.0.193 (the newest when this was measured). On them 0.24 left a paused `execute` execution `input-available` after an approval or a rejection, and `chat()` client tools failed over RPC. Both work on this release.
+
+#### What the upgrade costs
+
+An agent's first start after the upgrade carries the previous release's rows over once.
+
+Afterwards the agent's storage is what an agent created on this release has, except that three of the previous release's tables stay, empty: `cf_agents_runs`, `cf_agents_fibers` and `cf_agents_facet_runs`. In a sub-agent, more of the previous release's tables stay.
+
+#### Rolling back
+
+Rolling back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 0.12, `@cloudflare/think` 0.24) after this one has run is not supported.
+
 ### Upgrading from 0.17
 
 A subclass written against 0.17 keeps compiling and running. `configureSession(session)` still accepts the `withContext()` / `withCachedPrompt()` chain, and `this.session` still carries the context methods (`addContext`, `getContextBlock`, `replaceContextBlock`, `refreshSystemPrompt`, `freezeSystemPrompt`, `tools()`), which now forward to `this.context`. They are deprecated; move blocks into `configureContext()` and read `this.context` at your own pace. Blocks from both hooks are merged, `configureContext()` first.
@@ -1022,7 +1116,7 @@ Think's workspace is a `Workspace` from [`@cloudflare/computer`](https://github.
 - Image and PDF reads stored by the old `read` tool replay as an error asking the model to read the file again.
 - Agent Skills (`agents/skills`) accept only a Computer Workspace, for both `skills.workspace()` and `skills.runner({ workspaceInstance })`. Relative paths in skill scripts resolve against `/workspace`.
 
-Files a Shell Workspace stored are not moved. [Migrating to `@cloudflare/computer`](../shell/migrating-to-computer.md) documents both storage schemas and a copy script.
+Files a Shell Workspace stored are not moved. [Migrating to `@cloudflare/computer`](https://github.com/cloudflare/agents/blob/main/docs/shell/migrating-to-computer.md) documents both storage schemas and a copy script.
 
 ## Dependencies
 
@@ -1043,7 +1137,7 @@ Bundled with `@cloudflare/think`:
 | `@cloudflare/codemode` | Code execution for `createExecuteTool()` |
 
 The Agent Skills parser, sources, and script runner live in
-[`agents/skills`](https://github.com/cloudflare/agents/blob/main/packages/agents/AGENTS.md) (so the script runner pulls
+[`agents/skills`](https://github.com/cloudflare/agents/tree/main/packages/agents/src/skills) (so the script runner pulls
 `just-bash` through `agents`, not Think).
 
 ## Docs

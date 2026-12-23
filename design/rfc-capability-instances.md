@@ -1,6 +1,8 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # RFC: more than one instance of a capability in a Durable Object
 
-Status: accepted (24 Nov 2026). Not implemented yet.
+Status: accepted (24 Nov 2026) and implemented. Tasks, Streams and Sessions take named instances.
 
 Related:
 

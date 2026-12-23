@@ -24,7 +24,7 @@ type Env = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function tools(): ToolSet {
+export function tools(): ToolSet {
   return {
     getWeather: tool({
       description: "Weather for a city.",
@@ -79,7 +79,7 @@ async function untilDeltas(n: number) {
 }
 
 /** Shared by the three classes. */
-interface Host {
+export interface Host {
   meter: Meter;
   ctx: DurableObjectState;
 }
@@ -95,7 +95,7 @@ async function settle(h: Host, maxMs = 8000) {
   }
 }
 
-function rest(h: Host) {
+export function rest(h: Host) {
   return h.meter.quiet(() => {
     const sql = h.ctx.storage.sql;
     const tables = tableStats(sql);
@@ -119,7 +119,7 @@ function rest(h: Host) {
   });
 }
 
-async function measure(
+export async function measure(
   h: Host,
   run: () => Promise<unknown>,
   opts: { settle?: boolean; reset?: boolean } = {}
@@ -174,10 +174,12 @@ function summarize(v: unknown): unknown {
 type Scenario = (arg?: unknown) => Promise<unknown>;
 
 /**
- * Whether the host's reply stream is still open. It reads a private field,
- * named differently across versions (`_resumableStream` in the release,
- * `_replyStreams` after), because no public API says it: a recovery's cost
- * is only complete once the reply has finished streaming.
+ * Whether the host's reply stream is still open. The released classes
+ * have a private field that says so (`_resumableStream`, `_replyStreams`),
+ * and the report runs this Worker against the release too, so it reads the
+ * field where there is one, because no public API does: a recovery's cost is
+ * only complete once the reply has finished streaming. A host with neither
+ * (Think and AIChatAgent on this build) is streaming while the fake model is.
  */
 function replyStreaming(host: object): boolean {
   const fields = host as Record<
@@ -187,7 +189,8 @@ function replyStreaming(host: object): boolean {
   const rs = [fields._resumableStream, fields._replyStreams].find(
     (x) => typeof x?.hasActiveStream === "function"
   );
-  return Boolean(rs?.hasActiveStream?.());
+  if (rs === undefined) return streamed.open > 0;
+  return Boolean(rs.hasActiveStream?.());
 }
 
 // ── Think ──────────────────────────────────────────────────────────────────
@@ -303,6 +306,9 @@ export class PerfThink extends Think<Env> {
         // object resets, so recovery has a partial reply to take up.
         await untilDeltas(from + 100);
         await this.ctx.storage.sync();
+        // The reset cuts the fake model's stream off before it can count
+        // itself closed.
+        streamed.open = 0;
         this.ctx.abort("perf: reset");
       },
       awaitIdle: async () => {
@@ -427,6 +433,9 @@ export class PerfChat extends AIChatAgent<Env> {
         // object resets, so recovery has a partial reply to take up.
         await untilDeltas(from + 100);
         await this.ctx.storage.sync();
+        // The reset cuts the fake model's stream off before it can count
+        // itself closed.
+        streamed.open = 0;
         this.ctx.abort("perf: reset");
       },
       awaitIdle: async () => {
@@ -597,16 +606,26 @@ export class PerfParent extends Agent<Env> {
       FACET_CLASSES[cls as keyof typeof FACET_CLASSES] as typeof PerfAgent,
       `${cls}-child`
     )) as unknown as {
-      perf(scenario: string, arg?: unknown): Promise<unknown>;
+      perf(
+        scenario: string,
+        arg?: unknown,
+        opts?: { reset?: boolean }
+      ): Promise<unknown>;
     };
-    await child.perf("noop");
+    // `reset: false` reads what the child and this root have counted since
+    // their last reset (a tab drove the child meanwhile).
+    if (opts?.reset !== false) await child.perf("noop");
     let facet: unknown;
-    const root = await measure(this.host(), async () => {
-      facet =
-        cls === "parent"
-          ? await child.perf("facet", childArg)
-          : await child.perf(sc, childArg);
-    });
+    const root = await measure(
+      this.host(),
+      async () => {
+        facet =
+          cls === "parent"
+            ? await child.perf("facet", childArg, opts)
+            : await child.perf(sc, childArg, opts);
+      },
+      opts
+    );
     return { ...root, facet };
   }
   async perfAbort() {

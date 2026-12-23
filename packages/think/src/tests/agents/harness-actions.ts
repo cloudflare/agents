@@ -1,14 +1,15 @@
 /**
- * The harness-backed Think (always, under either test config) with two
+ * A Think with two
  * actions that need a human: an approval-gated one and a durable-pause one.
  * The model calls the action named in the prompt once, then answers with
  * the tool result it got.
  */
+import type { Connection } from "agents";
 import type { LanguageModel, UIMessage } from "ai";
 import { parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
-import { Think } from "../../harness/think";
+import { Think } from "../../think";
 import type {
   ActionAuthorizationDecision,
   StreamCallback,
@@ -114,16 +115,26 @@ const quiet: StreamCallback = {
 };
 
 export class ThinkHarnessActionsAgent extends Think {
-  override getModel(): LanguageModel | Promise<LanguageModel> {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  override getModel(): LanguageModel {
     if (this.ctx.storage.kv.get<boolean>(MODEL_FAILS_KEY)) {
       throw new Error("no model today");
     }
     if (this.ctx.storage.kv.get<boolean>(MODEL_HOLD_KEY)) {
       this.ctx.storage.kv.put(MODEL_HOLD_KEY, false);
       this.#modelEntered = true;
-      return new Promise((resolve) => {
+      // SAFETY: a test's hold. Think's type is a model; the turn awaits
+      // what it is given, so a promise holds the call's preparation.
+      return new Promise<LanguageModel>((resolve) => {
         this.#releaseModel = () => resolve(actionModel());
-      });
+      }) as unknown as LanguageModel;
     }
     return actionModel();
   }

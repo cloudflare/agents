@@ -1,13 +1,13 @@
-// Stress driver for the codex harness under `wrangler dev`.
+// Stress driver for the codex harness under `cf dev --mode stress`.
 //
-//   wrangler dev --config src/stress/wrangler.jsonc --port 8790 --inspector-port 9250
+//   pnpm run stress:dev
 //   node scripts/stress.mjs [baseUrl] [scenario...]
 //
 // Scenarios: baseline, deep, wide, big-tools, huge-prompt, many-ops, concurrent, all
 
 const args = process.argv.slice(2);
 const baseUrl = (
-  args.find((a) => a.startsWith("http")) ?? "http://127.0.0.1:8790"
+  args.find((a) => a.startsWith("http")) ?? "http://localhost:8790"
 ).replace(/\/$/, "");
 const selected = args.filter((a) => !a.startsWith("http"));
 const wanted =

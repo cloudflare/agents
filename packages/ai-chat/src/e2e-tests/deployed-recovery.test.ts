@@ -204,7 +204,11 @@ describe.skipIf(!RUN)("deployed chat recovery e2e", () => {
     // signal (and is asserted deterministically by the local
     // chat-recovering-status suite), so here it is only logged, not asserted —
     // the edge-recovery proof is the recovery incident above.
-    const recoveringFlag = await rpcCall(wsUrl, "getRecoveringFlag");
+    // Logged only, so a socket the edge refuses while the new version rolls
+    // out must not fail the test: the proof is already made.
+    const recoveringFlag = await rpcCall(wsUrl, "getRecoveringFlag").catch(
+      () => "not read: the socket was refused"
+    );
     console.log(
       "[deployed-e2e] recovering flag after recovery:",
       recoveringFlag

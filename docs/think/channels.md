@@ -22,11 +22,11 @@ Override `configureChannels()` to return a map of channel id to
 `ChannelDefinition`. The id is how you select the channel on a turn:
 
 ```typescript
-import { Think, messengerChannel } from "@cloudflare/think";
-import { telegram } from "@chat-adapter/telegram";
+import { Think, messengerChannel, type ThinkChannels } from "@cloudflare/think";
+import { telegramMessenger } from "@cloudflare/think/messengers/telegram";
 
 export class Assistant extends Think<Env> {
-  configureChannels() {
+  configureChannels(): ThinkChannels {
     return {
       // Override policy for the built-in web channel.
       web: {
@@ -42,7 +42,13 @@ export class Assistant extends Think<Env> {
         maxTurns: 3
       },
       // A messenger channel (Chat SDK webhook).
-      telegram: messengerChannel(telegram({/* adapter config */}))
+      telegram: messengerChannel(
+        telegramMessenger({
+          token: this.env.TELEGRAM_BOT_TOKEN,
+          userName: "support_bot",
+          secretToken: this.env.TELEGRAM_WEBHOOK_SECRET_TOKEN
+        })
+      )
     };
   }
 }

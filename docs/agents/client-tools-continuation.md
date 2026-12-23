@@ -102,6 +102,8 @@ User: "What's the weather near me?"
 
 The user sees a single seamless response, even though it involved a client-side tool call mid-stream.
 
+Every connected tab receives the continuation's chunks once, as they stream, under the request that continues the reply. The tab that sent the tool result gets them the same way; it is not also sent a replay.
+
 ## Without Auto-Continuation
 
 When `autoContinueAfterToolResult` is set to `false`, the client must explicitly send a follow-up message after providing the tool result:
@@ -146,6 +148,10 @@ const shareLocation = tool({
 const { addToolApprovalResponse } = useAgentChat({
   agent,
   autoContinueAfterToolResult: true,
+  // Declare the tool, so the hook knows the page runs it once approved.
+  tools: {
+    shareLocation: { description: "Share the user's location" }
+  },
   onToolCall: async ({ toolCall, addToolOutput }) => {
     if (toolCall.toolName === "shareLocation") {
       const pos = await getPosition();
@@ -159,6 +165,8 @@ const { addToolApprovalResponse } = useAgentChat({
 ```
 
 The flow becomes: LLM calls tool → user approves → client executes → server auto-continues.
+
+The hook calls `onToolCall` for an approved call only when its tool is declared in `tools`. An approved tool the page did not declare is taken to be the server's, which runs it when the reply continues. The reply continues once, when the page's result arrives.
 
 If the user denies the tool instead, you can provide a custom error message using `addToolOutput` with `state: "output-error"`:
 

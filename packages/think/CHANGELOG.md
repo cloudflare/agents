@@ -1,5 +1,96 @@
 # @cloudflare/think
 
+## 0.26.1
+
+This release fixes what people see when a model call fails or stalls. If you override `onChatError` to hide provider errors, connected tabs now get your text when a call fails for good. A messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, after a stalled call is retried. See [`onChatError`](https://github.com/cloudflare/agents/blob/main/docs/think/lifecycle-hooks.md#onchaterror).
+
+### Upgrading
+
+1. **Update `agents` to 0.38.0** with Think. Think 0.26.1 requires `agents` >=0.38.0.
+
+### Patch Changes
+
+- [#4124](https://github.com/cloudflare/agents/pull/4124) [`7c0f324`](https://github.com/cloudflare/agents/commit/7c0f324fb9272edd27db9bc357094f6846e7c8ea) Thanks [@github-actions](https://github.com/apps/github-actions)! - A Think messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, when a stalled model call is retried: the channel hears of the reply the turn stores.
+
+- [#4112](https://github.com/cloudflare/agents/pull/4112) [`ee24ee6`](https://github.com/cloudflare/agents/commit/ee24ee6a2aac8d80145f761bd87fa6e6f760fcf6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: a model call that fails for good, overflows its context past recovery, or whose retry `onChatRecovery` declines, now tells the tab, live and on a later resume, what `onChatError` returned, instead of the provider's own error text.
+
+## 0.26.0
+
+This release adds a `tracing` property that sends each turn's `invoke_agent`, `chat` and `execute_tool` spans through the `otlp` binding, recording content by default, and removes Think's own startup, submission and turn-grouping spans.
+
+### Upgrading
+
+1. **Update `agents` to 0.37.0** with Think. Think 0.26.0 requires `agents` >=0.37.0.
+2. **Set `tracing` to see turns in the Agents view.** Without it, Think's GenAI spans are Workers custom spans, which no longer reach the agent traces view. Spans such as `think_start`, `chat_submission`, `chat_turn` and `prepare_agent` are gone with or without `tracing`. See [Migrate Think tracing to OTLP](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-otlp-tracing-think.md).
+
+### Minor Changes
+
+- [#4086](https://github.com/cloudflare/agents/pull/4086) [`d8b4b00`](https://github.com/cloudflare/agents/commit/d8b4b00ec24b469d748c7f774509ec4afc1f9244) Thanks [@msmps](https://github.com/msmps)! - Send AI SDK GenAI spans through the `otlp` binding with `otlpTracing()`, `wrapAISDK(ai, { tracing })`, `cloudflareTelemetry()`, and the `tracing` property on `AIChatAgent` and `Think`; `tracing` accepts `{ exporter }` or an `otlpTracing()` instance with optional identity defaults. OTLP tracing, including `PiHarness` and `piTracing()`, now records messages, system instructions, tool definitions, tool payloads and error text by default. Set `content: false` to retain metadata only or disable individual categories. See [AI SDK tracing](https://developers.cloudflare.com/agents/api-reference/observability/#ai-sdk-tracing).
+
+### Patch Changes
+
+- Think: the `agents` peer dependency is now `>=0.37.0`, the release with the tracing exports Think imports.
+
+## 0.25.3
+
+### Patch Changes
+
+- [#4085](https://github.com/cloudflare/agents/pull/4085) [`2198c75`](https://github.com/cloudflare/agents/commit/2198c75c29ac3219d3ade1cc0fa2aacf74a9cf83) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `approveExecution()` and `rejectExecution()` throw `Error("Connection is readonly")` when called from a readonly connection, as `setState()` does, and the call stays pending. See [Readonly connections](https://developers.cloudflare.com/agents/agent-class/readonly-connections/).
+
+## 0.25.2
+
+### Patch Changes
+
+- [#4024](https://github.com/cloudflare/agents/pull/4024) [`52a0879`](https://github.com/cloudflare/agents/commit/52a08792e9cf29ce1771f9197b2a96142dcf4471) Thanks [@github-actions](https://github.com/apps/github-actions)! - `Think.addMessages({ broadcast: false })` honors the option again: no transcript is sent to connected tabs for those messages.
+
+- [#4049](https://github.com/cloudflare/agents/pull/4049) [`c92b47b`](https://github.com/cloudflare/agents/commit/c92b47b8027ec08cac432f07d7bc4d6aa402c3eb) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A chat turn's `getCurrentAgent().connection` is the socket that sent the request while that socket is open, not another socket with the same id, and a turn a readonly connection asked for stays readonly for `setState()` after the connection closes.
+
+## 0.25.1
+
+This release fixes tools returned from `beforeTurn`, gives tools and tool hooks the turn's earlier steps again, and keeps the files of evicted media and fetched responses inside their own folders.
+
+### Upgrading
+
+1. **Update `agents` to 0.35.1** with Think. Think now requires `agents` >=0.35.1.
+
+### Patch Changes
+
+- [#3993](https://github.com/cloudflare/agents/pull/3993) [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
+
+- [#3994](https://github.com/cloudflare/agents/pull/3994) [`3e7cc13`](https://github.com/cloudflare/agents/commit/3e7cc134d98dd759576e448b42df4dcc6f2e9c04) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Think: a turn stopped while its `beforeTurn` hook is still running no longer makes a model call when the hook returns.
+
+- [#4012](https://github.com/cloudflare/agents/pull/4012) [`c9d6bff`](https://github.com/cloudflare/agents/commit/c9d6bff7e955975220378295cf10780dc031077e) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Think: the `agents` peer dependency is now `>=0.35.1`, the release with the fixes for tools returned from `beforeTurn` and for the `messages` a tool gets.
+
+- [#4019](https://github.com/cloudflare/agents/pull/4019) [`235f43b`](https://github.com/cloudflare/agents/commit/235f43b4e7896a64e94289fce435b5156264708e) Thanks [@aron-cf](https://github.com/aron-cf)! - Keep media eviction's files inside `/workspace/attachments/evicted` whatever the message ID, and keep fetched files inside `/workspace/fetched` whatever the response's content type.
+
+- [#4001](https://github.com/cloudflare/agents/pull/4001) [`bf678fa`](https://github.com/cloudflare/agents/commit/bf678fa929d7420256c63c97a00b4febdfe6719d) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think's `beforeTurn` tools reach the model again, run, and keep their approvals across an eviction. See [Per-turn tool overrides](https://developers.cloudflare.com/agents/harnesses/think/tools/).
+
+- [#4005](https://github.com/cloudflare/agents/pull/4005) [`8536663`](https://github.com/cloudflare/agents/commit/8536663454abf421a5425289276533f68ba03cc6) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: the `messages` a tool's `execute`, its `needsApproval` and the `beforeToolCall`/`afterToolCall` hooks get include the turn's earlier steps again, as in 0.24.
+
+## 0.25.0
+
+### Minor Changes
+
+- [#3184](https://github.com/cloudflare/agents/pull/3184) [`ab6072e`](https://github.com/cloudflare/agents/commit/ab6072ecceaa1c3ea25cc7313d2e04c4d5fd1c86) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Think. See [Upgrading Think from 0.24](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#upgrading-from-024).
+
+  - `getScheduledTasksScope()` is removed: a sub-agent arms its own declared tasks; stored scheduled tasks migrate at the first start.
+  - `this.context` is the new `Context`: change a `ContextBlocks` annotation to `Context`.
+  - Messenger replies: `messengerReplySnapshot`, `MESSENGER_REPLY_FIBER_NAME`, `DeliveryTag` and related exports are removed.
+  - `@cloudflare/think/extensions` no longer exports `createBridgeProvider`, `ExtensionContextBridge` or `ExtensionWritableBridge`.
+  - An agent last started before 0.20.0 must start once on 0.20.0 to 0.24.0 first, or its undelivered workflow notifications are lost.
+  - New: a tool marked `recovery: "rerun"` runs again when a restart cut its call off.
+  - New: `ctx.messenger.author` is set in `beforeTurn`, `beforeToolCall` gets `stepNumber`, and `StepConfig` is typed with every field.
+  - A reply continued after a client tool result, an approval or a durable pause is stored as one assistant message (was two).
+  - A turn cut off by a restart or an upgrade keeps its request id, continues the reply and ends once.
+  - A model response cut off with no finish signal is recovered, not completed, with a client that reports the cut.
+  - A durable pause waiting longer than `actionPendingApprovalTtlMs` (30 days) is dropped at start.
+  - A `Think` trace has fewer setup spans, and `prepare_agent` is beside `chat_turn`.
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. See [Upgrading from ai-chat 0.12](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md#upgrading-from-cloudflareai-chat-012) and [Upgrading Think from 0.24](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#upgrading-from-024).
+
+  - `@cloudflare/ai-chat` and `@cloudflare/think` need `agents` 0.35.0 or later; `agents/chat` is internal and exports less.
+  - An agent from the previous release migrates its storage in place at its first start; rolling back afterwards is not supported.
+
 ## 0.24.0
 
 This release moves Think to Computer 0.10, and restarting a Think agent no longer creates a new Dynamic Worker for each extension.

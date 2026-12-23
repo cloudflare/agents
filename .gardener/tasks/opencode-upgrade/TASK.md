@@ -18,13 +18,13 @@ tools:
   - provider.api.read
 effects:
   - kind: branch.create
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - kind: commit.create
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - kind: pull_request.open
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - kind: pull_request.open_draft
-    branches: ["gardener/upstream/**"]
+    branches: ["gardener/upstream/opencode-*"]
   - pull_request.label.add
   - pull_request.comment.create
   - pull_request.update
@@ -332,6 +332,7 @@ Use this shape:
 - **Before:** <only if something broke: what failed with the new version and the old code>
 - **After:** <pass counts per test project>. Build, typecheck, lint, format and the exports check pass.
 - **System prompt:** <chars before> → <chars after>, and the tools added or removed.
+- **Deployed:** Not run. The deployed harness suite needs a Cloudflare account this task doesn't have.
 <For a draft: "## What's left" with each remaining failure, its cause as far as you know, and the
 fix you'd try.>
 
@@ -341,13 +342,19 @@ fix you'd try.>
 
 **Blast Radius:** <OpenCode harness users | none: dev dependencies only>
 
+<Unless the upgrade touches only dev dependencies that never reach a deployed Worker, this line,
+as written:> Before merging, run the deployed OpenCode suite on a real Durable Object (`cd nightly &&
+pnpm run harnesses --project opencode`, or `gh workflow run nightly.yml --ref <this branch> -f
+run_deployed=true`). Local workerd doesn't enforce the 128 MB memory limit, and the 2.4.3 upgrade
+only failed there.
+
 <Who gets a peer-dependency warning, what they must do, and for one-way doors what can't be rolled
 back.>
 
 ---
 
-Opened by Gardener's `opencode-upgrade` task. Commits pushed by Gardener don't start CI: close and reopen this
-pull request, or push to it, to run it. Review comments are handled by Gardener's `pr-review-fix`
+Opened by Gardener's `opencode-upgrade` task. CI on commits pushed by Gardener waits for a maintainer to
+approve it (**Approve workflows to run**). Review comments are handled by Gardener's `pr-review-fix`
 task.
 ```
 

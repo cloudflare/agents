@@ -478,22 +478,34 @@ describe("Email Resolver Case Sensitivity", () => {
     it("should route to correct agent regardless of case in resolver result", async () => {
       // Test resolver returning different case formats
       const testCases = [
-        { agentName: "EmailAgent", agentId: "test1" },
-        { agentName: "email-agent", agentId: "test2" },
-        { agentName: "CaseSensitiveAgent", agentId: "test3" },
-        { agentName: "case-sensitive-agent", agentId: "test4" }
-      ];
+        { agentName: "EmailAgent", agentId: "test1", binding: "EmailAgent" },
+        { agentName: "email-agent", agentId: "test2", binding: "EmailAgent" },
+        {
+          agentName: "CaseSensitiveAgent",
+          agentId: "test3",
+          binding: "CaseSensitiveAgent"
+        },
+        {
+          agentName: "case-sensitive-agent",
+          agentId: "test4",
+          binding: "CaseSensitiveAgent"
+        }
+      ] as const;
 
-      for (const { agentName, agentId } of testCases) {
+      for (const { agentName, agentId, binding } of testCases) {
         const resolver = async () => ({ agentName, agentId });
         const email = createMockEmail();
 
         // Route the email using the real DurableObject bindings from test env
         await routeAgentEmail(email, env, { resolver });
 
-        // Since we can't easily inspect the agent's state in the test,
-        // we trust that if no error is thrown, routing succeeded
-        // The agent should have received the email regardless of case
+        // The agent the name stands for, in either spelling, got the email.
+        const agent = await getAgentByName(env[binding], agentId);
+        const received = await runInDurableObject(
+          agent,
+          (instance) => instance.emailsReceived.length
+        );
+        expect(received, `${agentName}/${agentId}`).toBe(1);
       }
     });
 
@@ -581,6 +593,13 @@ describe("Email Resolver Case Sensitivity", () => {
 
       // This should route to EmailAgent with verified signature
       await routeAgentEmail(replyEmail, env, { resolver: secureResolver });
+
+      const agent = await getAgentByName(env.EmailAgent, "reply123");
+      const received = await runInDurableObject(
+        agent,
+        (instance) => instance.emailsReceived.length
+      );
+      expect(received).toBe(1);
     });
   });
 

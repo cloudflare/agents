@@ -652,7 +652,7 @@ Tests HMAC-signed email replies for secure routing.
 To test with real emails:
 
 1. Deploy: `npm run deploy`
-2. Set secret: `wrangler secret put EMAIL_SECRET`
+2. Set secret: `npx cf workers secrets update EMAIL_SECRET --worker agents-playground`
 3. Configure Cloudflare Dashboard → Email → Email Routing
 4. Add routing rule for your domain to this Worker
 5. Send emails to:

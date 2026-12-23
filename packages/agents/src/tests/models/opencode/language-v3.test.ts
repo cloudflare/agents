@@ -197,4 +197,89 @@ describe("asLanguageModelV3", () => {
     expect(result.content).toEqual([{ type: "text", text: "hi" }]);
     expect(result.warnings).toEqual([{ type: "other", message: "seed: gone" }]);
   });
+
+  it("reports a finish the provider marks interrupted as other, with its raw reason", async () => {
+    // `interrupted` is a V4 finish reason V3 has no word for (provider
+    // 4.0.40 added it; older provider types do not list it).
+    const interrupted = {
+      unified: "interrupted",
+      raw: "stream-ended"
+    } as unknown as Extract<
+      LanguageModelV4StreamPart,
+      { type: "finish" }
+    >["finishReason"];
+    const { model } = recordingModel([
+      { type: "finish", finishReason: interrupted, usage: USAGE }
+    ]);
+    const generating: LanguageModelV4 = {
+      ...model,
+      async doGenerate(options) {
+        return {
+          ...(await model.doGenerate(options)),
+          finishReason: interrupted
+        };
+      }
+    };
+    const v3 = asLanguageModelV3(generating);
+    const options = { prompt: [] } as unknown as LanguageModelV3CallOptions;
+
+    const generated = await v3.doGenerate(options);
+    expect(generated.finishReason).toEqual({
+      unified: "other",
+      raw: "stream-ended"
+    });
+
+    const parts = await read((await v3.doStream(options)).stream);
+    expect(parts).toEqual([
+      {
+        type: "finish",
+        finishReason: { unified: "other", raw: "stream-ended" },
+        usage: USAGE
+      }
+    ]);
+  });
+
+  it("drops a ping, a part V3 has no slot for", async () => {
+    // `ping` is a V4 stream part newer provider types list; older ones do
+    // not.
+    const ping = { type: "ping" } as unknown as LanguageModelV4StreamPart;
+    const { model } = recordingModel([
+      ping,
+      { type: "text-start", id: "t" },
+      ping,
+      { type: "text-end", id: "t" }
+    ]);
+    const options = { prompt: [] } as unknown as LanguageModelV3CallOptions;
+
+    expect(
+      await read((await asLanguageModelV3(model).doStream(options)).stream)
+    ).toEqual([
+      { type: "text-start", id: "t" },
+      { type: "text-end", id: "t" }
+    ]);
+  });
+
+  it("leaves the finish reasons V3 knows as they are", async () => {
+    const { model } = recordingModel([
+      {
+        type: "finish",
+        finishReason: { unified: "tool-calls", raw: "tool_use" },
+        usage: USAGE
+      }
+    ]);
+    const v3 = asLanguageModelV3(model);
+    const options = { prompt: [] } as unknown as LanguageModelV3CallOptions;
+
+    expect((await v3.doGenerate(options)).finishReason).toEqual({
+      unified: "stop",
+      raw: "stop"
+    });
+    expect(await read((await v3.doStream(options)).stream)).toEqual([
+      {
+        type: "finish",
+        finishReason: { unified: "tool-calls", raw: "tool_use" },
+        usage: USAGE
+      }
+    ]);
+  });
 });

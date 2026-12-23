@@ -14,7 +14,7 @@ import {
   type FiberRecoveryContext,
   type WSMessage
 } from "agents";
-import type { ObservabilityEvent } from "agents/observability";
+import type { ObservabilityEvent, TracingConfig } from "agents/observability";
 
 import { MessageType, type OutgoingMessage } from "./types";
 import {
@@ -26,6 +26,9 @@ import {
 } from "./agent-tools";
 import { TurnHost } from "./turn-host";
 import {
+  migrateReleasedRequestContext,
+  releasedChatRowsLeft,
+  removeEmptiedAgentToolTables,
   ReleasedRows,
   type ChatRecoveryContinueData,
   type ChatRecoveryRetryData
@@ -43,7 +46,8 @@ import {
 } from "./transcript";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
-  interruptedToolPartAsError
+  interruptedToolPartAsError,
+  migrateReleasedChatProgress
 } from "agents/chat";
 import {
   sendIfOpen,
@@ -57,6 +61,18 @@ import {
 } from "agents/chat";
 import type { Streams } from "agents/streams";
 import { Sessions, type Session } from "agents/sessions";
+import {
+  distrustHeld,
+  heldTrustIn,
+  onlyServerToolCalls
+} from "agents/internal";
+import {
+  agentTracer,
+  openAISDKOperation,
+  resolveTracing,
+  turnTelemetryV6,
+  type AgentTracer
+} from "agents/internal";
 import {
   CHAT_RECOVERY_TASK_NAME,
   broadcastReachesUnlistedSockets,
@@ -428,6 +444,16 @@ export class AIChatAgent<
     void this._setRequestContext({ ...this._requestContextNow(), body });
   }
 
+  /** @internal ai-chat 0.12's own tables, moved in the one migration. */
+  protected override _releaseMigrationSteps() {
+    return [
+      ...super._releaseMigrationSteps(),
+      migrateReleasedRequestContext,
+      migrateReleasedChatProgress,
+      removeEmptiedAgentToolTables
+    ];
+  }
+
   /** The chat module's stored request context: the tools and body of the last request. */
   private _requestContextNow(): {
     clientTools?: ClientToolSchema[];
@@ -529,6 +555,14 @@ export class AIChatAgent<
    */
   waitForMcpConnections: boolean | { timeout: number } = { timeout: 10_000 };
 
+  /**
+   * GenAI spans of this agent's turns go through it; set it to
+   * `otlpTracing({ exporter: this.env.OTLP })`, or to the options
+   * (`{ exporter: this.env.OTLP }`). Left unset, spans go to Workers'
+   * native tracing. OTLP records content unless you set `content: false`.
+   */
+  tracing?: TracingConfig;
+
   /** This agent as the chat module's host: the app's hooks, called. */
   private readonly _turns: TurnHost = new TurnHost(this._forTurns());
 
@@ -537,9 +571,36 @@ export class AIChatAgent<
     void this.keepAliveWhile(() => settled);
   }
 
+  /** One of this agent's grouping spans around `run`. */
+  private _chatSpan<T>(
+    name: string,
+    phase: string,
+    attributes: Readonly<Record<string, string | number | boolean | undefined>>,
+    run: () => T
+  ): T {
+    const given: Record<string, string | number | boolean> = {
+      "cloudflare.agents.component": "ai_chat"
+    };
+    for (const [key, value] of Object.entries(attributes)) {
+      if (value !== undefined) given[key] = value;
+    }
+    return this._withAgentSpan(name, phase, given, run);
+  }
+
+  /**
+   * @internal What a turn's `invoke_agent` span is written with.
+   */
+  protected _chatTracer(): AgentTracer {
+    return this.tracing === undefined
+      ? agentTracer
+      : resolveTracing(this.tracing).tracer;
+  }
+
   /** What the chat module is given: the agent's capabilities and its tabs. */
   private _chatDeps(): ChatDeps {
     return {
+      span: (name, phase, attributes, run) =>
+        this._chatSpan(name, phase, attributes, run),
       tasks: this.tasks,
       streams: this.streams,
       sessions: this.sessions,
@@ -552,6 +613,25 @@ export class AIChatAgent<
       },
       sanitizeForPersistence: (message) =>
         this._sanitizeMessageForPersistence(message),
+      // `messages` follows every stored write: a turn does not read the
+      // stored messages again.
+      heldMessages: () => this._stored(),
+      // Whether `messages` starts at the stored path's first message (it
+      // may be only the newest part that fits `hydrationByteBudget`): one
+      // probe for the first held message's parent.
+      heldIsWhole: async () => {
+        const first = this._stored().at(0);
+        return (
+          first !== undefined &&
+          (
+            await this.#session.internal_storedPathRows({
+              skip: 0,
+              limit: 1,
+              after: first.id
+            })
+          ).length === 0
+        );
+      },
       // A turn stopped while it waited to be retried ends here: the same
       // end every other turn reports (`onChatResponse`, its waiter).
       turnEnded: (result) => this._turns.host().hooks?.onResponse?.(result),
@@ -572,14 +652,21 @@ export class AIChatAgent<
               ? false
               : undefined;
         if (recovering !== undefined) {
-          void this.keepAliveWhile(() =>
-            this._setChatRecovering(
+          // One at a time, in order: a recovery's first events come
+          // together (detected, its attempt, the retry scheduled), and the
+          // status is sent on a change, not once per event.
+          const previous = this._recoveringStatus;
+          const set = this.keepAliveWhile(async () => {
+            await previous;
+            await this._setChatRecovering(
               recovering,
               typeof payload.requestId === "string"
                 ? payload.requestId
                 : undefined
-            )
-          ).catch((error: unknown) =>
+            );
+          });
+          this._recoveringStatus = set.catch(() => undefined);
+          void set.catch((error: unknown) =>
             console.error("[AIChatAgent] recovering status failed", error)
           );
         }
@@ -597,6 +684,21 @@ export class AIChatAgent<
       frames: this._frames,
       deps: () => this._chatDeps(),
       lane: () => this._chatLane(),
+      span: (name, phase, attributes, run) =>
+        this._chatSpan(name, phase, attributes, run),
+      operation: (turn) =>
+        openAISDKOperation(
+          {},
+          { tracer: this._chatTracer() },
+          {
+            experimental_telemetry: turnTelemetryV6(undefined, {
+              className: this.tracing?.agentName ?? this.constructor.name,
+              agentId: this.tracing?.agentId ?? this.name,
+              conversationId: this.tracing?.conversationId ?? this.name,
+              turn: { ...turn, admission: "queue" }
+            })
+          }
+        ),
       getConnections: () => this.getConnections(),
       emit: (type, payload) => this._emit(type, payload),
       keepAliveWhile: (fn) => this.keepAliveWhile(fn),
@@ -652,7 +754,10 @@ export class AIChatAgent<
       definition: CHAT_TURN_DEFINITION,
       lane: "chat",
       arrival,
-      ...(this.maxPersistedMessages !== undefined && { trims: true })
+      ...(this.maxPersistedMessages !== undefined && { trims: true }),
+      // As in 0.12: a message edited under its id is answered anew, and
+      // the replies after it go.
+      editRestarts: true
     };
   }
 
@@ -741,7 +846,15 @@ export class AIChatAgent<
         // Rows an earlier release left, carried forward once, before any
         // turn runs: the request context, and (turn-task's step) a turn
         // that release left cut off.
-        this._released.upgrade();
+        // What the one migration could not move yet (a root ran it in the
+        // Agent's constructor): the release's key stays for the next start.
+        if (
+          this._releaseRanSince &&
+          releasedChatRowsLeft(this.ctx.storage.sql)
+        ) {
+          this._releaseCarryNotDone();
+        }
+        this._released.upgrade(this._releaseRanSince);
 
         // A reply stream a release left: its legacy tables imported, and a
         // stream it left in flight found, for the carry of its turn.
@@ -772,10 +885,16 @@ export class AIChatAgent<
         "startup",
         { "cloudflare.agents.component": "ai_chat" },
         async (update) => {
+          // The list just read IS the stored chat, unless something else
+          // touched the chat while it was read (a turn recovered during
+          // the start): a turn may then take it without reading again.
+          const trust = heldTrustIn(this.streams);
+          const epoch = trust.epoch;
           this.messages = await hydrateMessages(
             this.#session,
             this.hydrationByteBudget
           );
+          if (trust.epoch === epoch) trust.trusted = true;
           update({
             "cloudflare.agents.chat.messages.loaded": this.messages.length
           });
@@ -854,18 +973,23 @@ export class AIChatAgent<
             this._chatDeps(),
             this._chatLane(),
             connection,
-            message
+            message,
+            {
+              // A request that waits behind another: the other tabs are
+              // shown its messages at once, after the transcript, named as
+              // queued. On acceptance: the dispatch returns only when the
+              // request has ended.
+              accepted: (requestId) => {
+                if (this.tasks.peek(requestId)?.status === "pending") {
+                  this._frames.broadcastMessages(this._stored(), [
+                    connection.id
+                  ]);
+                  this._turns.shownQueued.add(requestId);
+                }
+              }
+            }
           ))
         ) {
-          // A request that waits behind another: the other tabs are shown
-          // its messages at once, after the transcript, named as queued.
-          if (
-            event.type === "chat-request" &&
-            this.tasks.peek(event.id)?.status === "pending"
-          ) {
-            this._frames.broadcastMessages(this._stored(), [connection.id]);
-            this._turns.shownQueued.add(event.id);
-          }
           return;
         }
         if (event?.type === "clear") {
@@ -873,6 +997,9 @@ export class AIChatAgent<
           return;
         }
         if (event?.type === "messages") {
+          // A readonly tab's transcript is not stored: ignored, as if not
+          // sent.
+          if (this.isConnectionReadonly(connection)) return;
           await this._messagesFromTab(
             connection,
             event.messages as UIMessage[]
@@ -1060,7 +1187,31 @@ export class AIChatAgent<
     const transformedMessages = autoTransformMessages(messages).filter(
       (message) => !queued.has(message.id)
     );
-    await this.persistMessages(transformedMessages, [connection.id]);
+    // Its messages answer the server's tool calls; they do not make them.
+    // The agent's list can be only the chat's newest part
+    // (`hydrationByteBudget`): a reply the tab sends from before it is
+    // looked up in storage, so the calls it holds are the stored ones.
+    const stored = this._stored();
+    const held = new Set(stored.map((message) => message.id));
+    const older = transformedMessages
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          !held.has(message.id) &&
+          message.parts.some((part) => "toolCallId" in part)
+      )
+      .map((message) => message.id);
+    const known: UIMessage[] = [];
+    for (let i = 0; i < older.length; i += 64) {
+      const found = await this.#session.internal_messagesById(
+        older.slice(i, i + 64)
+      );
+      known.push(...autoTransformMessages([...found.values()]));
+    }
+    await this.persistMessages(
+      onlyServerToolCalls(transformedMessages, [...known, ...stored]),
+      [connection.id]
+    );
   }
 
   /**
@@ -1534,6 +1685,9 @@ export class AIChatAgent<
    * client connecting mid-recovery isn't left looking frozen; the terminal
    * outcome is surfaced separately over the resume handshake (#1645).
    */
+  /** The last change of the recovering status asked for, done or under way. */
+  private _recoveringStatus: Promise<void> = Promise.resolve();
+
   private async _setChatRecovering(
     active: boolean,
     requestId?: string
@@ -1618,6 +1772,9 @@ export class AIChatAgent<
     /** @internal */
     options?: { _deleteStaleRows?: boolean }
   ) {
+    // A write from outside a turn's own flow: a turn reads the stored chat
+    // before the agent's list stands in for it again.
+    distrustHeld(this.streams);
     // Snapshot the pre-write transcript: `this.messages` is mirrored from the
     // change feed and therefore mutates as the writes below land.
     const priorMessages = [...this._stored()];

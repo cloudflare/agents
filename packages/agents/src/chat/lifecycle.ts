@@ -184,7 +184,7 @@ export type ChatRecoveryContext = {
 export type ChatRecoveryOptions = {
   /** Save the partial response from stored chunks. Default: true. */
   persist?: boolean;
-  /** Schedule a continuation via `continueLastTurn()`. Default: true. */
+  /** Continue the reply, as another attempt of the turn. Default: true. */
   continue?: boolean;
 };
 

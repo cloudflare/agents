@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
   chatTurnStreamId,
@@ -19,7 +20,14 @@ import type {
   LanguageModel,
   ToolSet
 } from "ai";
-import { APICallError, convertToModelMessages, streamText } from "ai";
+import {
+  createUIMessageStreamResponse,
+  APICallError,
+  convertToModelMessages,
+  jsonSchema,
+  streamText,
+  tool
+} from "ai";
 import {
   Agent,
   type AgentContext,
@@ -27,6 +35,20 @@ import {
   routeAgentRequest
 } from "agents";
 import { MessageType } from "../types";
+import {
+  alarmIsDue,
+  armReleaseAlarm,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../../../agents/src/tests/helpers/release-storage";
+import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
+import releasedChatSubAgentStorage from "../../../agents/src/tests/helpers/release-dumps/chat-subagent.json";
+import {
+  heldRows,
+  withSessionsExtras
+} from "../../../agents/src/tests/helpers/release-rows";
 import type {
   Connection,
   WSMessage,
@@ -50,6 +72,14 @@ import {
   type ReplyFlushState,
   type ReplyStreams
 } from "agents/chat";
+import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { memoryExporter, otlpTracing } from "agents/observability";
+import type {
+  ExportedSpan,
+  MemoryExporter,
+  TracingConfig
+} from "agents/observability";
+import { wrapAISDK } from "agents/observability/ai";
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
@@ -87,6 +117,131 @@ class TestGate {
   }
 }
 
+/** A model whose call reports its usage. */
+const wrappedTestModel = {
+  modelId: "test-model",
+  provider: "test-provider",
+  doGenerate: async (_params?: unknown) => ({
+    finishReason: "stop",
+    response: { id: "response-1", model: "served-model" },
+    text: "Hello",
+    usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 }
+  })
+};
+
+/** The AI SDK as an app has it: `generateText` calls the model once. */
+const wrappedTestAI = {
+  generateText: async (params: { model: unknown; prompt: string }) =>
+    (params.model as typeof wrappedTestModel).doGenerate({
+      prompt: params.prompt
+    }),
+  wrapLanguageModel({
+    model,
+    middleware
+  }: {
+    model: typeof wrappedTestModel;
+    middleware: {
+      wrapGenerate?: (call: {
+        doGenerate: () => Promise<unknown>;
+        params: unknown;
+      }) => Promise<unknown>;
+    };
+  }) {
+    return {
+      ...model,
+      doGenerate: async () =>
+        middleware.wrapGenerate
+          ? middleware.wrapGenerate({
+              doGenerate: () => model.doGenerate(),
+              params: {}
+            })
+          : model.doGenerate()
+    };
+  }
+};
+
+/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
+const wrappedTestSDK = wrapAISDK(wrappedTestAI);
+
+/** The same, wired with the agent's tracing so the call joins the turn's span. */
+function wrappedTestSDKWith(tracing: TracingConfig) {
+  return wrapAISDK(wrappedTestAI, { tracing });
+}
+
+/**
+ * A language model for the real `streamText`: it calls `getUserLocation`
+ * while the prompt holds no tool result, and answers in text once it does.
+ */
+function approvalTestModel(
+  called: () => void,
+  failsOnResult = false,
+  mixed = false
+) {
+  const usage = {
+    inputTokens: { total: 1 },
+    outputTokens: { total: 1 }
+  };
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "approval-test",
+    supportedUrls: {},
+    async doStream(options: { prompt: { role: string }[] }) {
+      called();
+      const answered = options.prompt.some((entry) => entry.role === "tool");
+      if (answered && failsOnResult) {
+        throw new Error("the provider failed after the tool ran");
+      }
+      const parts: unknown[] = answered
+        ? [
+            { type: "text-start", id: "t1" },
+            { type: "text-delta", id: "t1", delta: "You are in Lisbon." },
+            { type: "text-end", id: "t1" },
+            {
+              type: "finish",
+              finishReason: { unified: "stop", raw: "stop" },
+              usage
+            }
+          ]
+        : [
+            {
+              type: "tool-call",
+              toolCallId: "call-location",
+              toolName: "getUserLocation",
+              input: "{}"
+            },
+            ...(mixed
+              ? [
+                  {
+                    type: "tool-call",
+                    toolCallId: "call-account",
+                    toolName: "lookupAccount",
+                    input: "{}"
+                  }
+                ]
+              : []),
+            {
+              type: "finish",
+              finishReason: { unified: "tool-calls", raw: "tool_calls" },
+              usage
+            }
+          ];
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            for (const part of parts) controller.enqueue(part);
+            controller.close();
+          }
+        })
+      };
+    }
+  };
+}
+
+/** The socket message being handled, by its id: what a turn runs inside. */
+const frameBeingHandled = new AsyncLocalStorage<string>();
+
 /**
  * Records the type of each socket message once `agent` has handled it, so
  * a test can wait for the server to have seen one it sent, instead of
@@ -111,7 +266,10 @@ function recordHandledMessages(agent: AIChatAgent): string[] {
         [frame.id]: Date.now()
       });
     }
-    await handle.call(agent, connection, message);
+    await frameBeingHandled.run(
+      typeof frame?.id === "string" ? frame.id : "",
+      () => handle.call(agent, connection, message)
+    );
     if (typeof frame?.type === "string") handled.push(frame.type);
   };
   return handled;
@@ -515,6 +673,7 @@ function makeFailingSSEResponse(
 
 export type Env = {
   TestChatAgent: DurableObjectNamespace<TestChatAgent>;
+  ReadonlyChatRequestAgent: DurableObjectNamespace<ReadonlyChatRequestAgent>;
   CustomSanitizeAgent: DurableObjectNamespace<CustomSanitizeAgent>;
   AgentWithSuperCall: DurableObjectNamespace<AgentWithSuperCall>;
   AgentWithoutSuperCall: DurableObjectNamespace<AgentWithoutSuperCall>;
@@ -543,6 +702,8 @@ export type Env = {
   AIChatAgentToolParent: DurableObjectNamespace<AIChatAgentToolParent>;
   AIChatAgentToolChild: DurableObjectNamespace<AIChatAgentToolChild>;
   StuckAgentToolChild: DurableObjectNamespace<StuckAgentToolChild>;
+  ReadonlyTurnAgent: DurableObjectNamespace<ReadonlyTurnAgent>;
+  ToolHistoryAgent: DurableObjectNamespace<ToolHistoryAgent>;
 };
 
 /**
@@ -621,6 +782,45 @@ async function runAgentToolChecksForTest(agent: unknown): Promise<void> {
 }
 
 /**
+ * What the upgrade does with the released version's agent-tool rows, for
+ * an agent that is already running: the migration's step (rows to runs,
+ * the table dropped), with the runs written through Tasks so each is
+ * woken, then the start's cancel of the released schedule rows.
+ */
+async function migrateReleasedAgentToolRunsForTest(
+  agent: unknown
+): Promise<void> {
+  type Run = Parameters<Agent["tasks"]["importRun"]>[0];
+  const host = agent as {
+    ctx: DurableObjectState;
+    tasks: Agent["tasks"];
+    _resolvedOptions: { detachedMaxBudgetMs: number };
+    _agentTools: {
+      constructor: {
+        releasedRunsMigration(
+          budget: () => number,
+          importRun: (sql: SqlStorage, run: Run) => boolean
+        ): (storage: { sql: SqlStorage; kv: SyncKvStorage }) => void;
+      };
+      _cancelReleasedAgentToolSchedules(): Promise<void>;
+    };
+  };
+  const runs: Run[] = [];
+  const step = host._agentTools.constructor.releasedRunsMigration(
+    () => host._resolvedOptions.detachedMaxBudgetMs,
+    (_sql, run) => {
+      runs.push(run);
+      return true;
+    }
+  );
+  host.ctx.storage.transactionSync(() =>
+    step({ sql: host.ctx.storage.sql, kv: host.ctx.storage.kv })
+  );
+  for (const run of runs) await host.tasks.importRun(run);
+  await host._agentTools._cancelReleasedAgentToolSchedules();
+}
+
+/**
  * The `cf_agent_tool_runs` table a released version kept, for tests that
  * seed its rows; the next start carries them into Task runs.
  */
@@ -644,7 +844,176 @@ function ensureReleasedAgentToolTable(sql: SqlStorage): void {
   `);
 }
 
+/**
+ * A chat with viewers (`?role=viewer`, readonly) and the documented
+ * `onChatMessage`: `streamText` over `convertToModelMessages(this.messages)`
+ * with two server tools. `processPayment` asks for approval above 100;
+ * `lookup` runs at once. The scripted model calls
+ * `processPayment(500, "acme")` when the last user message asks it to
+ * pay, says "ok" to any other question, and "done" after a tool result.
+ * Each tool run is recorded. `holdRepliesForTest` keeps each reply's last
+ * chunk until `releaseRepliesForTest`, so a reply can be held streaming.
+ */
+export class ReadonlyChatRequestAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _prompts: unknown[] = [];
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+  private _held: Promise<void> | undefined;
+  private _release: (() => void) | undefined;
+
+  holdRepliesForTest(): void {
+    this._held = new Promise((resolve) => {
+      this._release = resolve;
+    });
+  }
+
+  releaseRepliesForTest(): void {
+    this._release?.();
+    this._held = undefined;
+  }
+
+  setMessageConcurrencyForTest(mode: "queue" | "latest" | "merge"): void {
+    this.messageConcurrency = mode;
+  }
+
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const prompts = this._prompts;
+    const held = this._held;
+    const text = (delta: string) => [
+      { type: "stream-start", warnings: [] },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta },
+      { type: "text-end", id: "t" },
+      { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage }
+    ];
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: {
+        prompt: Array<{ role: string; content: unknown }>;
+      }) {
+        prompts.push(options.prompt);
+        const last = options.prompt.at(-1);
+        const asksToPay =
+          last?.role === "user" && JSON.stringify(last.content).includes("pay");
+        const chunks =
+          last?.role === "tool"
+            ? text("done")
+            : asksToPay
+              ? [
+                  { type: "stream-start", warnings: [] },
+                  {
+                    type: "tool-call",
+                    toolCallId: `call_model_${prompts.length}`,
+                    toolName: "processPayment",
+                    input: JSON.stringify({
+                      amount: 500,
+                      recipient: "acme"
+                    })
+                  },
+                  {
+                    type: "finish",
+                    finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                    usage
+                  }
+                ]
+              : text("ok");
+        return {
+          stream: new ReadableStream({
+            async start(controller) {
+              for (const [i, chunk] of chunks.entries()) {
+                if (i === chunks.length - 1) await held;
+                controller.enqueue(chunk);
+              }
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        processPayment: tool({
+          inputSchema: jsonSchema<{ amount: number; recipient: string }>({
+            type: "object",
+            properties: {
+              amount: { type: "number" },
+              recipient: { type: "string" }
+            },
+            required: ["amount", "recipient"]
+          }),
+          needsApproval: async ({ amount }) => amount > 100,
+          execute: async ({ amount, recipient }) => {
+            this._runs.push(`processPayment:${amount}->${recipient}`);
+            return { paid: amount, to: recipient };
+          }
+        }),
+        lookup: tool({
+          inputSchema: jsonSchema<{ q: string }>({
+            type: "object",
+            properties: { q: { type: "string" } },
+            required: ["q"]
+          }),
+          execute: async ({ q }) => {
+            this._runs.push(`lookup:${q}`);
+            return { q };
+          }
+        })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  toolRunsForTest(): string[] {
+    return this._runs;
+  }
+
+  promptsForTest(): unknown[] {
+    return this._prompts;
+  }
+
+  getPersistedMessages(): Promise<ChatMessage[]> {
+    return persistedMessages(this);
+  }
+
+  setMaxPersistedMessages(max: number | null): void {
+    this.maxPersistedMessages = max ?? undefined;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
+}
+
 export class TestChatAgent extends AIChatAgent<Env> {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
   /** Messages the chat protocol left to the app's `onMessage`. */
   private _forwardedMessages: string[] = [];
 
@@ -746,6 +1115,25 @@ export class TestChatAgent extends AIChatAgent<Env> {
 
   /** Holds the next model call (inside onChatMessage) until released. */
   private _modelGate: TestGate | null = null;
+
+  /**
+   * Holds a continuation's errored stream (`continuationStreamError`) open
+   * after its `start` chunk, until released.
+   */
+  private _continuationStreamErrorGate: TestGate | null = null;
+
+  holdContinuationStreamErrorForTest(): void {
+    this._continuationStreamErrorGate = new TestGate();
+  }
+
+  isContinuationStreamErrorHeldForTest(): boolean {
+    return this._continuationStreamErrorGate?.reached ?? false;
+  }
+
+  releaseContinuationStreamErrorForTest(): void {
+    this._continuationStreamErrorGate?.release();
+    this._continuationStreamErrorGate = null;
+  }
 
   holdNextModelCallForTest(): void {
     this._modelGate = new TestGate();
@@ -1182,9 +1570,11 @@ export class TestChatAgent extends AIChatAgent<Env> {
         typeof options.body?.continuationStreamErrorDelayMs === "number"
           ? options.body.continuationStreamErrorDelayMs
           : 25;
+      const gate = this._continuationStreamErrorGate;
       return makeDelayedSSEChunkResponse(
         [
           { type: "start" },
+          ...(gate ? [{ gate }] : []),
           { type: "error", errorText: continuationStreamError }
         ],
         delayMs,
@@ -2160,6 +2550,110 @@ export class CustomSanitizeAgent extends AIChatAgent<Env> {
 export class SlowStreamAgent extends AIChatAgent<Env> {
   private readonly _handledMessageTypes = recordHandledMessages(this);
 
+  /** The grouping spans the agent opened, each with the one it was under. */
+  private readonly _spansOpened: {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] = [];
+  private readonly _spanStack: string[] = [];
+  /** What the turns' `invoke_agent` spans are written with. */
+  private readonly _recordingTracer = new RecordingTracer();
+  /** The grouping span each `invoke_agent` span was opened under. */
+  private readonly _operationsUnder: (string | undefined)[] = [];
+  /** Where the OTLP spans of the turns go, once enabled. */
+  private _otlpExporter: MemoryExporter | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const open = this._withAgentSpan.bind(this);
+    // SAFETY: the helper's own overloads, recorded and passed through.
+    this._withAgentSpan = ((
+      ...args: Parameters<typeof open>
+    ): ReturnType<typeof open> => {
+      const [operation, , attributes] = args;
+      this._spansOpened.push({
+        name: operation,
+        under: this._spanStack.at(-1),
+        attributes: { ...attributes } as Record<
+          string,
+          string | number | boolean
+        >
+      });
+      this._spanStack.push(operation);
+      const left = () => {
+        this._spanStack.splice(this._spanStack.lastIndexOf(operation), 1);
+      };
+      let result: ReturnType<typeof open>;
+      try {
+        result = open(...args);
+      } catch (error) {
+        left();
+        throw error;
+      }
+      if (result instanceof Promise) return result.finally(left);
+      left();
+      return result;
+    }) as typeof this._withAgentSpan;
+  }
+
+  protected override _chatTracer() {
+    this._operationsUnder.push(this._spanStack.at(-1));
+    return this.tracing === undefined
+      ? this._recordingTracer
+      : super._chatTracer();
+  }
+
+  /** Route the turns' GenAI spans through an OTLP memory exporter. */
+  enableOtlpTracingForTest(): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = otlpTracing({ exporter, runtime: null });
+  }
+
+  /** The same, with a tracing configuration object rather than an instance. */
+  enableOtlpTracingConfigForTest(agentName?: string): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = { exporter, runtime: null, agentName };
+  }
+
+  /** The spans the OTLP memory exporter received. */
+  otlpSpansForTest(): ExportedSpan[] {
+    return this._otlpExporter?.spans() ?? [];
+  }
+
+  /** The chat's grouping spans, in the order they were opened. */
+  groupingSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._spansOpened.filter(
+      (span) => span.attributes["cloudflare.agents.component"] === "ai_chat"
+    );
+  }
+
+  /** The turns' `invoke_agent` spans. */
+  operationSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    ended: boolean;
+    failed: boolean;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._recordingTracer.spans.map((span, i) => ({
+      name: span.name,
+      under: this._operationsUnder[i],
+      ended: span.ended,
+      failed: span.status?.code === "error",
+      attributes: { ...span.attributes } as Record<
+        string,
+        string | number | boolean
+      >
+    }));
+  }
+
   /** How many socket messages of `type` the agent has handled. */
   handledMessageCountForTest(type: string): number {
     return this._handledMessageTypes.filter((handled) => handled === type)
@@ -2231,6 +2725,69 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return [...this._queuedMessageIds()];
   }
 
+  private _connectionInStream: Record<string, string[]> = {};
+  /**
+   * For each request, the connection `getCurrentAgent()` named each time a
+   * chunk of its reply was made ("none" when it named none; marked when
+   * its socket was not open).
+   */
+  connectionInStreamForTest(): Record<string, string[]> {
+    return this._connectionInStream;
+  }
+
+  private _connectionAtStore: string[] = [];
+  /**
+   * The connection `getCurrentAgent()` named each time a message of a turn
+   * was about to be stored ("none" when it named none): the turn's own
+   * context, outside the app's `onChatMessage` call.
+   */
+  connectionAtStoreForTest(): string[] {
+    return this._connectionAtStore;
+  }
+
+  protected override sanitizeMessageForPersistence(
+    message: ChatMessage
+  ): ChatMessage {
+    this._connectionAtStore.push(getCurrentAgent().connection?.id ?? "none");
+    return super.sanitizeMessageForPersistence(message);
+  }
+
+  private _frameOfRequest: Record<string, string> = {};
+  /**
+   * For each request `onChatMessage` was called for, the id of the socket
+   * message in whose handling it ran.
+   */
+  frameOfRequestForTest(): Record<string, string> {
+    return this._frameOfRequest;
+  }
+
+  private _rv2Runs = 0;
+  /** How many times the approved server tool started (`rv2Server`). */
+  rv2Runs(): number {
+    return this._rv2Runs;
+  }
+  private _failNextAfterText = false;
+  /** The next `realApprovalTool` reply streams text, then fails. */
+  failNextAfterTextForTest(): void {
+    this._failNextAfterText = true;
+  }
+  private _realModelCalls: number | undefined;
+  private _realToolRuns: number | undefined;
+  /** How many times the approved tool's `execute` ran (`serverRuns`). */
+  realToolRunsForTest(): number {
+    return this._realToolRuns ?? 0;
+  }
+  /** How many times the stand-in model was asked (`realApprovalTool`). */
+  realModelCallsForTest(): number {
+    return this._realModelCalls ?? 0;
+  }
+
+  private _lastContentSeen = "";
+  /** The messages the last `onChatMessage` call saw, as JSON. */
+  getLastContentSeenForTest(): string {
+    return this._lastContentSeen;
+  }
+
   /** The transcript each `onChatMessage` call in this isolate saw. */
   getTranscriptsSeenForTest(): string[][] {
     return this._transcriptsSeen;
@@ -2252,11 +2809,143 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     options?: OnChatMessageOptions
   ) {
     this._transcriptsSeen.push(this.messages.map((message) => message.id));
+    this._lastContentSeen = JSON.stringify(this.messages);
+    // The app as most apps are written: the real AI SDK's `streamText` over
+    // the chat's messages, with a tool the TAB runs (no `execute`) that
+    // needs the user's approval. The model is a stand-in: it calls the
+    // tool until the prompt holds the tool's result, then answers.
+    const approvalBody = options?.body as
+      | { realApprovalTool?: boolean; serverRuns?: boolean; mixed?: boolean }
+      | undefined;
+    // The app's reply holds the MODEL's text and then fails (armed by
+    // `failNextAfterTextForTest`): not a reply in which nothing ran.
+    if (approvalBody?.realApprovalTool && this._failNextAfterText) {
+      this._failNextAfterText = false;
+      return createUIMessageStreamResponse({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "start" });
+            controller.enqueue({ type: "text-start", id: "t-fail" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-fail",
+              delta: "Looking"
+            });
+            controller.enqueue({
+              type: "error",
+              errorText: "the provider failed mid-reply"
+            });
+            controller.close();
+          }
+        })
+      });
+    }
+    if (approvalBody?.realApprovalTool) {
+      // `serverRuns`: the tool has an `execute` (the SERVER runs it once
+      // approved), and the model fails when asked with its result.
+      const serverRuns = approvalBody.serverRuns === true;
+      // `mixed`: the model calls TWO tools in one reply, both needing
+      // approval: the tab's (no `execute`) and one the server runs.
+      const mixed = approvalBody.mixed === true;
+      this._realModelCalls = this._realModelCalls ?? 0;
+      const called = () => {
+        this._realModelCalls = (this._realModelCalls ?? 0) + 1;
+      };
+      const result = streamText({
+        model: approvalTestModel(called, serverRuns, mixed) as never,
+        messages: await convertToModelMessages(this.messages),
+        tools: {
+          ...(mixed && {
+            lookupAccount: tool({
+              description: "The user's account, looked up on the server",
+              inputSchema: jsonSchema({ type: "object", properties: {} }),
+              needsApproval: true,
+              execute: async () => {
+                this._realToolRuns = (this._realToolRuns ?? 0) + 1;
+                return { plan: "pro" };
+              }
+            })
+          }),
+          getUserLocation: serverRuns
+            ? tool({
+                description: "Where the user is, looked up on the server",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true,
+                execute: async () => {
+                  this._realToolRuns = (this._realToolRuns ?? 0) + 1;
+                  return { city: "Lisbon" };
+                }
+              })
+            : tool({
+                description: "Where the user is, from the browser",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true
+              })
+        }
+      });
+      return result.toUIMessageStreamResponse();
+    }
+    // An approved tool the SERVER runs, whose reply fails while the tool's
+    // first run is still going: the stream holds no result for it.
+    if ((options?.body as { rv2Server?: boolean } | undefined)?.rv2Server) {
+      this._realModelCalls = this._realModelCalls ?? 0;
+      const called = () => {
+        this._realModelCalls = (this._realModelCalls ?? 0) + 1;
+      };
+      let fail: (e: Error) => void = () => {};
+      const failed = new Promise<never>((_, reject) => {
+        fail = reject;
+      });
+      failed.catch(() => {});
+      const result = streamText({
+        model: approvalTestModel(called) as never,
+        messages: await convertToModelMessages(this.messages),
+        tools: {
+          getUserLocation: tool({
+            description: "server tool",
+            inputSchema: jsonSchema({ type: "object", properties: {} }),
+            needsApproval: true,
+            execute: async () => {
+              this._rv2Runs++;
+              if (this._rv2Runs === 1) {
+                fail(new Error("boom while the tool runs"));
+                // The reply has failed: this run never ends.
+                await new Promise(() => {});
+              }
+              return { city: "Lisbon" };
+            }
+          })
+        }
+      });
+      const reader = result.toUIMessageStream().getReader();
+      const stream = new ReadableStream({
+        async pull(controller) {
+          const next = await Promise.race([reader.read(), failed]);
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        }
+      });
+      return createUIMessageStreamResponse({ stream });
+    }
     const streamGate = this._takeStreamGate(options?.requestId);
+    // The app makes a model call through the wrapped AI SDK, as an app
+    // that uses `wrapAISDK` does.
+    if ((options?.body as { wrappedCall?: boolean } | undefined)?.wrappedCall) {
+      const sdk =
+        this.tracing === undefined
+          ? wrappedTestSDK
+          : wrappedTestSDKWith(this.tracing);
+      await sdk.generateText({
+        model: wrappedTestModel,
+        prompt: "Say hello"
+      });
+    }
     if (options?.requestId) {
       this._startedRequestIds.push(options.requestId);
       this._requestStartTimes.set(options.requestId, Date.now());
       this._requestBodies.set(options.requestId, options.body);
+      this._frameOfRequest[options.requestId] =
+        frameBeingHandled.getStore() ?? "none";
     }
 
     const body = options?.body as
@@ -2364,6 +3053,7 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     const responseGate = this._responseGate;
     if (responseGate && !responseGate.reached) await responseGate.pass();
 
+    const connectionInStream = this._connectionInStream;
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       async pull(controller) {
@@ -2418,6 +3108,18 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
             controller.enqueue(encoder.encode(`data: ${chunk}\n\n`));
           } else {
             controller.enqueue(encoder.encode(`chunk-${i} `));
+          }
+          // Who the agent says it is running for while the reply is made
+          // (where a tool of the app's would run).
+          if (options?.requestId) {
+            const current = getCurrentAgent().connection;
+            (connectionInStream[options.requestId] ??= []).push(
+              current === undefined
+                ? "none"
+                : current.readyState === WebSocket.OPEN
+                  ? current.id
+                  : `${current.id} (closed)`
+            );
           }
           if (i === 0 && streamGate) await streamGate.pass();
         }
@@ -2901,6 +3603,144 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
 export class ResponseAgent extends AIChatAgent<Env> {
   private _responseResults: ChatResponseResult[] = [];
 
+  /**
+   * Replaces this object's storage with what an ai-chat@0.12.3 root left
+   * (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedChatStorage as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedChatStorage as ReleaseDump);
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Whether work is waiting to run: an alarm whose time has come. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    return alarmIsDue(this.ctx);
+  }
+
+  /**
+   * In a sub-agent: the storage an ai-chat@0.12.3 AIChatAgent that was a
+   * sub-agent left. The three keys that say whose sub-agent this is stay
+   * its own.
+   */
+  async seedReleasedSubAgentStorageForTest(): Promise<void> {
+    await seedReleaseStorage(
+      this.ctx,
+      releasedChatSubAgentStorage as ReleaseDump,
+      {
+        keepKey: (key) =>
+          key === "cf_agents_facet_name" ||
+          key === "cf_agents_is_facet" ||
+          key === "cf_agents_parent_path"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
+  /** In a sub-agent: ends its isolate, as a deploy does. */
+  async endSubAgentIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * One step of the sub-agent shape test on this agent's sub-agent `name`;
+   * the answer as JSON. `busy` asks this root too: a sub-agent's wakes are
+   * its root's.
+   */
+  async subAgentShapeStepForTest(
+    name: string,
+    step: "seed" | "end" | "turn" | "busy" | "shape"
+  ): Promise<string> {
+    if (step === "busy") {
+      const dueWakes =
+        this.ctx.storage.sql
+          .exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM cf_agents_jobs
+             WHERE (capability LIKE 'cf:facet-wake%'
+               OR (capability = 'tasks' AND payload LIKE '%owner_path_key%'))
+               AND time <= ?`,
+            Date.now()
+          )
+          .toArray()[0]?.n ?? 0;
+      if ((await alarmIsDue(this.ctx)) || dueWakes > 0) return "true";
+    }
+    const child = await this.subAgent(ResponseAgent, name);
+    if (step === "seed") {
+      await child.seedReleasedSubAgentStorageForTest();
+      return "null";
+    }
+    if (step === "end") {
+      await child.endSubAgentIsolateForTest();
+      return "null";
+    }
+    if (step === "turn") {
+      return JSON.stringify(await child.settleOneTurnForTest());
+    }
+    if (step === "busy") {
+      return JSON.stringify(await child.workIsWaitingForTest());
+    }
+    return JSON.stringify(await child.storageShapeForTest());
+  }
+
+  /**
+   * One turn, run to its end: what the upgraded object in the shape test
+   * did when it finished the reply the release left. Says how it ended.
+   */
+  async settleOneTurnForTest(): Promise<string> {
+    const result = await this.saveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "a question" }]
+      }
+    ]);
+    return result.status;
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
+  /**
+   * As `seedReleasedStorageForTest`, with a compaction over the first
+   * exchange and a message stored in continuation chunks added in the
+   * release's own table shapes (the recorded object had neither).
+   */
+  async seedReleasedRowsForTest(): Promise<{
+    compacted: string[];
+    chunked: { id: string; content: string };
+  }> {
+    const { dump, compacted, chunked } = withSessionsExtras(
+      releasedChatStorage as ReleaseDump
+    );
+    await seedReleaseStorage(this.ctx, dump);
+    await this.ctx.storage.sync();
+    return { compacted, chunked };
+  }
+
+  /** Every row of this object's Sessions and Streams tables. */
+  async heldRowsForTest(): Promise<string> {
+    // As JSON: a row's values are not all of a type a stub returns.
+    return JSON.stringify(heldRows(this.ctx));
+  }
+
+  /** The messages a turn would read: each whole, in order. */
+  async messagesForTest(): Promise<string> {
+    return JSON.stringify(this.messages);
+  }
+
   async onChatMessage(
     _onFinish: GenerateTextOnFinishCallback<ToolSet>,
     options?: OnChatMessageOptions
@@ -3327,15 +4167,21 @@ export class LogOnlyOnErrorAgent extends AIChatAgent<Env> {
  * The carry of a release's request context writes it through the session
  * and then empties its table: wait until the table holds no row.
  */
-async function untilRequestContextCarried(sql: SqlStorage): Promise<void> {
+async function untilRequestContextCarried(
+  storage: DurableObjectStorage
+): Promise<void> {
   for (let i = 0; i < 200; i++) {
     try {
-      const rows = sql
+      const rows = storage.sql
         .exec("SELECT 1 FROM cf_ai_chat_request_context LIMIT 1")
         .toArray();
       if (rows.length === 0) return;
     } catch {
-      return; // The table is gone.
+      return; // No table.
+    }
+    // The rows stay; a mark says they were carried.
+    if (storage.kv.get("cf_ai_chat:request_context_carried") !== undefined) {
+      return;
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -3348,6 +4194,8 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
    */
   async seedReleasedAgentToolChildRowsForTest(): Promise<void> {
     const now = Date.now();
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.sql`
       CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (
         run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL,
@@ -3378,6 +4226,98 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, started_at, completed_at)
       VALUES ('released-stopped', 'req-stopped', 'aborted', ${now}, ${now})
     `;
+  }
+
+  /**
+   * `count` more settled runs that release kept, each older than the one
+   * after it and all older than the three above, with a milestone each.
+   */
+  seedOlderReleasedAgentToolRunsForTest(count: number): void {
+    const now = Date.now();
+    for (let i = 0; i < count; i++) {
+      const at = now - (count - i) * 1000;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, summary, started_at, completed_at)
+         VALUES (?, ?, 'completed', 'old', ?, ?)`,
+        `older-${i}`,
+        `req-older-${i}`,
+        at,
+        at
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_milestones (run_id, sequence, name, data_json, at)
+         VALUES (?, 0, 'found', NULL, ?)`,
+        `older-${i}`,
+        at
+      );
+    }
+  }
+
+  /** Which of `runIds` inspect as runs here, after the carry. */
+  /**
+   * Mark this object's storage as a sub-agent's (the flag its parent
+   * stores): the carry then empties the release's tables and keeps them.
+   */
+  markStoredAsSubAgentForTest(): void {
+    this.ctx.storage.kv.put("cf_agents_is_facet", true);
+  }
+
+  /**
+   * Leave this object as ai-chat 0.12 left one that served many agent-tool
+   * runs (the three of the seed and `count` older ones) and end its
+   * isolate: its next start is the first on this version.
+   */
+  async leaveReleasedAgentToolRunsForTest(
+    count: number,
+    asSubAgent: boolean
+  ): Promise<void> {
+    if (asSubAgent) this.markStoredAsSubAgentForTest();
+    this.seedReleasedAgentToolChildRowsForTest();
+    this.seedOlderReleasedAgentToolRunsForTest(count);
+    // The release's key: this version migrates only an object that has it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Which of `runIds` inspect, read only: nothing is carried by this call. */
+  async inspectableAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) found.push(runId);
+    }
+    return found;
+  }
+
+  /** The rows left in each of the release's agent-tool tables it still has. */
+  releasedAgentToolRowsLeftForTest(): Record<string, number> {
+    const sql = this.ctx.storage.sql;
+    const left: Record<string, number> = {};
+    for (const table of [
+      "cf_ai_chat_agent_tool_runs",
+      "cf_ai_chat_agent_tool_milestones"
+    ]) {
+      const there =
+        sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+      if (there) {
+        left[table] = sql.exec(`SELECT 1 FROM ${table}`).toArray().length;
+      }
+    }
+    return left;
+  }
+
+  async carriedAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    await this["_released"].carryForwardAgentToolChildRuns();
+    const carried: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) carried.push(runId);
+    }
+    return carried;
   }
 
   /**
@@ -4802,6 +5742,47 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   /**
+   * The statements that write, issued by this class's steps of the release
+   * migration over the release's four tables holding NO row, at a root or
+   * in a sub-agent (the flag a sub-agent's storage carries).
+   */
+  emptyMigrationWritesForTest(facet: boolean): string[] {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_request_context (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL DEFAULT 0)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, started_at INTEGER NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_milestones (run_id TEXT NOT NULL, sequence INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run_id, sequence))"
+    );
+    const writes: string[] = [];
+    const recording = {
+      exec: (query: string, ...bindings: unknown[]) => {
+        if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
+        }
+        return sql.exec(query, ...bindings);
+      }
+    };
+    const kv = {
+      get: (key: string) =>
+        facet && key === "cf_agents_is_facet" ? true : undefined
+    };
+    // SAFETY: the steps use `sql.exec` and `kv.get` only.
+    const storage = { sql: recording, kv } as unknown as {
+      sql: SqlStorage;
+      kv: SyncKvStorage;
+    };
+    for (const step of this._releaseMigrationSteps()) step(storage);
+    return writes;
+  }
+
+  /**
    * Leave the request context the way an earlier release did: rows in
    * `cf_ai_chat_request_context` and no session value. Reset the isolate
    * next, so the start reads them the way it does after an upgrade.
@@ -4824,11 +5805,37 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     await this.sessions
       .session()
       .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts: what tells this
+    // version the release ran here, so its storage is migrated.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** Reset this agent's isolate, as an eviction does. */
   async resetIsolateForTest(): Promise<void> {
     this.ctx.abort("test: forced reset");
+  }
+
+  /**
+   * The request context ai-chat 0.12.3 would read from its table now, with
+   * its own statement (index.ts `_restoreRequestContext`).
+   */
+  releaseRequestContextRowsForTest(): Record<string, string> {
+    return Object.fromEntries(
+      this.ctx.storage.sql
+        .exec<{
+          key: string;
+          value: string;
+        }>("select key, value from cf_ai_chat_request_context")
+        .toArray()
+        .map((row) => [row.key, row.value])
+    );
+  }
+
+  /** This version's request context cleared, as a chat clear leaves it. */
+  async clearRequestContextForTest(): Promise<void> {
+    await this.sessions
+      .session()
+      .internal_setConfig("transcript:chat:request", null);
   }
 
   /** What this isolate holds, what is stored, and whether the old table is left. */
@@ -4838,7 +5845,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     stored: string | null;
     tableLeft: boolean;
   }> {
-    await untilRequestContextCarried(this.ctx.storage.sql);
+    await untilRequestContextCarried(this.ctx.storage);
     return {
       clientTools: this._lastClientTools?.map((tool) => tool.name) ?? null,
       body: JSON.stringify(this._lastBody ?? null),
@@ -5224,6 +6231,15 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
     if (this._shouldThrow) {
       throw new Error("Simulated onChatMessage error");
     }
+    if (this._rateLimited) {
+      // A provider's rate limit, thrown out of the app's own code.
+      throw Object.assign(new Error("Too Many Requests"), {
+        name: "AI_APICallError",
+        statusCode: 429,
+        isRetryable: true,
+        responseHeaders: { "retry-after": "0" }
+      });
+    }
     return makeSSEChunkResponse([
       { type: "text-start" },
       { type: "text-delta", delta: "Success response." },
@@ -5234,6 +6250,16 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
 
   setShouldThrow(value: boolean): void {
     this._shouldThrow = value;
+  }
+
+  private _rateLimited = false;
+
+  setRateLimited(value: boolean): void {
+    this._rateLimited = value;
+  }
+
+  callCount(): number {
+    return this.onChatMessageCallCount;
   }
 
   private _onErrorSeen: string[] = [];
@@ -5455,6 +6481,11 @@ function makeDelayedSSEChunkResponse(
             await delayWithAbort(chunk.pauseMs, signal);
             continue;
           }
+          // A gate the test releases: the stream stays open until then.
+          if (chunk.gate instanceof TestGate) {
+            await chunk.gate.pass();
+            continue;
+          }
           await delayWithAbort(delayMs, signal);
           controller.enqueue(
             encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`)
@@ -5588,6 +6619,8 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     await this.sessions
       .session()
       .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** Whether the old request-context table is left, the rows in it, and the stored value. */
@@ -5596,7 +6629,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     rowsLeft: number;
     stored: string | null;
   }> {
-    await untilRequestContextCarried(this.ctx.storage.sql);
+    await untilRequestContextCarried(this.ctx.storage);
     const sql = this.ctx.storage.sql;
     const tableLeft =
       sql
@@ -6834,6 +7867,211 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 
   /**
+   * As {@link runChildRecoveredOnAShorterStreamForTest}, with what a tab
+   * is sent: the frames broadcast while the run went on, and the replay a
+   * tab connecting afterwards gets. The first turn's stream (`s1`) holds
+   * a0..a4; the recovered turn's (`s2`) holds r0, r1 when the parent
+   * re-attaches, r2 and r3 after, and is all the child keeps at the end.
+   */
+  async runChildRecoveredOnANewStreamThenReplayForTest(): Promise<{
+    status: string;
+    runId: string;
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+  }> {
+    const runId = crypto.randomUUID();
+    const line = (sequence: number, body: string) =>
+      new TextEncoder().encode(`${JSON.stringify({ sequence, body })}\n`);
+    const chunk = (text: string) =>
+      JSON.stringify({ type: "text-delta", id: "t", delta: text });
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+      _replayAgentToolRuns(connection: unknown): Promise<void>;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let tails = 0;
+    let done = false;
+    // The first turn's stream broke: the child's turn is recovered into s2.
+    let recovered = false;
+    const inspection = (): AgentToolRunInspection =>
+      ({
+        runId,
+        status: done ? "completed" : "running",
+        startedAt: Date.now(),
+        ...(done ? { summary: "ok" } : {}),
+        streamId: recovered ? "s2" : "s1"
+      }) as AgentToolRunInspection;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => inspection(),
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => inspection(),
+      getAgentToolChunks: async () =>
+        (done ? ["r0", "r1", "r2", "r3"] : ["r0", "r1"]).map(
+          (text, sequence) => ({ sequence, body: chunk(text) })
+        ),
+      tailAgentToolRun: async () => {
+        const first = ++tails === 1;
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (first) {
+              if (sent < 5) {
+                controller.enqueue(line(sent, chunk(`a${sent}`)));
+                sent++;
+                return;
+              }
+              recovered = true;
+              controller.error(
+                new Error(
+                  "ReadableStream received over RPC disconnected prematurely."
+                )
+              );
+              return;
+            }
+            if (sent < 2) {
+              controller.enqueue(line(2 + sent, chunk(`r${2 + sent}`)));
+              sent++;
+              return;
+            }
+            done = true;
+            controller.close();
+          }
+        });
+      }
+    });
+    this.events = [];
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "recovers on a new stream" },
+        inputPreview: "recovers on a new stream"
+      });
+      const live = [...this.events];
+      const replay: AgentToolEventMessage[] = [];
+      await self._replayAgentToolRuns({
+        id: "replay-capture",
+        send(body: string | ArrayBuffer | ArrayBufferView) {
+          if (typeof body !== "string") return;
+          const message = JSON.parse(body) as AgentToolEventMessage;
+          if (message.type === "agent-tool-event") replay.push(message);
+        }
+      });
+      return { status: result.status, runId, live, replay };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
+   * The child's tail breaks right after a PROGRESS frame, in one stream
+   * (`s1` throughout): a0 and a1 are stored at places 0 and 1, the progress
+   * frame took place 2 and is not stored, and the turn goes on with a2 and
+   * a3 at places 3 and 4. Returns what a tab is sent.
+   */
+  async runChildCutAfterAProgressFrameForTest(
+    /** False: the child gives its stream no name, as an adapter may. */
+    named = true
+  ): Promise<{
+    status: string;
+    runId: string;
+    live: AgentToolEventMessage[];
+  }> {
+    const runId = crypto.randomUUID();
+    const line = (sequence: number, body: string) =>
+      new TextEncoder().encode(`${JSON.stringify({ sequence, body })}\n`);
+    const chunk = (text: string) =>
+      JSON.stringify({ type: "text-delta", id: "t", delta: text });
+    const progress = JSON.stringify({
+      type: "data-agent-progress",
+      id: "p1",
+      transient: true,
+      data: { message: "working", at: 1 }
+    });
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let tails = 0;
+    let done = false;
+    const inspection = (): AgentToolRunInspection =>
+      ({
+        runId,
+        status: done ? "completed" : "running",
+        startedAt: Date.now(),
+        ...(done ? { summary: "ok" } : {}),
+        ...(named ? { streamId: "s1" } : {})
+      }) as AgentToolRunInspection;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => inspection(),
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => inspection(),
+      // The store: the progress frame's place (2) is not in it.
+      getAgentToolChunks: async () =>
+        (done
+          ? [
+              [0, "a0"],
+              [1, "a1"],
+              [3, "a2"],
+              [4, "a3"]
+            ]
+          : [
+              [0, "a0"],
+              [1, "a1"]
+            ]
+        ).map(([sequence, text]) => ({
+          sequence: sequence as number,
+          body: chunk(text as string)
+        })),
+      tailAgentToolRun: async () => {
+        const first = ++tails === 1;
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (first) {
+              if (sent < 2) {
+                controller.enqueue(line(sent, chunk(`a${sent}`)));
+                sent++;
+                return;
+              }
+              if (sent === 2) {
+                controller.enqueue(line(2, progress));
+                sent++;
+                return;
+              }
+              controller.error(
+                new Error(
+                  "ReadableStream received over RPC disconnected prematurely."
+                )
+              );
+              return;
+            }
+            if (sent < 2) {
+              controller.enqueue(line(3 + sent, chunk(`a${2 + sent}`)));
+              sent++;
+              return;
+            }
+            done = true;
+            controller.close();
+          }
+        });
+      }
+    });
+    this.events = [];
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "cut after a progress frame" },
+        inputPreview: "cut after a progress frame"
+      });
+      return { status: result.status, runId, live: [...this.events] };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
    * The child never closes the parent's tail and never sends anything
    * through it. Its run is over by the second time the parent asks.
    */
@@ -7290,9 +8528,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
         options.reattachTimeoutMs;
     }
     try {
-      await (
-        agentToolsOf(this) as { _carryForwardAgentToolRuns(): Promise<void> }
-      )._carryForwardAgentToolRuns();
+      await migrateReleasedAgentToolRunsForTest(this);
       options?.afterStartup?.();
       await runAgentToolChecksForTest(this);
     } finally {
@@ -7553,9 +8789,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
     // Startup carried the row into its task, then the user's onStart
     // threw. The job driver dispatches no job of an object whose start
     // failed, so the run's wake does not run: nothing settles, no hook.
-    await (
-      agentToolsOf(this) as { _carryForwardAgentToolRuns(): Promise<void> }
-    )._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     this.lifecycleOrder.push("on-start-error");
     const statusAfterFailedStart = this.getParentAgentToolStatusForTest(runId);
     const finishesAfterFailedStart = this.finishes.length;
@@ -7809,6 +9043,78 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 }
 
+/** Who a `ReadonlyTurnAgent` turn ran for, and whether it could write state. */
+export type ReadonlyTurnSeen = { caller: string | null; setState: string };
+
+/**
+ * Viewers (`?role=viewer`) are readonly, and each member carries who it is
+ * in its connection state. A turn waits until the test lets it go, then
+ * tries to write state.
+ */
+export class ReadonlyTurnAgent extends AIChatAgent<
+  Env,
+  { lastActor: string | null }
+> {
+  initialState = { lastActor: null };
+
+  private _gates = new Map<string, TestGate>();
+  private _seen: Record<string, ReadonlyTurnSeen> = {};
+
+  shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  onConnect(connection: Connection, ctx: { request: Request }) {
+    const url = new URL(ctx.request.url);
+    connection.setState({
+      caller: `${url.searchParams.get("user")}:${url.searchParams.get("role")}`
+    });
+  }
+
+  private _gate(requestId: string): TestGate {
+    let gate = this._gates.get(requestId);
+    if (!gate) this._gates.set(requestId, (gate = new TestGate()));
+    return gate;
+  }
+
+  async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
+    const requestId = options?.requestId ?? "";
+    await this._gate(requestId).pass();
+    const state = getCurrentAgent().connection?.state as
+      | { caller: string }
+      | null
+      | undefined;
+    const caller = state?.caller ?? null;
+    let setState = "ok";
+    try {
+      this.setState({ lastActor: caller });
+    } catch (error) {
+      setState = `blocked: ${(error as Error).message}`;
+    }
+    this._seen[requestId] = { caller, setState };
+    return new Response("done");
+  }
+
+  turnReachedForTest(requestId: string): boolean {
+    return this._gates.get(requestId)?.reached ?? false;
+  }
+
+  releaseTurnForTest(requestId: string): void {
+    this._gate(requestId).release();
+  }
+
+  seenForTest(requestId: string): ReadonlyTurnSeen | undefined {
+    return this._seen[requestId];
+  }
+
+  connectionCountForTest(): number {
+    return [...this.getConnections()].length;
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -7831,3 +9137,157 @@ export default {
     // Bring this in when we write tests for the complete email handler flow
   }
 };
+
+/** One answer of `ToolHistoryAgent`'s model: text, or one tool call. */
+export type ToolHistoryStep =
+  | { text: string }
+  | { call: { toolName: string; toolCallId: string; target: string } };
+
+/**
+ * A chat whose model answers from a script (text by default), with two
+ * server tools the model calls only when the script says so: `runAction`
+ * runs as soon as it is called, and `guardedAction` asks for approval
+ * first. `askTab` is a client tool: the tab gives its result. A tool that
+ * runs without a scripted call was called by something other than the
+ * model.
+ */
+export class ToolHistoryAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _script: ToolHistoryStep[] = [];
+  private _prompts: string[] = [];
+  private _runGate: TestGate | null = null;
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const script = this._script;
+    const prompts = this._prompts;
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: { prompt: unknown }) {
+        prompts.push(JSON.stringify(options.prompt));
+        const step = script.shift() ?? { text: "ok" };
+        const chunks =
+          "text" in step
+            ? [
+                { type: "text-start", id: "t" },
+                { type: "text-delta", id: "t", delta: step.text },
+                { type: "text-end", id: "t" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage
+                }
+              ]
+            : [
+                {
+                  type: "tool-call",
+                  toolCallId: step.call.toolCallId,
+                  toolName: step.call.toolName,
+                  input: JSON.stringify({ target: step.call.target })
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                  usage
+                }
+              ];
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const input = jsonSchema<{ target: string }>({
+      type: "object",
+      properties: { target: { type: "string" } },
+      required: ["target"]
+    });
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        runAction: tool({
+          inputSchema: input,
+          execute: async ({ target }) => {
+            await this._runGate?.pass();
+            this._runs.push(`runAction:${target}`);
+            return { done: target };
+          }
+        }),
+        guardedAction: tool({
+          inputSchema: input,
+          needsApproval: true,
+          execute: async ({ target }) => {
+            this._runs.push(`guardedAction:${target}`);
+            return { done: target };
+          }
+        }),
+        askTab: tool({ inputSchema: input })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  /** The model's next answers, in order; text "ok" once they run out. */
+  setScriptForTest(steps: ToolHistoryStep[]): void {
+    this._script.push(...steps);
+  }
+
+  /** What the model was given, one prompt (as JSON) per call. */
+  promptsForTest(): string[] {
+    return this._prompts;
+  }
+
+  /** Hold the next `runAction` run until released. */
+  holdRunActionForTest(): void {
+    this._runGate = new TestGate();
+  }
+
+  isRunActionHeldForTest(): boolean {
+    return this._runGate?.reached ?? false;
+  }
+
+  releaseRunActionForTest(): void {
+    this._runGate?.release();
+    this._runGate = null;
+  }
+
+  /** The server tools that ran, with their input. */
+  runsForTest(): string[] {
+    return this._runs;
+  }
+
+  /** The agent's own list of the chat (its window, if the chat is longer). */
+  messagesForTest(): ChatMessage[] {
+    return this.messages;
+  }
+
+  setMaxPersistedMessagesForTest(max: number): void {
+    this.maxPersistedMessages = max;
+  }
+
+  setHydrationByteBudgetForTest(bytes: number): void {
+    this.hydrationByteBudget = bytes;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
+}

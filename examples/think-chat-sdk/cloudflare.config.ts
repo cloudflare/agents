@@ -1,0 +1,45 @@
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+// Bindings to this Worker's own classes reference `worker`, not its name, so
+// that they are typed.
+const worker = defineWorker({
+  name: "think-chat-sdk-example",
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  entrypoint,
+  observability: {
+    logs: {
+      enabled: true
+    }
+  },
+  assets: {
+    notFoundHandling: "single-page-application",
+    runWorkerFirst: ["/agents/*", "/messengers/*", "/setup/*"]
+  },
+  exports: {
+    SupportAgent: exports.durableObject({
+      storage: "sqlite"
+    })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      TELEGRAM_BOT_TOKEN: bindings.secret(),
+      TELEGRAM_BOT_USERNAME: bindings.secret(),
+      TELEGRAM_WEBHOOK_SECRET_TOKEN: bindings.secret(),
+      SupportAgent: bindings.durableObject({
+        worker,
+        exportName: "SupportAgent"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
+    }
+  }
+});

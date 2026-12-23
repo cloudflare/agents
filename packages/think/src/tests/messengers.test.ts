@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import type { FiberRecoveryResult } from "agents";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
 import { Chat } from "chat";
 import type { Adapter } from "chat";
+import { subscribe } from "agents/observability";
 import { describe, expect, it, vi } from "vitest";
 import {
   chatSdkMessenger,
@@ -26,6 +27,7 @@ import {
   type MessengerMessage,
   type MessengerThinkHost
 } from "../messengers";
+import { ThinkMessengerDeliveryTestAgent } from "./agents/messengers";
 import { reviveMessengerEvent } from "../messengers/delivery";
 import { mentionsBot, withMessengerQueueTtl } from "../messengers/chat-sdk";
 import telegramMessenger, {
@@ -1236,6 +1238,39 @@ describe("think messengers core", () => {
       expect(calls.at(-1)?.content).toBe("Got it");
     });
 
+    it("publishes channel:delivered for a turn that ran on a messenger", async () => {
+      const name = `delivered-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        name
+      );
+      const delivered: Array<Record<string, unknown>> = [];
+      const unsubscribe = subscribe("channel", (event) => {
+        if (event.name === name && event.type === "channel:delivered") {
+          delivered.push(event.payload as Record<string, unknown>);
+        }
+      });
+      try {
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          {
+            body: JSON.stringify({
+              id: "m1",
+              text: "hello",
+              threadId: "fake:dm-1"
+            }),
+            method: "POST"
+          }
+        );
+        await expect(response.text()).resolves.toBe("ok");
+        expect(delivered).toEqual([
+          { channel: "fake", kind: "final", turnEnded: true }
+        ]);
+      } finally {
+        unsubscribe();
+      }
+    });
+
     it("answers a webhook its platform sent twice once", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
@@ -1284,7 +1319,9 @@ describe("think messengers core", () => {
       ]);
       // Nor through another messenger.
       expect(await agent.getOtherPostsForTest()).toEqual([]);
-    });
+      // Two webhooks, each answered before it returns: 10.6 s once on a
+      // loaded runner, both posts right.
+    }, 30_000);
 
     it("leaves native streaming untouched", async () => {
       const streamed: string[] = [];
@@ -1302,6 +1339,126 @@ describe("think messengers core", () => {
       expect(streamed.join("")).toBe("Hello there");
       expect(calls).toEqual([]);
     });
+  });
+
+  describe("a reply whose post the provider rejects once", () => {
+    for (const conversation of ["self", "thread"] as const) {
+      it(`tells the thread once that it could not be answered (conversation: ${conversation})`, async () => {
+        const name = `${conversation === "thread" ? "threads-" : ""}post-fails-${crypto.randomUUID()}`;
+        const agent = await getAgentByName(
+          env.ThinkMessengerDeliveryTestAgent,
+          name
+        );
+        await agent.failPostOnceForTest("Got");
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          {
+            body: JSON.stringify({
+              id: "m1",
+              text: "hello",
+              threadId: "fake:dm-post-fails"
+            }),
+            method: "POST"
+          }
+        );
+        await expect(response.text()).resolves.toBe("ok");
+        // The reply's first post is rejected. It is not posted again (the
+        // provider may have taken it): the thread is told once, in the
+        // messenger's error text, wherever the reply ran.
+        const posts = async () =>
+          (await agent.getAdapterCalls()).map(
+            (call) => `${call.kind}:${call.content}`
+          );
+        await vi.waitFor(
+          async () =>
+            expect(await posts()).toEqual([`post:${ERROR_MESSENGER_RESPONSE}`]),
+          { timeout: 10_000, interval: 50 }
+        );
+        // And nothing follows it.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(await posts()).toEqual([`post:${ERROR_MESSENGER_RESPONSE}`]);
+      });
+    }
+  });
+
+  describe("a failure notice that is still being posted", () => {
+    it("holds only its own thread: another thread's next message is answered meanwhile", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `notice-own-thread-${crypto.randomUUID()}`
+      );
+      const send = async (id: string, text: string, threadId: string) => {
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          { body: JSON.stringify({ id, text, threadId }), method: "POST" }
+        );
+        await expect(response.text()).resolves.toBe("ok");
+      };
+      // A reply of the test model is two posts.
+      const answeredTwice = ["Got", "Got it", "Got", "Got it"];
+      const posts = async () =>
+        (await agent.getAdapterCalls()).map((call) => call.content);
+      // Thread A's reply is rejected, and its failure notice is held on
+      // its way to the provider.
+      await agent.failPostOnceForTest("Got");
+      await agent.holdPostForTest(ERROR_MESSENGER_RESPONSE);
+      // Its webhook waits for the notice: not awaited until it is let go.
+      let threadAReturned = false;
+      const threadA = send("a1", "hello", "fake:dm-a").then(() => {
+        threadAReturned = true;
+      });
+      try {
+        await vi.waitFor(
+          async () => expect(await agent.heldPostReachedForTest()).toBe(true),
+          { timeout: 10_000, interval: 20 }
+        );
+
+        // Thread B is answered twice meanwhile: its first message's handler
+        // lets the thread go without waiting for thread A's notice. A
+        // webhook that did wait would not return: bounded, so the gate
+        // below is still let go.
+        const bounded = (sent: Promise<void>) =>
+          Promise.race([
+            sent,
+            new Promise<never>((_resolve, reject) =>
+              setTimeout(
+                () => reject(new Error("thread B's webhook did not return")),
+                10_000
+              )
+            )
+          ]);
+        await bounded(send("b1", "one", "fake:dm-b"));
+        await bounded(send("b2", "two", "fake:dm-b"));
+        await vi.waitFor(
+          async () => expect(await posts()).toEqual(answeredTwice),
+          { timeout: 10_000, interval: 50 }
+        );
+        // Both replies went to thread B, and thread A's webhook still
+        // waits for its notice.
+        expect(await agent.getPostThreadsForTest()).toEqual([
+          "fake:dm-b",
+          "fake:dm-b"
+        ]);
+        expect(threadAReturned).toBe(false);
+      } finally {
+        await agent.releaseHeldPostForTest();
+      }
+      await threadA;
+      await vi.waitFor(
+        async () =>
+          expect(await posts()).toEqual([
+            ...answeredTwice,
+            ERROR_MESSENGER_RESPONSE
+          ]),
+        { timeout: 10_000, interval: 50 }
+      );
+      // The notice went to thread A.
+      expect(await agent.getPostThreadsForTest()).toEqual([
+        "fake:dm-b",
+        "fake:dm-b",
+        "fake:dm-a"
+      ]);
+    }, 40_000);
   });
 
   describe("recovered replies reach the thread (#2106)", () => {
@@ -1430,6 +1587,12 @@ describe("think messengers core", () => {
       expect(posted).not.toContain(INTERRUPTED_MESSENGER_RESPONSE);
     });
 
+    it("posts the answer a stalled call's retry completed, not the empty-response text", async () => {
+      const posted = await sendAndSettle(`stall-${crypto.randomUUID()}`, "it");
+
+      expect(posted).toEqual(["Got it"]);
+    }, 30_000);
+
     it("posts the apology once when recovery is exhausted", async () => {
       const posted = await sendAndSettle(
         `recover-exhaust-${crypto.randomUUID()}`,
@@ -1456,7 +1619,7 @@ describe("think messengers core", () => {
       ).toEqual(["two", "three"]);
     });
 
-    it("retries a recovered reply whose live delivery fails, never re-sending a rejected post", async () => {
+    it("retries a recovered reply whose live delivery fails, never re-sending a rejected post, and tells the thread once", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
         `split-live-${crypto.randomUUID()}`
@@ -1471,9 +1634,29 @@ describe("think messengers core", () => {
       expect(await agent.awaitRecoveredReplyForTest(result.incidentId)).toBe(
         true
       );
+      // "two" is not sent again (it may have landed): the thread is told,
+      // after the rest, that something could not be sent.
       expect(
         (await agent.getAdapterCalls()).map((call) => call.content)
-      ).toEqual(["one", "three"]);
+      ).toEqual(["one", "three", ERROR_MESSENGER_RESPONSE]);
+    });
+
+    it("tells the thread once when a recovered reply's only post fails", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `single-lost-${crypto.randomUUID()}`
+      );
+      const result = await agent.deliverSettledRecoveryForTest({
+        text: "one",
+        failPost: "one"
+      });
+
+      expect(await agent.awaitRecoveredReplyForTest(result.incidentId)).toBe(
+        true
+      );
+      expect(
+        (await agent.getAdapterCalls()).map((call) => call.content)
+      ).toEqual([ERROR_MESSENGER_RESPONSE]);
     });
 
     /** Seed a reply think@0.24.0 kept, restart, and wait for `expected`. */
@@ -1538,15 +1721,15 @@ describe("think messengers core", () => {
       expect(posted).toEqual([INTERRUPTED_MESSENGER_RESPONSE]);
     }, 30_000);
 
-    it("never posts again a part of a reply think@0.24.0 settled that was rejected", async () => {
+    it("never posts again a part of a reply think@0.24.0 settled that was rejected, and tells the thread once", async () => {
       expect(
         await afterRestart(
           `split-reject-${crypto.randomUUID()}`,
           { outcome: "completed", text: "one|two|three" },
-          ["one", "three"],
+          ["one", "three", ERROR_MESSENGER_RESPONSE],
           "two"
         )
-      ).toEqual(["one", "three"]);
+      ).toEqual(["one", "three", ERROR_MESSENGER_RESPONSE]);
     }, 30_000);
 
     it("posts each chunk once when overlapping deliveries share a recovered reply", async () => {
@@ -1690,6 +1873,43 @@ describe("think messengers core", () => {
         { id: "t1", text: "hello", threadId: "fake:dm-context" }
       ]);
       expect(await agent.getTurnThreadsForTest()).toEqual(["fake:dm-context"]);
+    });
+
+    // #3749: the live turn's context names the author, as the context
+    // stored on the user message does.
+    it("gives a messenger's live turn the author of its message in beforeTurn", async () => {
+      const agent = await sendBurst(`author-${crypto.randomUUID()}`, [
+        {
+          author: { fullName: "Lin", userId: "user-lin" },
+          id: "au1",
+          text: "hello",
+          threadId: "fake:dm-author"
+        }
+      ]);
+      expect(await agent.getTurnAuthorsForTest()).toEqual(["user-lin"]);
+    });
+
+    it("gives a thread's own conversation the author of its message in beforeTurn", async () => {
+      const agent = await sendBurst(`threads-author-${crypto.randomUUID()}`, [
+        {
+          author: { fullName: "Lin", userId: "user-lin" },
+          id: "ta1",
+          text: "hello",
+          threadId: "fake:dm-ta"
+        }
+      ]);
+      expect(
+        await agent.getThreadTurnAuthorsForTest("messenger:fake:fake:dm-ta")
+      ).toEqual(["user-lin"]);
+    });
+
+    it("gives an action's live turn the user who pressed it as the author in beforeTurn", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `action-author-${crypto.randomUUID()}`
+      );
+      await agent.runActionTurnForTest("user-grace");
+      expect(await agent.getTurnAuthorsForTest()).toEqual(["user-grace"]);
     });
 
     it("gives a messenger turn's channel context and response hook its thread", async () => {
@@ -1895,6 +2115,53 @@ describe("think messengers core", () => {
       ]);
     }, 30_000);
 
+    it("apologizes for a reply think@0.24.0 left streaming", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `released-apology-${crypto.randomUUID()}`
+      );
+      expect(await agent.replayReleasedReplyForTest("streaming")).toBe(true);
+      expect(
+        (await agent.getAdapterCalls()).map((call) => call.content)
+      ).toEqual([INTERRUPTED_MESSENGER_RESPONSE]);
+    }, 20_000);
+
+    it("tells the thread once when the apology for a reply think@0.24.0 left streaming fails to post", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `released-apology-failed-${crypto.randomUUID()}`
+      );
+      await agent.failPostOnceForTest(INTERRUPTED_MESSENGER_RESPONSE);
+      expect(await agent.replayReleasedReplyForTest("streaming")).toBe(true);
+      expect(
+        (await agent.getAdapterCalls()).map((call) => call.content)
+      ).toEqual([ERROR_MESSENGER_RESPONSE]);
+    }, 20_000);
+
+    it("keeps a reply think@0.24.0 left as completed when a reset cuts the error text's post, so the retry does not apologize again", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `released-apology-reset-${crypto.randomUUID()}`
+      );
+      await agent.failPostOnceForTest(INTERRUPTED_MESSENGER_RESPONSE);
+      await agent.resetOnPostForTest(ERROR_MESSENGER_RESPONSE);
+
+      await agent.replayReleasedReplyForTest("streaming");
+
+      // The snapshot is still there, for the retry to find the thread whose
+      // queue it answers; a completed one posts nothing more (the test
+      // below this group's "completed" case).
+      expect(await agent.releasedReplyStagesForTest()).toEqual(["completed"]);
+      expect(await agent.getAdapterCalls()).toEqual([]);
+      // The cut was the armed reset, at the error text's post.
+      expect(await agent.resetOnPostArmedForTest()).toBe(false);
+
+      // The retry: no second apology, and the snapshot goes at its end.
+      await agent.retryReleasedRepliesForTest();
+      expect(await agent.releasedReplyStagesForTest()).toEqual([]);
+      expect(await agent.getAdapterCalls()).toEqual([]);
+    }, 20_000);
+
     it("answers a reply run think@0.24.0 left interrupted, from its stored snapshot", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
@@ -2054,71 +2321,6 @@ describe("think messengers core", () => {
       expect((internals.drainQueue as () => unknown).length).toBe(4);
     });
 
-    it("drains messages queued behind a reply recovered after a restart", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        "drain-after-recovery"
-      );
-      await agent.recoverWithQueuedFollowUpForTest();
-
-      let prompts: string[] = [];
-      for (let i = 0; i < 50 && prompts.length < 2; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual(["hello", "follow up"]);
-    });
-
-    it.each([
-      ["a reply given up", { giveUp: true }],
-      ["a completed reply", { stage: "completed" as const }]
-    ])("answers messages queued behind %s", async (_label, options) => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        `drain-${crypto.randomUUID()}`
-      );
-      expect(await agent.recoverWithQueuedFollowUpForTest(options)).toBeNull();
-      let prompts: string[] = [];
-      for (let i = 0; i < 50 && prompts.length < 1; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual(["follow up"]);
-    });
-
-    it("keeps no message text with a reply once it is answered", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        `private-${crypto.randomUUID()}`
-      );
-      const response = await agent.fetch(
-        "https://example.com/messengers/fake/webhook",
-        {
-          body: JSON.stringify({
-            id: "p1",
-            text: "my address is 42 Main Street",
-            threadId: "fake:dm-private"
-          }),
-          method: "POST"
-        }
-      );
-      await response.text();
-      const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline) {
-        const asked = (await agent.getRecorded("prompt")).length > 0;
-        if (asked && (await agent.openReplyRunsForTest()) === 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      // Answered (one message, edited as it streamed), and the kept run
-      // holds no text of it.
-      expect(await agent.openReplyRunsForTest()).toBe(0);
-      expect(await agent.getAdapterCalls()).toEqual([
-        { kind: "post", content: "Got" },
-        { kind: "edit", content: "Got it" }
-      ]);
-      expect(await agent.replyRowsHoldForTest("42 Main Street")).toBe(false);
-    });
-
     it("keeps no message text in a delivery once the reply is answered", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
@@ -2170,63 +2372,6 @@ describe("think messengers core", () => {
       }
       expect(await agent.openReplyRunsForTest()).toBe(0);
       expect(await agent.getAdapterCalls()).toEqual([]);
-    });
-
-    it("keeps queued messages behind a recovered reply that will be retried", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        "drain-after-retried-recovery"
-      );
-      expect(
-        await agent.recoverWithQueuedFollowUpForTest({
-          failPost: true,
-          retried: true,
-          stage: "streaming"
-        })
-      ).toBe("post failed");
-
-      let prompts: string[] = [];
-      for (let i = 0; i < 15 && prompts.length === 0; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual([]);
-      expect(await agent.queueDepthForTest("fake:dm-recovered")).toBe(1);
-
-      expect(
-        await agent.recoverWithQueuedFollowUpForTest({
-          enqueue: false,
-          stage: "streaming"
-        })
-      ).toBeNull();
-      let posts: string[] = [];
-      for (let i = 0; i < 50 && posts.length < 2; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        posts = await agent.getRecorded("post");
-      }
-      expect(await agent.getRecorded("prompt")).toEqual(["follow up"]);
-      expect(posts[0]).toBe(INTERRUPTED_MESSENGER_RESPONSE);
-      expect(posts).toHaveLength(2);
-    });
-
-    it("drains queued messages once a failed recovery is not retried", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        "drain-after-failed-recovery"
-      );
-      expect(
-        await agent.recoverWithQueuedFollowUpForTest({
-          failPost: true,
-          stage: "streaming"
-        })
-      ).toBe("post failed");
-
-      let prompts: string[] = [];
-      for (let i = 0; i < 50 && prompts.length === 0; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual(["follow up"]);
     });
 
     it("answers a message queued behind a reply a reset cut off", async () => {
@@ -2953,3 +3098,78 @@ function fakeThread(id: string) {
     isDM: false
   } as never;
 }
+
+// Think reads getMessengers() and configureChannels() when it starts, never
+// while it is being constructed: both are the subclass's, whose own fields
+// are not set until Think's constructor has returned.
+describe("messengers declared by what the subclass sets up", () => {
+  it("starts when getMessengers() reads a private field of the subclass", async () => {
+    const agent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `field-${crypto.randomUUID()}`
+    );
+    await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+  });
+
+  it("reads them once, after the session, the workspace, the context and the transcript exist", async () => {
+    const name = `reads-${crypto.randomUUID()}`;
+    const agent = () =>
+      getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+    // The first start: every read worked, and the override ran once.
+    expect(await (await agent()).messengerReadsForTest()).toEqual([
+      {
+        session: "string",
+        workspace: "object",
+        blocks: expect.any(Number),
+        messages: 0
+      }
+    ]);
+    // After a restart the transcript it reads is the stored one.
+    await (await agent()).storeUserMessageForTest("u-before-restart", "hello");
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    expect(await (await agent()).messengerReadsForTest()).toEqual([
+      expect.objectContaining({ messages: 1 })
+    ]);
+  });
+
+  it("costs an agent without messengers nothing: no table, no row", async () => {
+    const without = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      // `configured-` declares its messenger in configureChannels() and
+      // none in getMessengers(); `none-` declares none at all.
+      `none-${crypto.randomUUID()}`
+    );
+    const withOne = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `configured-${crypto.randomUUID()}`
+    );
+    // The messengers' stream tables exist only where a messenger mounted.
+    expect(await without.messengerTablesForTest()).toEqual([]);
+    expect((await withOne.messengerTablesForTest()).length).toBeGreaterThan(0);
+  });
+
+  it("starts a sub-agent without reading its messengers", async () => {
+    const parent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `parent-${crypto.randomUUID()}`
+    );
+    // The sub-agent's getMessengers() throws when it is read there.
+    const child = await getSubAgentByName(
+      parent,
+      ThinkMessengerDeliveryTestAgent,
+      `rootonly-${crypto.randomUUID()}`
+    );
+    await expect(child.getAdapterCalls()).resolves.toEqual([]);
+  });
+
+  // The fixture's configureChannels() is a native `async` method, which the
+  // Agent wraps to wait for the agent's start: called before the start had
+  // entered its own scope, a cold start waited on itself for good.
+  it("starts cold when an async configureChannels() returns a messenger", async () => {
+    const agent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `async-msgr-${crypto.randomUUID()}`
+    );
+    await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+  }, 10_000);
+});

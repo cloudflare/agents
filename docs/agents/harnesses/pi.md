@@ -14,7 +14,7 @@ Pi owns everything about a run: the transcript, the inbox of steers and follow-u
 npm install agents @earendil-works/pi-durable @earendil-works/pi-ai @earendil-works/pi-schema @earendil-works/chord
 ```
 
-The four Pi packages are optional peer dependencies of `agents`, at `~1.7.0`. pi-durable is experimental, and its API can change in minor releases, so `agents` supports one Pi minor at a time. A new Pi minor can also store conversations in formats the previous one cannot read: after a conversation runs on Pi 1.6, rolling your Worker back to an `agents` version on Pi 1.5 blocks its tool calls and model requests, as Pi 1.6 stores them in versions Pi 1.5 does not run. Roll forward to fix a bad deploy instead. The examples use Workers AI through the `AI` binding. To configure the binding and choose other models, refer to [Models for pi-ai](../models-pi-ai.md).
+The four Pi packages are optional peer dependencies of `agents`, at `~1.11.0`: install Pi 1.11, all four at the same version. pi-durable is experimental, and its API can change in minor releases, so `agents` lists each Pi minor it is tested with, at most two at a time. A new Pi minor can also store conversations in formats the previous one cannot read, so moving from it back to an older Pi is unsafe, whether you downgrade Pi itself or roll back `agents`: after a conversation runs on Pi 1.6, rolling your Worker back to Pi 1.5 blocks its tool calls and model requests, as Pi 1.6 stores them in versions Pi 1.5 does not run. Pi 1.8 also migrates the session store when it opens, and an earlier Pi refuses to open a migrated store. Pi 1.9 saves each conversation's live status (the `pi.live` document) at a newer version, which Pi 1.8 refuses to read. Pi 1.10 runs tool calls at a newer version, so a tool call still running when you roll back to Pi 1.9 stays blocked. Roll forward to fix a bad deploy instead. The examples use Workers AI through the `AI` binding. To configure the binding and choose other models, refer to [Models for pi-ai](../models-pi-ai.md).
 
 ## Create the harness
 
@@ -33,12 +33,12 @@ export class Assistant extends DurableObject<Env> {
   registry = createRegistry();
 
   harness = new PiHarness({
-    harness: ({ storage, context, onWake }) => {
+    harness: ({ storage, context, instrument }) => {
       const models = createModels();
       models.setProvider(this.ai.provider);
       return Harness.open(
         storage,
-        { models, registry: this.registry, onWake },
+        instrument({ models, registry: this.registry }),
         context
       );
     },
@@ -56,12 +56,13 @@ export class Assistant extends DurableObject<Env> {
 }
 ```
 
-`PiHarness` is a Lifecycle capability, so it runs on a plain Durable Object. `Lifecycle.install(this)` gives the object its startup, alarms and job queue, and `.use(this.harness)` installs the harness on it. The object needs a SQLite migration in your Wrangler configuration, like any Durable Object that uses SQLite storage. To use it from an `Agent`, which already has a lifecycle, call `this.lifecycle.use(this.harness)` in the constructor instead.
+`PiHarness` is a Lifecycle capability, so it runs on a plain Durable Object. `Lifecycle.install(this)` gives the object its startup, alarms and job queue, and `.use(this.harness)` installs the harness on it. The object needs a SQLite export (`exports.durableObject({ storage: "sqlite" })`) in your `cloudflare.config.ts`, like any Durable Object that uses SQLite storage. To use it from an `Agent`, which already has a lifecycle, call `this.lifecycle.use(this.harness)` in the constructor instead.
 
-| Option     | What it is                                                                                                                                                                                                                                                                                                                          |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `harness`  | Required. Receives `{ storage, context, onWake }` and returns Pi's `Harness`, usually from `Harness.open`. Pass `onWake` to `Harness.open`, so the object can hibernate while Pi's tasks sleep (see [How recovery works](#how-recovery-works)). Models, the registry, `settings`, `env` and `onReport` are all yours to build here. |
-| `defaults` | What a new session starts with: `model`, a pi-ai `Model` such as `ai("@cf/…")`, `thinkingLevel`, and `maxTurns`, the most tool rounds one run takes before it ends unanswered (`turn_limit`). Without a model, a session's prompts end unanswered (`no_model`) until one is set.                                                    |
+| Option     | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `harness`  | Required. Receives `{ storage, context, instrument, onWake }` and returns Pi's `Harness`, usually from `Harness.open`. Pass the options through `instrument`, which adds what the harness needs: `onWake`, so the object can hibernate while Pi's tasks sleep (see [How recovery works](#how-recovery-works)), and with `tracing`, tracing's telemetry and extension. Passing `onWake` to `Harness.open` yourself also works, without tracing. Models, the registry, `settings`, `env` and `onReport` are all yours to build here. |
+| `defaults` | What a new session starts with: `model`, a pi-ai `Model` such as `ai("@cf/…")`, `thinkingLevel`, and `maxTurns`, the most tool rounds one run takes before it ends unanswered (`turn_limit`). Without a model, a session's prompts end unanswered (`no_model`) until one is set.                                                                                                                                                                                                                                                   |
+| `tracing`  | Experimental. Traces Pi's runs as OpenTelemetry spans. Refer to [Trace runs](#trace-runs).                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 Create the registry per object, as the `registry` field above does, not at module scope: Pi keeps every `Harness` subscribed to its registry until the `Harness` closes, and an evicted object never closes it.
 
@@ -118,13 +119,13 @@ Pi's extensions can do more: hooks on model requests and tool calls (`hook(ToolT
 
 ### Skills
 
-`skills(sources)` turns `agents/skills` sources (refer to [Agent Skills](../../think/index.md#agent-skills)) into a Pi extension named `agents.skills`. It has two tools, `activate_skill` and `read_skill_resource`, and a `skills` section that lists the skills. Sources can read skills from a Computer Workspace (`workspace()`), an R2 bucket (`r2()`), or code (`manifest()`). Install it in the factory, since it reads the sources:
+`skills(sources)` turns `agents/skills` sources (refer to [Agent Skills](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#agent-skills)) into a Pi extension named `agents.skills`. It has two tools, `activate_skill` and `read_skill_resource`, and a `skills` section that lists the skills. Sources can read skills from a Computer Workspace (`workspace()`), an R2 bucket (`r2()`), or code (`manifest()`). Install it in the factory, since it reads the sources:
 
 ```ts
 import { skills } from "agents/harness/pi";
 import * as agentSkills from "agents/skills";
 
-harness: async ({ storage, context, onWake }) => {
+harness: async ({ storage, context, instrument }) => {
   this.registry.install(
     await skills([
       agentSkills.workspace(workspace), // /workspace/.agents/skills
@@ -133,13 +134,13 @@ harness: async ({ storage, context, onWake }) => {
   );
   return Harness.open(
     storage,
-    { models, registry: this.registry, onWake },
+    instrument({ models, registry: this.registry }),
     context
   );
 };
 ```
 
-The sources are read once, when the factory builds the extension. The tools and their output match `@cloudflare/think`, so a skill behaves the same in both.
+The sources are read once, when the factory builds the extension. The tools and their output match `@cloudflare/think`, so a skill behaves the same in both. In Pi's code mode, a script's result lists each call to them by its `{ name }` or `{ name?, path }`.
 
 ### Browser
 
@@ -151,7 +152,7 @@ import { browserTool } from "agents/browser/pi";
 
 readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
 
-harness: async ({ storage, context, onWake }) => {
+harness: async ({ storage, context, instrument }) => {
   this.registry.install({
     name: "browser",
     tools: [
@@ -160,7 +161,7 @@ harness: async ({ storage, context, onWake }) => {
   });
   return Harness.open(
     storage,
-    { models, registry: this.registry, onWake },
+    instrument({ models, registry: this.registry }),
     context
   );
 };
@@ -183,6 +184,7 @@ const session = await this.harness.sessions.create();
 await session.setModel(this.ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"));
 
 // Durable once it returns; the same operation id twice is one submission.
+// Pi refuses an empty id, or one with a lone surrogate or NUL.
 const receipt = await session.submit("Summarize the latest report", {
   operationId: "report-summary-42"
 });
@@ -196,7 +198,7 @@ const result = await session.wait(receipt.operationId);
 | `wait(operationId, signal?)`                                                 | The operation's result once Pi settles it. Aborting `signal` stops only the wait, not the work.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `steer(input)`                                                               | `submit` with `whenBusy: "steer"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `continue({ operationId, notify })`                                          | Starts a run on the transcript as it is, without a new message, for example after a run ended unanswered. Only an idle session takes one: a busy one rejects with Pi's `ConversationBusy`. Inputs kept behind a failed run or an abort join it. A transcript that ends in an answer has nothing to continue: the operation settles `unanswered` with reason `nothing_to_answer`. `notify` works as it does on `submit`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `abort(operationId?)`                                                        | Withdraws a queued operation, or with no id, stops everything running in the session and withdraws its queued inputs, apart from those submitted with `onAbort: "keep"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `abort(operationId?)`                                                        | Withdraws a queued operation and resolves `false` if it had already settled. If the operation had already joined the running work, that run is aborted as with no id, and it resolves `true` without listing what that withdrew. With no id, stops everything running in the session, withdraws its queued inputs apart from those submitted with `onAbort: "keep"`, and resolves once the session is idle with `{ withdrawn }`: each withdrawn input's `session`, `operationId`, `input`, `whenBusy` and `entry`, so you can hand them back to their senders. Pi decides them in the same commit that stops the run, so none submitted meanwhile is missed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `pending()`                                                                  | Operations Pi has not settled yet: queued, or part of the running work.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `messages()`                                                                 | Pi's transcript entries since the newest reset.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `watch(window?)`                                                             | Pi's view of the session: the newest transcript entries, and the session's live state, such as the answer being streamed, running tools, and why the last run ended without an answer. Each change carries Pi's operations, for a client that forwards them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -436,15 +438,14 @@ When the child's input settles, Pi delivers the settled record to the call in th
 A run fails with `model_error` when the model errors and Pi does not retry or the error outlasts its retries, with `no_model` when the session has no usable model, and with `turn_limit` when it reaches `defaults.maxTurns` (after that round's tools ran). Its own operation settles `unanswered` with that reason; to answer it once the cause is fixed, call `session.continue()`. Pi's `settings.afterFailedRun` decides what happens to the inputs queued behind it. Refer to [Failures and Recovery](https://github.com/earendil-works/pi/tree/main/packages/durable#failures-and-recovery) in the pi-durable README for what each value does. Set it in the factory:
 
 ```ts
-harness: ({ storage, context, onWake }) =>
+harness: ({ storage, context, instrument }) =>
   Harness.open(
     storage,
-    {
+    instrument({
       models,
       registry: this.registry,
-      onWake,
       settings: { afterFailedRun: "withdraw" }
-    },
+    }),
     context
   );
 ```
@@ -457,9 +458,51 @@ harness: ({ storage, context, onWake }) =>
 
 With `keep`, the kept inputs are not work to Pi: its `wake()` counts tasks, not queued inputs. The wake job completes, and the object can hibernate until the next `submit()` or `reset()`. Pass a `signal` to `wait()` if a caller should not wait that long. To withdraw a kept input, call `abort(operationId)`, which settles it `unanswered` with reason `aborted`. `session.abort()` with no id stops the whole session, which withdraws every kept input too, apart from those submitted with `onAbort: "keep"`.
 
+## Trace runs
+
+For the Worker binding and dashboard setup, see [Trace your first agent turn](../getting-started-with-tracing.md).
+
+Set `tracing` to send Pi's runs to an OpenTelemetry backend as [GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), and pass the factory's options through `instrument`:
+
+```ts
+harness = new PiHarness({
+  harness: ({ storage, context, instrument }) =>
+    Harness.open(
+      storage,
+      instrument({ models, registry: this.registry }),
+      context
+    ),
+  defaults: { model },
+  tracing: { exporter: this.env.OTLP }
+});
+```
+
+`exporter` is required: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` from `agents/observability/pi` in tests. If `tracing` is set but the factory does not use `instrument`, nothing is traced, and the harness logs a warning. Pi's tracing options are unchanged by the AI SDK tracing migration; refer to [Migrating AI SDK tracing to the OTLP binding](../migration-to-otlp-tracing-pi.md).
+
+Each run is one `invoke_agent` span, with a `chat` span for each model request and an `execute_tool` span for each tool call. A subagent's run nests under the tool call that started it. A run that the object's eviction or a crash interrupts keeps its trace: the object that resumes it continues the same spans. Token usage and cost are on the `chat` spans. The harness sends spans in the background and flushes them as each step of its job ends, so you do not call `flush()`.
+
+Agent spans are in their own trace, separate from the Worker's. With [Workers tracing](https://developers.cloudflare.com/workers/observability/traces/) on, each agent span also has an anchor span in the Worker's trace, with the same name and a span link to the agent span. What the runtime records while that work runs, such as the provider `fetch` under a `chat` anchor or a tool's binding calls under its `execute_tool` anchor, nests under the anchor. Anchors carry no `gen_ai.*` attributes and no content. A run can continue in another invocation after an eviction, so each step of a run has its own `invoke_agent` anchor in the trace of the invocation that ran it. On a runtime without span links, there are no anchors.
+
+The agent's name in traces (`gen_ai.agent.name`) is the object's class name. Set the harness's `agentName` option to name it yourself, for example `agentName: "support"`. A subagent is named after the tool that started it. Name a kind of agent, never an ID or a title your customers choose, since observability backends group runs by the name.
+
+The harness fills in these from the object, and `tracing` can override each:
+
+| Option           | Default                                                                                                                                              |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agentId`        | The object's name, as `gen_ai.agent.id`.                                                                                                             |
+| `conversationId` | Pi's session ID for each conversation, so each session of the object has its own. Refer to [Conversation IDs](../observability.md#conversation-ids). |
+
+A subagent's run nests under the tool call that started it, or under the tool call that created the task that sent it its input, so a subagent that a background task messages after the call returned is still that call's subagent.
+
+Pi records all content by default. To keep only metadata, set `tracing: { exporter: this.env.OTLP, content: false }`. To exclude individual categories, set `messages`, `systemInstructions`, `tools` (full definitions), `toolCalls` (arguments and results), or `errors` to `false`. Each accepts a boolean or a function evaluated when recording. Category settings override `content`. Tool names, usage, timings, and status remain available. If a span is too large, Pi reduces definitions to tool names and drops messages from the middle of the history. Refer to [Pi tracing](../observability.md#pi-tracing) for all options.
+
+Spans get their timings, usage and status from Pi's telemetry, and their content from a Pi extension named `agents.tracing`, which `instrument` adds last, after your extensions, so it records requests as they were sent. It is added to `settings.extensions` too, when you set that list. A conversation that selects its own extensions (an `extensions` array in its agent state) must list `agents.tracing`, or its spans have no content. Do not give an extension of yours that name: tracing's replaces it.
+
+To trace a Pi `Harness` you open without `PiHarness`, refer to [Pi tracing](../observability.md#pi-tracing).
+
 ## How recovery works
 
-The harness schedules one lifecycle job, driven by Pi's `wake()`. While Pi has work running, the job waits on it and refreshes itself as a heartbeat. While Pi's tasks sleep, such as a retry backoff, the job is due when the first one wakes. Pi says when through the `onWake` the factory passes to `Harness.open`, and sets no in-memory timer of its own, so the object can hibernate until then. A task that sleeps while other work runs, such as a compaction retry during a generation, is resumed from the job's wait when it is due. Without `onWake` the harness still works, but Pi's timer keeps the object in memory, and billed, while a task sleeps, and the harness logs a warning. When Pi has nothing to do, the job completes. That includes a tool parked on a signal with no deadline: nothing is due, so no alarm is set, and the object sleeps until your code delivers the signal with `harness.signal()`, which opens Pi again, schedules the wake and resumes the call. If the object is evicted or crashes, the job is still due, so its alarm restarts the object. Pi reopens its stored state and resumes the session's work: a replay-safe tool call runs again, and an unsafe one is reported to the model as interrupted. A model request cut off mid-answer is not sent again at once: it counts as a failed attempt under `settings.retry`, and the next attempt waits out the backoff. With no retry left, the operation ends unanswered with reason `interrupted`.
+The harness schedules one lifecycle job, driven by Pi's `wake()`. While Pi has work running, the job waits on it and refreshes itself as a heartbeat. While Pi's tasks sleep, such as a retry backoff, the job is due when the first one wakes. Pi says when through the `onWake` that `instrument` adds to the factory's options, and sets no in-memory timer of its own, so the object can hibernate until then. A task that sleeps while other work runs, such as a compaction retry during a generation, is resumed from the job's wait when it is due. Without `onWake` (a factory that neither uses `instrument` nor passes `onWake`) the harness still works, but Pi's timer keeps the object in memory, and billed, while a task sleeps, and the harness logs a warning. When Pi has nothing to do, the job completes. That includes a tool parked on a signal with no deadline: nothing is due, so no alarm is set, and the object sleeps until your code delivers the signal with `harness.signal()`, which opens Pi again, schedules the wake and resumes the call. If the object is evicted or crashes, the job is still due, so its alarm restarts the object. Pi reopens its stored state and resumes the session's work: a replay-safe tool call runs again, and an unsafe one is reported to the model as interrupted. A model request cut off mid-answer is not sent again at once: it counts as a failed attempt under `settings.retry`, and the next attempt waits out the backoff. With no retry left, the operation ends unanswered with reason `interrupted`.
 
 Pi shows a streaming answer and running tool output at once, but stores them in batches: with the next change that depends on them, such as the end of the answer, and at the latest after `settings.progress.persistWithinMs` (default 1,000 ms). A crash mid-stream loses up to that much of the stream, and a generation cut off before its first store leaves no partial answer in the transcript. To store every update instead, at the cost of a storage write each, set `settings: { progress: { persistWithinMs: 0 } }` in the factory's `Harness.open`.
 

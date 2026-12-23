@@ -75,7 +75,8 @@ sub-agent management, `onBeforeSubAgent`, `addMcpServer()`, `setState()`, and
 
 ```typescript
 import { callable } from "agents";
-import { Think, Workspace } from "@cloudflare/think";
+import { Think } from "@cloudflare/think";
+import { Workspace } from "@cloudflare/computer";
 import { nanoid } from "nanoid";
 import { MyAssistant } from "./agents/my-assistant/agent";
 
@@ -259,8 +260,8 @@ export default {
 
 The example intentionally does not fall back to `routeAgentRequest()`. That
 would let a client address `/agents/assistant-directory/<login>` or a chat by id
-without passing the authenticated `/chat*` gate. `wrangler.jsonc` routes only
-`/auth/*`, `/chat`, and `/chat/*` to the Worker with `run_worker_first`.
+without passing the authenticated `/chat*` gate. `cloudflare.config.ts` routes only
+`/auth/*`, `/chat`, and `/chat/*` to the Worker with `assets.runWorkerFirst`.
 
 The directory then gates which chats can be reached. `onBeforeSubAgent` runs
 before a child is woken, so an unknown or deleted chat id gets a 404:
@@ -454,6 +455,11 @@ export class MyAssistant extends Think<Env> {
   }
 }
 ```
+
+Returning tools from `beforeTurn` is supported for backward compatibility but
+not advised: a tool list that changes between turns misses the provider's
+prompt cache. See [Per-turn Tool Overrides](./tools.md#per-turn-tool-overrides)
+for what to do instead.
 
 `SharedMCPClient.getAITools()` (in `agents/assistant/shared-mcp-client.ts`)
 converts each descriptor's JSON Schema with `z.fromJSONSchema`, uses the same

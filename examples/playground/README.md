@@ -111,7 +111,7 @@ playground/
 │   └── styles.css       # Tailwind styles
 ├── testing.md           # Manual testing guide
 ├── TODO.md              # Planned improvements
-└── wrangler.jsonc       # Cloudflare configuration
+└── cloudflare.config.ts # Cloudflare configuration
 ```
 
 ## Testing
@@ -120,16 +120,11 @@ See [testing.md](./testing.md) for a comprehensive guide on manually testing eve
 
 ## Configuration
 
-Each demo has its own Durable Object agent. The full list of agents and workflows is defined in `wrangler.jsonc`.
+Each demo has its own Durable Object agent. The full list of agents and workflows is defined in `cloudflare.config.ts`.
 
 ## Environment Variables
 
 For the email demos, set `EMAIL_SECRET` for HMAC-signed replies:
-
-```bash
-# Production
-wrangler secret put EMAIL_SECRET
-```
 
 For local development, add it to a `.env` file:
 
@@ -137,11 +132,27 @@ For local development, add it to a `.env` file:
 EMAIL_SECRET=your-secret-for-email-signing
 ```
 
+The first deploy of a new Worker is refused unless it supplies this secret, even
+if you don't plan to use the email demos, so pass the file:
+
+```bash
+npx cf deploy --secrets-file .env
+```
+
+Every key in the file is uploaded as a secret, whether or not the app declares it.
+In this file `$VAR` and `${VAR}` are expanded from your environment, so write a
+literal dollar sign as `\$`. Later deploys only need `npm run deploy`. To change
+the secret afterwards:
+
+```bash
+npx cf workers secrets update EMAIL_SECRET --worker agents-playground
+```
+
 ## Email Routing Setup
 
 To test the email demos with real emails:
 
-1. Deploy to Cloudflare: `npm run deploy`
+1. Deploy to Cloudflare: `npm run deploy` (for the first deploy, see [Environment Variables](#environment-variables))
 2. Go to Cloudflare Dashboard → Email → Email Routing
 3. Add a routing rule to forward emails to your Worker
 4. Send emails to:

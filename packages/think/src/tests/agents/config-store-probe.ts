@@ -4,7 +4,7 @@ import { ThinkConfigStore } from "../../config-store";
 
 /**
  * The `think_config` capability on a minimal Durable Object, with no Think:
- * its own tests reach the store here, on both test configs.
+ * its own tests reach the store here.
  */
 export class ThinkConfigStoreProbe extends DurableObject<Cloudflare.Env> {
   readonly config = new ThinkConfigStore();

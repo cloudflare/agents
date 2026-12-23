@@ -82,22 +82,34 @@ function Chat() {
 }
 ```
 
-### Wrangler Config
+### cloudflare.config.ts
 
-```jsonc
-// wrangler.jsonc
-{
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "name": "ChatAgent", "class_name": "ChatAgent" }]
-  },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["ChatAgent"]
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-chat",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    ChatAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+// Bindings to this Worker's own classes reference `worker`, not its name, so
+// that they are typed.
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" })
     }
-  ]
-}
+  }
+});
 ```
 
 ## Tools

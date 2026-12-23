@@ -125,7 +125,7 @@ pi-ai, the same two forms under `/pi`:
 curl 'http://localhost:8787/pi?model=@cf/deepseek-ai/deepseek-v4.1-flash-1017&prompt=hello'
 curl 'http://localhost:8787/pi?vendor=anthropic:claude-opus-4-8&prompt=hello'
 curl 'http://localhost:8787/pi/stream?vendor=anthropic:claude-opus-4-8&prompt=explain+durable+objects'
-curl 'http://localhost:8787/pi/tools?vendor=openai:gpt-5-mini&prompt=weather+in+Lisbon'
+curl 'http://localhost:8787/pi/tools?vendor=openai:gpt-5.4-mini&prompt=weather+in+Lisbon'
 curl 'http://localhost:8787/pi/fallback'
 ```
 
@@ -134,4 +134,4 @@ store on the gateway. An account with neither answers with a gateway error
 rather than a completion — `/fallback` is the route that shows what to do about
 it. On `/stream` the response status is already 200 by the time the model is
 reached, so a failure before the first token shows up as an empty body with the
-error in the `wrangler dev` log.
+error in the `cf dev` log.

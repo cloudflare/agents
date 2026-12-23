@@ -746,7 +746,9 @@ export type PrepareStepContext<TOOLS extends ToolSet = ToolSet> = Parameters<
  * a `LanguageModel`. Think resolves it before handing the step to the AI SDK.
  */
 export type StepConfig<TOOLS extends ToolSet = ToolSet> = Omit<
-  PrepareStepResult<TOOLS>,
+  // The SDK's type includes `undefined` on some majors; `Omit` over that
+  // union would keep no field.
+  NonNullable<PrepareStepResult<TOOLS>>,
   "model"
 > & {
   model?: ThinkModel;

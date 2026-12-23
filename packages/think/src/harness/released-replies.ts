@@ -1,7 +1,7 @@
 /**
  * TEMPORARY: remove in the next minor. The recovered messenger replies
  * think@0.24.0 kept under `cf_think_messenger_recovery:`, carried as
- * deliveries on the harness-backed Think, as Think carries them: on the root
+ * deliveries: on the root
  * and in any sub-agent (0.24 kept most of them in a thread's sub-agent, of
  * this class or a resolver's), with or without messengers of its own. Each
  * is posted by the agent that owns the messenger.
@@ -36,14 +36,19 @@ import {
 
 /** @internal */
 export type ReleasedReplies = {
-  /** Move the replies 0.24 kept into deliveries. Called at start. */
-  importAll(): Promise<void>;
+  /**
+   * Move the replies 0.24 kept into deliveries. Called at start.
+   *
+   * @param releaseRan - Whether 0.24 ran since its records were last moved.
+   * @returns Whether every record was moved (false: a later start tries).
+   */
+  importAll(releaseRan: boolean): Promise<boolean>;
   /** Release the reply held for a 0.24 recovery incident. */
   release(
     incidentId: string,
     outcome: "completed" | "interrupted",
     text?: string
-  ): Promise<void>;
+  ): Promise<boolean>;
 };
 
 /**
@@ -56,6 +61,11 @@ export function releasedReplies(options: {
   tasks: Tasks;
   storage: DurableObjectStorage;
   post(): Promise<(input: RecoveredReplyPost) => Promise<{ chunks: number }>>;
+  /**
+   * A recovery job 0.24 queued has come due and held no messenger reply:
+   * the host takes up the request it was to retry or continue.
+   */
+  takeUp?(data: Record<string, unknown>): Promise<void>;
 }): ReleasedReplies {
   const { tasks, storage } = options;
 
@@ -83,44 +93,51 @@ export function releasedReplies(options: {
     incidentId: string,
     outcome: "completed" | "interrupted",
     text?: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     const id = recoveredReplyId(incidentId);
     const claim = tasks.inputOf<RecoveredReplyClaim>(id);
-    if (!claim) return;
+    if (!claim) return false;
     await releaseDelivery(
       tasks,
       id,
       recoveredReplyOutcome(claim, outcome, text)
     );
+    return true;
   }
 
-  // A recovery job 0.24 queued: that recovery does not run after the move,
-  // so the reply held for its incident is released as interrupted.
+  // A recovery job 0.24 queued, come due (it waited out its backoff). A
+  // messenger reply held for its incident is released as interrupted: that
+  // thread is told. Any other request it was to retry or continue is taken
+  // up by the host, so it is answered and not lost.
   tasks.register(CHAT_RECOVERY_TASK_NAME, async (input: unknown) => {
-    const incidentId = (input as { data?: { incidentId?: unknown } } | null)
-      ?.data?.incidentId;
-    if (typeof incidentId === "string") {
-      await release(incidentId, "interrupted");
-    }
+    const data = (input as { data?: Record<string, unknown> } | null)?.data;
+    const incidentId = data?.incidentId;
+    const held =
+      typeof incidentId === "string" &&
+      (await release(incidentId, "interrupted"));
+    if (!held && data) await options.takeUp?.(data);
   });
 
   return {
-    async importAll() {
+    async importAll(releaseRan) {
       // As Think moves them: settled ones are delivered; one whose incident
       // still recovers is held, at once, so a release finds it; the rest
-      // are apologized for.
-      await migrateLegacyRecoveredReplies(
-        storage,
-        incidentGone,
-        (id, claim, progress) =>
-          progress.outcome === undefined
-            ? sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim)
-            : sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim, {
-                sentAt: Date.now(),
-                attempts: 0,
-                progress
-              })
-      );
+      // are apologized for. 0.24's records are read only at a start after
+      // it ran: once moved they are gone.
+      const moved =
+        !releaseRan ||
+        (await migrateLegacyRecoveredReplies(
+          storage,
+          incidentGone,
+          (id, claim, progress) =>
+            progress.outcome === undefined
+              ? sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim)
+              : sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim, {
+                  sentAt: Date.now(),
+                  attempts: 0,
+                  progress
+                })
+        ));
       // A held reply whose incident is gone: nothing will release it now.
       const prefix = recoveredReplyId("");
       for (const held of tasks.peekList({
@@ -134,6 +151,7 @@ export function releasedReplies(options: {
           await release(incidentId, "interrupted");
         }
       }
+      return moved;
     },
     release
   };

@@ -5509,8 +5509,8 @@ describe("MCPClientManager OAuth Integration", () => {
     it(
       "should resolve immediately when no pending connections",
       managerTest(async ({ manager }) => {
-        await manager.waitForConnections();
-        // Should not hang or throw
+        // It neither hangs nor throws.
+        await expect(manager.waitForConnections()).resolves.toBeUndefined();
       })
     );
 
@@ -5560,7 +5560,7 @@ describe("MCPClientManager OAuth Integration", () => {
         rejectFailure(new Error("connection failed"));
 
         // waitForConnections uses Promise.allSettled, so it should not reject
-        await manager.waitForConnections();
+        await expect(manager.waitForConnections()).resolves.toBeUndefined();
       })
     );
 
@@ -5578,7 +5578,7 @@ describe("MCPClientManager OAuth Integration", () => {
         await manager.waitForConnections();
 
         // A second call should resolve immediately (no stale entries)
-        await manager.waitForConnections();
+        await expect(manager.waitForConnections()).resolves.toBeUndefined();
       })
     );
 

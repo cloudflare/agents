@@ -27,6 +27,152 @@
         "react/globals": "off",
         "react/immutability": "off"
       }
+    },
+    {
+      // What users load: these rules keep the agents package from importing
+      // its own build, or loading code an application didn't ask for. An
+      // override's no-restricted-imports replaces the options of earlier ones
+      // for the files it matches, so each narrower one below repeats the
+      // self-import ban.
+      "files": ["packages/agents/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/agents/src/harness/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "name": "workers-ai-provider",
+                "allowTypeImports": true,
+                "message": "A harness under packages/agents/src/harness/ must not eagerly import workers-ai-provider: the application picks and imports its own AI SDK provider (design/rfc-harness-model-provider-boundary.md). A type-only import is fine."
+              },
+              {
+                "name": "@earendil-works/pi-ai/providers/all",
+                "message": "A harness under packages/agents/src/harness/ must not import every pi-ai provider family (@earendil-works/pi-ai/providers/all): import the one provider module it needs, or take models from agents/models/pi-ai (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "group": ["workers-ai-provider/**"],
+                "allowTypeImports": true,
+                "message": "A harness under packages/agents/src/harness/ must not eagerly import workers-ai-provider: the application picks and imports its own AI SDK provider (design/rfc-harness-model-provider-boundary.md). A type-only import is fine."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/agents/src/models/pi-ai/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "name": "ai",
+                "message": "packages/agents/src/models/pi-ai/ (agents/models/pi-ai) must not import the AI SDK (ai, @ai-sdk/*, workers-ai-provider): Pi takes native pi-ai models, and AI SDK models belong in agents/models/ai-sdk (design/rfc-harness-model-provider-boundary.md)."
+              },
+              {
+                "name": "workers-ai-provider",
+                "message": "packages/agents/src/models/pi-ai/ (agents/models/pi-ai) must not import the AI SDK (ai, @ai-sdk/*, workers-ai-provider): Pi takes native pi-ai models, and AI SDK models belong in agents/models/ai-sdk (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "group": ["ai/**", "@ai-sdk/**", "workers-ai-provider/**"],
+                "message": "packages/agents/src/models/pi-ai/ (agents/models/pi-ai) must not import the AI SDK (ai, @ai-sdk/*, workers-ai-provider): Pi takes native pi-ai models, and AI SDK models belong in agents/models/ai-sdk (design/rfc-harness-model-provider-boundary.md)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/agents/src/experimental/channels/index.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "agents",
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["agents/**"],
+                "message": "Inside packages/agents/src, import other modules of the package by relative path (for example \"../chat\"), never through the package's own name: a self-import resolves to the built dist/ instead of the source."
+              },
+              {
+                "group": [
+                  "./slack",
+                  "./slack/**",
+                  "./telegram",
+                  "./telegram/**",
+                  "./email",
+                  "./email/**",
+                  "./web",
+                  "./web/**"
+                ],
+                "message": "packages/agents/src/experimental/channels/index.ts must not re-export or import an individual channel (Slack, Telegram, Email, Web): each has its own subpath export, so importing the channels core does not load every channel's code."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Tests may import the package by name.
+      "files": [
+        "packages/agents/src/tests/**",
+        "packages/agents/src/tests-d/**",
+        "packages/agents/src/*-tests/**",
+        "packages/agents/src/**/tests/**",
+        "packages/agents/src/**/__tests__/**",
+        "packages/agents/src/**/*.test.ts",
+        "packages/agents/src/**/*.test.tsx",
+        "packages/agents/src/**/*.test-d.ts"
+      ],
+      "rules": { "no-restricted-imports": "off" }
     }
   ]
 }

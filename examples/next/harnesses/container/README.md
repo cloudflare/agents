@@ -50,12 +50,17 @@ provider directly with its own key, and add `headers` for anything else a
 request needs (gateway metadata, or `cf-aig-authorization` for a BYOK
 gateway).
 
-```jsonc
-// wrangler.jsonc
-"containers": [
-  { "class_name": "ClaudeCodeAgent", "scheduling_policy": "durable_object" },
-  { "class_name": "CodexAgent", "scheduling_policy": "durable_object" }
-]
+```ts
+// cloudflare.config.ts
+const claudeCodeAgentContainer = defineContainer({
+  name: "next-container-harness-claudecodeagent",
+  schedulingPolicy: "durable-object"
+});
+// ...
+ClaudeCodeAgent: exports.durableObject({
+  storage: "sqlite",
+  container: claudeCodeAgentContainer
+}),
 ```
 
 ## What happens
@@ -156,7 +161,7 @@ await serveFromEnv(
 
 ## Run
 
-Containers need Docker locally. Set `AI_GATEWAY_URL` in `wrangler.jsonc` and
+Containers need Docker locally. Set `AI_GATEWAY_URL` in `cloudflare.config.ts` and
 put an AI Gateway token in `.env` (see `.env.example`):
 
 ```sh
@@ -197,3 +202,16 @@ The routes have no authentication, to keep the example short. They drive an
 agent that runs commands and spends model credit: put your own auth in front
 of them before deploying anywhere public. The container can reach the
 Internet (setup needs it); the credentials still never enter it.
+
+The first deploy of a new Worker is refused unless it supplies the
+`AI_GATEWAY_TOKEN` secret, so pass your `.env` file:
+
+```sh
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `pnpm run deploy`. To change the token afterwards:
+
+```sh
+npx cf workers secrets update AI_GATEWAY_TOKEN --worker next-container-harness
+```

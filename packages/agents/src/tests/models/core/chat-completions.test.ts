@@ -82,6 +82,22 @@ describe("core compat — quirks", () => {
     expect(quirksFor(MISTRAL).toolCallIds).toBe("alnum-9");
     expect(quirksFor(STRICT).toolCallIds).toBe("any");
   });
+
+  it("knows which models stop at 256 tokens without an output cap", () => {
+    for (const id of [
+      "@cf/openai/gpt-oss-120b",
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "@cf/mistral/mistral-7b-instruct-v0.2-lora",
+      "@cf/ibm-granite/granite-4.0-h-micro",
+      "@cf/qwen/qwen2.5-coder-32b-instruct",
+      MISTRAL
+    ]) {
+      expect(quirksFor(id).uncappedOutput, id).toBe("256");
+    }
+    for (const id of [GLM, GEMMA, "@cf/qwen/qwen3.8-27b", STRICT]) {
+      expect(quirksFor(id).uncappedOutput, id).toBe("model");
+    }
+  });
 });
 
 describe("core compat — request preparation", () => {

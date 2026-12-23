@@ -33,11 +33,6 @@
  * - A nested `Researcher` helper reaches its direct parent via
  *   `this.parentAgent(Chat)`, even though `Chat` is itself a facet.
  *
- * This is exactly the shape the proposed `Chats` base class in
- * `design/rfc-think-multi-session.md` will codify as sugar. Once
- * that lands, `createChat` / `deleteChat` / `onBeforeSubAgent` can
- * collapse into a few framework-provided defaults.
- *
  * For a single-user demo we hardcode the Inbox name as "demo-user".
  * A real app would authenticate the user first and use their id.
  */

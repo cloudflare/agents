@@ -1,7 +1,10 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
-import { INTERRUPTED_MESSENGER_RESPONSE } from "../messengers";
+import {
+  ERROR_MESSENGER_RESPONSE,
+  INTERRUPTED_MESSENGER_RESPONSE
+} from "../messengers";
 
 /**
  * Recorded-webhook replay: Telegram updates as the Bot API posts them,
@@ -98,6 +101,46 @@ describe("Telegram messenger replies (recorded webhooks)", () => {
     );
     expect(calls).toEqual(gotIt(chat));
   }, 30_000);
+
+  for (const where of ["self", "thread"] as const) {
+    it(`tells the chat once that it could not be answered when Telegram fails the reply's post (conversation: ${where})`, async () => {
+      const name = `tg-${where === "self" ? "self-" : ""}failpost-${crypto.randomUUID()}`;
+      const { calls, chat } = await replay(name, "hello");
+      // The reply was streamed as drafts, and its post was answered 500.
+      // It is not posted again (Telegram may have taken it): the chat
+      // gets the messenger's error text, once.
+      await vi.waitFor(
+        async () =>
+          expect(
+            (
+              (await await fetch(
+                `https://fake-telegram.test/__calls?bot=${encodeURIComponent(where === "self" ? name : threadOf(Number(chat)))}`
+              ).then((response) => response.json())) as BotCall[]
+            )
+              .concat(
+                where === "self"
+                  ? []
+                  : ((await fetch(
+                      `https://fake-telegram.test/__calls?bot=${encodeURIComponent(name)}`
+                    ).then((response) => response.json())) as BotCall[])
+              )
+              .filter(
+                ({ method }) =>
+                  method !== "getMe" &&
+                  method !== "sendChatAction" &&
+                  !method.endsWith("Draft")
+              )
+              .map(
+                ({ body }) =>
+                  (body.rich_message as { markdown?: string } | undefined)
+                    ?.markdown ?? body.text
+              )
+          ).toEqual(["Got it", ERROR_MESSENGER_RESPONSE]),
+        { timeout: 15_000, interval: 100 }
+      );
+      expect(calls.length).toBeGreaterThan(0);
+    }, 30_000);
+  }
 
   it("answers a direct message once after a reset mid-reply", async () => {
     const { calls, chat } = await replay(

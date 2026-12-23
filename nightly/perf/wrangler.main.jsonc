@@ -1,0 +1,31 @@
+{
+  // The perf report's Worker for this repository's build: wrangler.jsonc
+  // plus the direct app (direct.ts), which the latest release cannot bundle.
+  "name": "nightly-perf",
+  "main": "worker-main.ts",
+  "compatibility_date": "2026-06-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      { "class_name": "PerfThink", "name": "PerfThink" },
+      { "class_name": "PerfChat", "name": "PerfChat" },
+      { "class_name": "PerfAgent", "name": "PerfAgent" },
+      { "class_name": "PerfParent", "name": "PerfParent" },
+      { "class_name": "PerfDirect", "name": "PerfDirect" },
+      { "class_name": "PerfPi", "name": "PerfPi" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PerfThink",
+        "PerfChat",
+        "PerfAgent",
+        "PerfParent",
+        "PerfDirect",
+        "PerfPi"
+      ]
+    }
+  ]
+}
