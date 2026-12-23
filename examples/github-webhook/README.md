@@ -47,14 +47,14 @@ Since GitHub needs to reach your webhook endpoint, use a tool like ngrok:
 ngrok http 5173
 ```
 
-Copy the ngrok URL (e.g., `https://abc123.ngrok.io`).
+Copy the ngrok URL (e.g., `https://abc123.ngrok-free.dev`). `vite.config.ts` lets requests through from ngrok's domains; for another tunnel, add its host to `server.allowedHosts` there.
 
 ### 5. Configure GitHub Webhook
 
 1. Go to your GitHub repository → **Settings** → **Webhooks**
 2. Click **Add webhook**
 3. Configure:
-   - **Payload URL**: `https://your-ngrok-url.ngrok.io/webhooks/github/owner/repo`
+   - **Payload URL**: `https://your-ngrok-url.ngrok-free.dev/webhooks/github/owner/repo`
    - **Content type**: `application/json`
    - **Secret**: Same value as `GITHUB_WEBHOOK_SECRET`
    - **Events**: Select which events to receive (or "Send me everything")
