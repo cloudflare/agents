@@ -1,14 +1,11 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # RFC: User hub with one Durable Object per chat
 
 Status: accepted
 
-Replaces the facet-backed chat topology proposed in
-[`rfc-think-multi-session.md`](./rfc-think-multi-session.md).
-
 Related:
 
-- [`rfc-ai-chat-maintenance.md`](./rfc-ai-chat-maintenance.md) records that
-  `AIChatAgent` and `Think` are both supported chat bases.
 - [`sub-agent-routing.md`](./sub-agent-routing.md) describes the current
   facet-backed routing mechanics.
 - [`examples/next/routing`](../examples/next/routing) demonstrates the basic
@@ -552,9 +549,8 @@ The implementation is not complete without tests for:
 
 ### Keep chats as facets of the User agent
 
-This is the topology proposed by `rfc-think-multi-session.md`. It gives
-convenient parent identity and a registry, but couples placement, alarms,
-storage lifecycle, and every chat frame to one root object.
+Chats as facets of the User agent give convenient parent identity and a
+registry, but couple placement, alarms, storage lifecycle, and every chat frame to one root object.
 
 ### Keep all conversations as rows in the User agent
 

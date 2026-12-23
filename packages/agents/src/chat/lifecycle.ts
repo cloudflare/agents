@@ -85,10 +85,12 @@ export type SaveMessagesOptions = {
  * - `"skipped"` — the turn was invalidated mid-flight, typically by a
  *   `CHAT_CLEAR` protocol message that bumped the turn-queue
  *   generation.
- * - `"aborted"` — the turn started but was cancelled before
- *   completion, either by `MSG_CHAT_CANCEL` over the chat WebSocket or
- *   by an external `AbortSignal` passed via {@link SaveMessagesOptions}.
- *   Partial chunks streamed before the abort are still persisted.
+ * - `"aborted"` — the turn did not run to completion. `reason` says why:
+ *   `"stopped"` when it was cancelled (by `MSG_CHAT_CANCEL` over the chat
+ *   WebSocket or by an external `AbortSignal` passed via
+ *   {@link SaveMessagesOptions}), `"interrupted"` when its reply was cut off
+ *   and handed to chat recovery, which may still finish it. Partial chunks
+ *   streamed before the abort are still persisted.
  * - `"error"` — the turn ran but ended with a stream error. Partial chunks
  *   streamed before the error are still persisted.
  */
@@ -99,7 +101,37 @@ export type SaveMessagesResult = {
   status: "completed" | "error" | "skipped" | "aborted";
   /** Error message when `status` is `"error"`. */
   error?: string;
+  /**
+   * Why the turn ended, when `status` is `"aborted"` or `"skipped"`.
+   *
+   * For `"skipped"`, see {@link SkippedTurnReason}. For `"aborted"`:
+   *
+   * - `"stopped"`: something stopped the turn (the caller's signal, a
+   *   client's cancel, `abortAllRequests()`). No reply will follow.
+   * - `"interrupted"`: the reply was cut off (a stalled or dropped provider
+   *   stream) and handed to chat recovery. Nobody stopped it, and the reply
+   *   may still arrive: recovery continues or retries the turn on its own.
+   */
+  reason?: AbortedTurnReason | SkippedTurnReason;
 };
+
+/** Why a turn ended `aborted`. See {@link SaveMessagesResult.reason}. */
+export type AbortedTurnReason = "stopped" | "interrupted";
+
+/**
+ * Why a turn was skipped without calling the model.
+ *
+ * - `"cleared"`: the chat was cleared before or while the turn ran.
+ * - `"nothing-to-continue"`: `continueLastTurn()` found no assistant
+ *   message to continue.
+ * - `"awaiting-client"`: `continueLastTurn()` found the reply still waiting
+ *   on a client, for a tool result or an approval. Nothing was changed. The
+ *   client's answer starts the continuation.
+ */
+export type SkippedTurnReason =
+  | "cleared"
+  | "nothing-to-continue"
+  | "awaiting-client";
 
 /**
  * Context passed to the `onChatRecovery` hook when an interrupted chat
@@ -152,7 +184,7 @@ export type ChatRecoveryContext = {
 export type ChatRecoveryOptions = {
   /** Save the partial response from stored chunks. Default: true. */
   persist?: boolean;
-  /** Schedule a continuation via `continueLastTurn()`. Default: true. */
+  /** Continue the reply, as another attempt of the turn. Default: true. */
   continue?: boolean;
 };
 
@@ -249,6 +281,13 @@ export type ChatRecoveryConfig =
   | true
   | {
       maxAttempts?: number;
+      /**
+       * @deprecated Has no effect. A recovered turn is the next attempt of
+       * the turn's own run in the chat's lane, so nothing else can be
+       * streaming when it starts and there is nothing to wait for. It was
+       * how long a recovery waited for the chat to be stable before it
+       * continued the reply.
+       */
       stableTimeoutMs?: number;
       terminalMessage?: string;
       /**
@@ -371,3 +410,11 @@ export type MessageConcurrency =
   | "merge"
   | "drop"
   | { strategy: "debounce"; debounceMs?: number };
+
+/** A {@link MessageConcurrency} with its debounce wait filled in. */
+export type NormalizedMessageConcurrency =
+  | "queue"
+  | "latest"
+  | "merge"
+  | "drop"
+  | { strategy: "debounce"; debounceMs: number };

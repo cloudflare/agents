@@ -1,5 +1,5 @@
 import path from "node:path";
-import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import agents from "agents/vite";
 import { exposeWorkerdGC } from "../../../../scripts/vitest/expose-workerd-gc";
 import { stripNodeModulesSourceMapReferences } from "../../../../scripts/vitest/strip-node-modules-source-map-references";
@@ -25,7 +25,10 @@ export default defineConfig({
   ],
   test: {
     name: "workers",
-    retry: 3,
+    retry: 0,
+    // A test that reaches its end without one assertion fails: it proves
+    // nothing, and reads as coverage.
+    expect: { requireAssertions: true },
     include: [path.join(testsDir, "**/*.test.ts")],
     setupFiles: [path.join(testsDir, "setup.ts")],
     testTimeout: 10000,

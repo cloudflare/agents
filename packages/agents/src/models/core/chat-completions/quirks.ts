@@ -17,6 +17,12 @@ export interface ChatCompletionsQuirks {
   /** Which field carries the output-token cap. OpenAI's current models reject `max_tokens`. */
   maxTokensField: "max_tokens" | "max_completion_tokens";
   /**
+   * How much the model writes when a request sets no output cap: up to its own
+   * limit (`model`), or 256 tokens (`256`), after which the reply just stops
+   * with `finish_reason: "length"`.
+   */
+  uncappedOutput: "model" | "256";
+  /**
    * How reasoning can be turned off. `chat-template` sends
    * `chat_template_kwargs.enable_thinking = false` (vLLM); `unsupported` drops
    * the request with a warning because the model keeps reasoning regardless.
@@ -59,13 +65,6 @@ export interface ChatCompletionsQuirks {
   modelEchoSuffix: string | undefined;
   /** Whether a replayed assistant turn may carry `content: null`. */
   nullAssistantContent: "allowed" | "empty-string";
-  /**
-   * Where the answer lands in a stream once reasoning has been turned off.
-   * `reasoning` means the model's streaming parser mislabels the whole answer
-   * as reasoning (its non-streaming body is fine), so the normalizer moves
-   * those deltas back into `content`.
-   */
-  reasoningOffStreamLabel: "content" | "reasoning";
 }
 
 const STRICT_OPENAI: ChatCompletionsQuirks = {
@@ -81,11 +80,11 @@ const STRICT_OPENAI: ChatCompletionsQuirks = {
   nullAssistantContent: "allowed",
   reasoningEffortLevels: "basic",
   reasoningOff: "unsupported",
-  reasoningOffStreamLabel: "content",
   reasoningReplay: "drop",
   requiresAssistantAfterToolResult: false,
   toolCallIds: "any",
-  toolChoiceRequired: "supported"
+  toolChoiceRequired: "supported",
+  uncappedOutput: "model"
 };
 
 /** Workers AI's vLLM front end: what every `@cf/` model has in common. */
@@ -111,7 +110,14 @@ const OVERRIDES: [prefix: string, quirks: Partial<ChatCompletionsQuirks>][] = [
   // leaves reasoning on; nothing turns it off.
   ["@cf/moonshotai/", { reasoningOff: "unsupported" }],
   // 40-demos-gpt-oss-120b-G3: same.
-  ["@cf/openai/", { reasoningOff: "unsupported" }],
+  // Live 2026-12-23, `/ai/run` with no `max_tokens`: this model and every row
+  // below with `uncappedOutput: "256"` stopped at 256 tokens (`length`), as
+  // #2681 reports. GLM, Gemma, DeepSeek, Qwen 3.8 and Inkling did not.
+  ["@cf/openai/", { reasoningOff: "unsupported", uncappedOutput: "256" }],
+  ["@cf/ibm-granite/", { uncappedOutput: "256" }],
+  ["@cf/meta/", { uncappedOutput: "256" }],
+  ["@cf/mistral/", { uncappedOutput: "256" }],
+  ["@cf/qwen/qwen2.5-", { uncappedOutput: "256" }],
   // 40-demos-...-F1/F2/G3/J1: "chat_template is not supported for Mistral
   // tokenizers", "Unexpected role 'user' after role 'tool'".
   // 40-matt-mistral-small-3.1-24b-instruct-J: "Tool call id was call_1 but
@@ -123,16 +129,12 @@ const OVERRIDES: [prefix: string, quirks: Partial<ChatCompletionsQuirks>][] = [
       jsonSchema: "unsupported",
       reasoningOff: "unsupported",
       requiresAssistantAfterToolResult: true,
-      toolCallIds: "alnum-9"
+      toolCallIds: "alnum-9",
+      uncappedOutput: "256"
     }
   ],
   // 40-demos-gemma-4-26b-a4b-it-A: echoes "@cf/google/gemma-4-26b-a4b-it-external".
-  ["@cf/google/", { modelEchoSuffix: "-external" }],
-  // 41-matt-nemotron-3-120b-a12b-K_emoji / S_usage_s: with enable_thinking=false
-  // every streamed token arrives as `delta.reasoning` and `content` stays
-  // empty, while the non-streaming body (A0, 40-...-G_ctk) puts the same
-  // answer in `content` with `reasoning: null`.
-  ["@cf/nvidia/nemotron-", { reasoningOffStreamLabel: "reasoning" }]
+  ["@cf/google/", { modelEchoSuffix: "-external" }]
 ];
 
 /** The quirks for a catalog id: base profile plus the longest matching override. */

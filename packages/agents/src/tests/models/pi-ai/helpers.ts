@@ -7,8 +7,10 @@ import type {
   Model
 } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 
 /** One recorded `binding.run(model, input, options)` call. */
 export interface RunCall {
@@ -202,12 +204,30 @@ export function openaiModel(id: string): Model<Api> {
   return model;
 }
 
+/** The Google twin of {@link anthropicModel}: a Generate Content model. */
+export function googleModel(id: string): Model<Api> {
+  const model = googleProvider()
+    .getModels()
+    .find((entry) => entry.id === id);
+  if (model === undefined) throw new Error(`No such Google model: ${id}`);
+  return model;
+}
+
 /** A vendor whose models speak chat completions rather than Responses. */
 export function groqModel(id: string): Model<Api> {
   const model = groqProvider()
     .getModels()
     .find((entry) => entry.id === id);
   if (model === undefined) throw new Error(`No such Groq model: ${id}`);
+  return model;
+}
+
+/** An OpenRouter model, which also speaks chat completions. */
+export function openrouterModel(id: string): Model<Api> {
+  const model = openrouterProvider()
+    .getModels()
+    .find((entry) => entry.id === id);
+  if (model === undefined) throw new Error(`No such OpenRouter model: ${id}`);
   return model;
 }
 
@@ -245,7 +265,7 @@ function cfChunk(
     choices: [{ delta, finish_reason: null, index: 0, logprobs: null }],
     created: 1788432944,
     id: "chatcmpl-976ebec0943daf97",
-    model: "@cf/zai-org/glm-4.7-flash",
+    model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     object: "chat.completion.chunk",
     usage: {
       completion_tokens: 1,
@@ -258,9 +278,10 @@ function cfChunk(
 }
 
 /**
- * The live `@cf/zai-org/glm-4.7-flash` stream shape: reasoning deltas, text
- * deltas, a finish_reason on the last delta, a `choices: []` heartbeat, the
- * native `{ response: "", usage }` tail, then `[DONE]`.
+ * The live Workers AI compat stream shape (captured on glm-4.7-flash):
+ * reasoning deltas, text deltas, a finish_reason on the last delta, a
+ * `choices: []` heartbeat, the native `{ response: "", usage }` tail, then
+ * `[DONE]`.
  */
 export function workersAITextStream(): string[] {
   return [
@@ -278,14 +299,14 @@ export function workersAITextStream(): string[] {
         }
       ],
       id: "chatcmpl-976ebec0943daf97",
-      model: "@cf/zai-org/glm-4.7-flash",
+      model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
       object: "chat.completion.chunk",
       usage: { completion_tokens: 1, prompt_tokens: 0, total_tokens: 1 }
     }),
     JSON.stringify({
       choices: [],
       id: "chatcmpl-976ebec0943daf97",
-      model: "@cf/zai-org/glm-4.7-flash",
+      model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
       object: "chat.completion.chunk",
       usage: { completion_tokens: 0, prompt_tokens: 0, total_tokens: 0 }
     }),
@@ -328,7 +349,7 @@ export function workersAIToolStream(): string[] {
         }
       ],
       id: "chatcmpl-8a89690ae79d2cd2",
-      model: "@cf/zai-org/glm-4.7-flash",
+      model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
       object: "chat.completion.chunk"
     }),
     JSON.stringify({
@@ -361,7 +382,7 @@ export function workersAIToolJson(): Record<string, unknown> {
       }
     ],
     id: "chatcmpl-1",
-    model: "@cf/zai-org/glm-4.7-flash",
+    model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     object: "chat.completion",
     usage: { completion_tokens: 20, prompt_tokens: 100, total_tokens: 120 }
   };
@@ -582,7 +603,7 @@ export function anthropicTextEvents(): { event: string; data: unknown }[] {
         message: {
           content: [],
           id: "msg_011CegXJ2PMnTsENC1z3qbFx",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-haiku-4-5",
           role: "assistant",
           stop_reason: null,
           stop_sequence: null,
@@ -651,7 +672,7 @@ export function anthropicToolEvents(): { event: string; data: unknown }[] {
         message: {
           content: [],
           id: "msg_011CegXJHQVkUzmX21onvirW",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-haiku-4-5",
           role: "assistant",
           stop_reason: null,
           type: "message",
@@ -711,6 +732,39 @@ export function anthropicToolEvents(): { event: string; data: unknown }[] {
       event: "message_delta"
     },
     { data: { type: "message_stop" }, event: "message_stop" }
+  ];
+}
+
+// ── Google Generate Content fixtures ─────────────────────────────────────────
+
+/**
+ * A streamed Generate Content answer in the shape Google's
+ * `:streamGenerateContent?alt=sse` sends: one candidate per event, the finish
+ * reason and usage on the last.
+ */
+export function geminiTextStream(): string[] {
+  return [
+    JSON.stringify({
+      candidates: [
+        { content: { parts: [{ text: "Hi" }], role: "model" }, index: 0 }
+      ],
+      responseId: "resp-g"
+    }),
+    JSON.stringify({
+      candidates: [
+        {
+          content: { parts: [{ text: " there" }], role: "model" },
+          finishReason: "STOP",
+          index: 0
+        }
+      ],
+      responseId: "resp-g",
+      usageMetadata: {
+        candidatesTokenCount: 2,
+        promptTokenCount: 4,
+        totalTokenCount: 6
+      }
+    })
   ];
 }
 

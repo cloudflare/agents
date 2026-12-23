@@ -16,13 +16,6 @@ SQLite storage. Chat facets can use the normal Agents scheduling and
 durable-execution APIs; the parent owns the physical alarm, but
 callbacks and recovery run inside the chat facet.
 
-This is the pattern the proposed `Chats` base class in
-[`design/rfc-think-multi-session.md`](../../design/rfc-think-multi-session.md)
-will codify as sugar. When that RFC lands, most of `Inbox` becomes
-`extends Chats<Env>` and the client-side wiring collapses to a
-single `useChats()` hook — but the mechanics underneath are already
-shipped and demonstrated here.
-
 ## Run
 
 ```bash
@@ -162,10 +155,5 @@ And in `src/client.tsx`:
 - [`design/rfc-sub-agent-routing.md`](../../design/rfc-sub-agent-routing.md)
   — the routing primitive this example is built on. `onBeforeSubAgent`,
   `parentPath`, `useAgent({ sub })`, `hasSubAgent`, etc.
-- [`design/rfc-think-multi-session.md`](../../design/rfc-think-multi-session.md)
-  — the follow-up `Chats` base class + `useChats()` hook, which will
-  turn most of this example into ~10 lines of sugar.
-- [`design/rfc-ai-chat-maintenance.md`](../../design/rfc-ai-chat-maintenance.md)
-  — stance on how `AIChatAgent` is maintained alongside `Think`.
 - [`examples/ai-chat`](../ai-chat) — single-conversation AIChatAgent
   demo with MCP, tools, approval, browser tools.

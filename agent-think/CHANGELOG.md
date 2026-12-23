@@ -1,5 +1,131 @@
 # @cloudflare/agent-think
 
+## 0.0.32
+
+### Patch Changes
+
+- Updated dependencies [[`4b8e9df`](https://github.com/cloudflare/agents/commit/4b8e9dff7357f40879674e0696b1f67ce26d140b)]:
+  - agents@0.38.1
+  - @cloudflare/ai-chat@0.13.0
+  - @cloudflare/think@0.26.1
+
+## 0.0.31
+
+### Patch Changes
+
+- Updated dependencies [[`810e04a`](https://github.com/cloudflare/agents/commit/810e04ab5377b4ae30e773ebdb654d7fc5dac389), [`2f409de`](https://github.com/cloudflare/agents/commit/2f409ded6f707868d339d217feb4706b4a185ec3), [`2a010c5`](https://github.com/cloudflare/agents/commit/2a010c58429d643b770a2047f0589aa8c32fe276), [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4), [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4), [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4), [`541d41d`](https://github.com/cloudflare/agents/commit/541d41d7c90ee440066dda6ff9ba16fb53f8c7b4), [`add0fdd`](https://github.com/cloudflare/agents/commit/add0fdde1ba1fd051522ac32c144ff0a2e5854ba), [`6fb5c9d`](https://github.com/cloudflare/agents/commit/6fb5c9d8d7d381bc67fb9c046aa86a390d294127), [`7c0f324`](https://github.com/cloudflare/agents/commit/7c0f324fb9272edd27db9bc357094f6846e7c8ea), [`ee24ee6`](https://github.com/cloudflare/agents/commit/ee24ee6a2aac8d80145f761bd87fa6e6f760fcf6)]:
+  - agents@0.38.0
+  - @cloudflare/think@0.26.1
+  - @cloudflare/ai-chat@0.13.0
+
+## 0.0.30
+
+### Patch Changes
+
+- Updated dependencies [[`6a87aad`](https://github.com/cloudflare/agents/commit/6a87aaddaa532d2ce4f2e45ef87ea00c6aed4129)]:
+  - agents@0.37.1
+  - @cloudflare/ai-chat@0.13.0
+  - @cloudflare/think@0.26.0
+
+## 0.0.29
+
+### Patch Changes
+
+- Updated dependencies [[`d8b4b00`](https://github.com/cloudflare/agents/commit/d8b4b00ec24b469d748c7f774509ec4afc1f9244), [`58c4d80`](https://github.com/cloudflare/agents/commit/58c4d804885ed3c057f797d2607feee75926f518)]:
+  - agents@0.37.0
+  - @cloudflare/ai-chat@0.13.0
+  - @cloudflare/think@0.26.0
+
+## 0.0.28
+
+### Patch Changes
+
+- Updated dependencies [[`69947b1`](https://github.com/cloudflare/agents/commit/69947b10deceed777b3224e80d73339d75148d0c), [`ddeafed`](https://github.com/cloudflare/agents/commit/ddeafedcc9878ba36f7ad63342d4872ab2c73a5d), [`2198c75`](https://github.com/cloudflare/agents/commit/2198c75c29ac3219d3ade1cc0fa2aacf74a9cf83)]:
+  - agents@0.36.3
+  - @cloudflare/ai-chat@0.12.7
+  - @cloudflare/think@0.25.3
+
+## 0.0.27
+
+### Patch Changes
+
+- Updated dependencies [[`d1508b2`](https://github.com/cloudflare/agents/commit/d1508b2d53bfa20396898c028703c1ebca39713b), [`495e1e8`](https://github.com/cloudflare/agents/commit/495e1e8395c3d1f9649d215a799c4aa9292ff405)]:
+  - agents@0.36.2
+  - @cloudflare/ai-chat@0.12.6
+  - @cloudflare/think@0.25.2
+
+## 0.0.26
+
+### Patch Changes
+
+- Updated dependencies [[`aa82711`](https://github.com/cloudflare/agents/commit/aa82711f44ff27dede56e0ab59e370297109d866), [`cf6730d`](https://github.com/cloudflare/agents/commit/cf6730d361a54cd444bf82e08b38e312d49578f9), [`f428f2c`](https://github.com/cloudflare/agents/commit/f428f2c19ff0622bcee4ab33ad93fa27c11cf58f), [`572f4cc`](https://github.com/cloudflare/agents/commit/572f4ccea593f2f1fd31b42f28387bc056277d4c), [`85b53f1`](https://github.com/cloudflare/agents/commit/85b53f1340d2e8a0daf3dfc412cc72f5e8cf4c45), [`5c42ec0`](https://github.com/cloudflare/agents/commit/5c42ec0bc62955c805917ec9a055005a8d2b6b74)]:
+  - agents@0.36.1
+  - @cloudflare/ai-chat@0.12.6
+  - @cloudflare/think@0.25.2
+
+## 0.0.25
+
+### Patch Changes
+
+- Updated dependencies [[`fc135a7`](https://github.com/cloudflare/agents/commit/fc135a7c2e5b88c61ab154fce0f26c858b48b434), [`437bc24`](https://github.com/cloudflare/agents/commit/437bc24e356ab45c5960a4bd3149ec042c79f733), [`c4cadee`](https://github.com/cloudflare/agents/commit/c4cadee469e0833fc86b19b8060147138c825560), [`9a8b010`](https://github.com/cloudflare/agents/commit/9a8b010bea502e8dd3c4db2a89e113a57e130108), [`2479e92`](https://github.com/cloudflare/agents/commit/2479e9292d5bb3dced76e4d3404f254f1a7328ce), [`52a0879`](https://github.com/cloudflare/agents/commit/52a08792e9cf29ce1771f9197b2a96142dcf4471), [`4d13821`](https://github.com/cloudflare/agents/commit/4d138217c47e5bd70a8f81b9f0f5acdfa8e36f6c), [`24dffca`](https://github.com/cloudflare/agents/commit/24dffcaa4f1b44bbdbdac07e3589050d1cbb2eb3), [`c92b47b`](https://github.com/cloudflare/agents/commit/c92b47b8027ec08cac432f07d7bc4d6aa402c3eb)]:
+  - agents@0.36.0
+  - @cloudflare/think@0.25.2
+  - @cloudflare/ai-chat@0.12.6
+
+## 0.0.24
+
+### Patch Changes
+
+- Updated dependencies [[`f4247d0`](https://github.com/cloudflare/agents/commit/f4247d0a38aae4801b6fa84b194b59c725d87b52), [`7510a65`](https://github.com/cloudflare/agents/commit/7510a65464da6fe785f4bd4554716a950be29387), [`b1c689c`](https://github.com/cloudflare/agents/commit/b1c689c26bf5cf6b8f3b079ee9865d4ff26a97da), [`9d88b36`](https://github.com/cloudflare/agents/commit/9d88b36759154c675deb140526f5c4e703e29a34), [`e18be96`](https://github.com/cloudflare/agents/commit/e18be96ea966bffaf26fdd93aeca38c780cac979), [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839), [`3e7cc13`](https://github.com/cloudflare/agents/commit/3e7cc134d98dd759576e448b42df4dcc6f2e9c04), [`c9d6bff`](https://github.com/cloudflare/agents/commit/c9d6bff7e955975220378295cf10780dc031077e), [`235f43b`](https://github.com/cloudflare/agents/commit/235f43b4e7896a64e94289fce435b5156264708e), [`bf678fa`](https://github.com/cloudflare/agents/commit/bf678fa929d7420256c63c97a00b4febdfe6719d), [`8536663`](https://github.com/cloudflare/agents/commit/8536663454abf421a5425289276533f68ba03cc6)]:
+  - agents@0.35.1
+  - @cloudflare/ai-chat@0.12.5
+  - @cloudflare/think@0.25.1
+
+## 0.0.23
+
+### Patch Changes
+
+- Updated dependencies [[`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9), [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9), [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9), [`ab6072e`](https://github.com/cloudflare/agents/commit/ab6072ecceaa1c3ea25cc7313d2e04c4d5fd1c86), [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9)]:
+  - agents@0.35.0
+  - @cloudflare/ai-chat@0.12.4
+  - @cloudflare/think@0.25.0
+
+## 0.0.22
+
+### Patch Changes
+
+- Updated dependencies [[`9448cd8`](https://github.com/cloudflare/agents/commit/9448cd82e974a16015a66dac8f820a42474c4672)]:
+  - agents@0.34.1
+  - @cloudflare/ai-chat@0.12.3
+  - @cloudflare/think@0.24.0
+
+## 0.0.21
+
+### Patch Changes
+
+- Updated dependencies [[`c31b57e`](https://github.com/cloudflare/agents/commit/c31b57e11e19ad532915fcf15dec5f1be916d5b7), [`a2f1216`](https://github.com/cloudflare/agents/commit/a2f1216993aa43982ef3550ec0a05e9a4d6d3175), [`f0f4ed9`](https://github.com/cloudflare/agents/commit/f0f4ed98f6733b1f09b615efe8de0b626b722691), [`7e2e11e`](https://github.com/cloudflare/agents/commit/7e2e11e55825e7298ce3e0690b47414c2fcd71a9), [`5c33d89`](https://github.com/cloudflare/agents/commit/5c33d89791d6a00c6ea64cf7790fa753e3e5cbfd), [`06a2715`](https://github.com/cloudflare/agents/commit/06a271526fd7d4a6dd1ee0ea238fe30402494880), [`47ccc29`](https://github.com/cloudflare/agents/commit/47ccc29e16e04f27881a3bed7f812974a1520b46), [`3d33563`](https://github.com/cloudflare/agents/commit/3d335639c54d2e91149c5d1960e87e439cd9d8bf), [`1a450e7`](https://github.com/cloudflare/agents/commit/1a450e71325c25ca1ec8b0013d756fe0c733b6f3), [`5071d3c`](https://github.com/cloudflare/agents/commit/5071d3cda939972fb532c93e9b46942b36d8f5d7), [`88eb62c`](https://github.com/cloudflare/agents/commit/88eb62c9d5a5dd3472d71e0f137c4eaa1bed0920), [`c31b57e`](https://github.com/cloudflare/agents/commit/c31b57e11e19ad532915fcf15dec5f1be916d5b7), [`e0f95e5`](https://github.com/cloudflare/agents/commit/e0f95e587078db5b1f53575b8494e3979a519ff3), [`46daba4`](https://github.com/cloudflare/agents/commit/46daba47a5f675aae42aa0514ce96437c804f3cd), [`d6b4441`](https://github.com/cloudflare/agents/commit/d6b4441fbc2cf6909d61480a9c182181a924a7ff), [`cff5dd1`](https://github.com/cloudflare/agents/commit/cff5dd1cfdd1f404bff09200f5132087750c1883), [`1a450e7`](https://github.com/cloudflare/agents/commit/1a450e71325c25ca1ec8b0013d756fe0c733b6f3), [`366d5b5`](https://github.com/cloudflare/agents/commit/366d5b5baf846b4669a2ecd0e61e104aa634432b), [`cf2ad50`](https://github.com/cloudflare/agents/commit/cf2ad501e5faeb98a433fcc196ba58b2d5e2ea97), [`6fef21d`](https://github.com/cloudflare/agents/commit/6fef21d889d85b7778f7c9b0f8fe87b0706534b5), [`1f3bd92`](https://github.com/cloudflare/agents/commit/1f3bd9215239ccd973da87506d4771ac13a20bd2), [`1a450e7`](https://github.com/cloudflare/agents/commit/1a450e71325c25ca1ec8b0013d756fe0c733b6f3), [`f41f395`](https://github.com/cloudflare/agents/commit/f41f3956bfc6cf7c95dde6e28f7992531895e73f), [`9b54e51`](https://github.com/cloudflare/agents/commit/9b54e51a2f68b8aa7b5e42ad4635351c889670c0), [`81726f7`](https://github.com/cloudflare/agents/commit/81726f7d18206a0864d183c219fad9fa6e7e28e6), [`0f2727a`](https://github.com/cloudflare/agents/commit/0f2727a2da0c6a6ffb0e54a8207e29120f7ca093)]:
+  - agents@0.34.0
+  - @cloudflare/ai-chat@0.12.3
+  - @cloudflare/think@0.24.0
+
+## 0.0.20
+
+### Patch Changes
+
+- Updated dependencies [[`3e21ee4`](https://github.com/cloudflare/agents/commit/3e21ee48df129513310b844b05928bf3b5123d00), [`3e21ee4`](https://github.com/cloudflare/agents/commit/3e21ee48df129513310b844b05928bf3b5123d00), [`62ccd87`](https://github.com/cloudflare/agents/commit/62ccd8735b655dbe2d8d4f05716b6e6679958c8b), [`748e693`](https://github.com/cloudflare/agents/commit/748e69393c034ceedfd718f9c14ab8346222335d), [`edf1b52`](https://github.com/cloudflare/agents/commit/edf1b5274b845571853a73fc1e8edd0ca4b62423), [`77138fa`](https://github.com/cloudflare/agents/commit/77138fa1a36f2c16f74c584ab3388058d5909182), [`baf26bc`](https://github.com/cloudflare/agents/commit/baf26bc0eb7e06507976592d15fcb1cd8a4ab78e)]:
+  - agents@0.33.0
+  - @cloudflare/ai-chat@0.12.2
+  - @cloudflare/think@0.23.0
+
+## 0.0.19
+
+### Patch Changes
+
+- Updated dependencies [[`df85805`](https://github.com/cloudflare/agents/commit/df85805ed79b4287f35f59efdbf2e947854bc14a), [`08747d9`](https://github.com/cloudflare/agents/commit/08747d9aa7a11f284dbd85e3b024ef1ce1ddaa41), [`a2d371e`](https://github.com/cloudflare/agents/commit/a2d371ec333198855f4ac2aa4dadbe2696e73c75), [`34cbd30`](https://github.com/cloudflare/agents/commit/34cbd305c6d55d2c38f4063c58ddbe97785fb8c8), [`8cf6da1`](https://github.com/cloudflare/agents/commit/8cf6da190aa4212c83dd11089413f390a9f510ac), [`54ae3e8`](https://github.com/cloudflare/agents/commit/54ae3e86987be92ae20bc6a8b06c26ec1884d01c), [`b372289`](https://github.com/cloudflare/agents/commit/b372289fdee424366b6bd8a8ae9923afb3ac803f), [`54ae3e8`](https://github.com/cloudflare/agents/commit/54ae3e86987be92ae20bc6a8b06c26ec1884d01c)]:
+  - agents@0.32.0
+  - @cloudflare/think@0.23.0
+  - @cloudflare/ai-chat@0.12.2
+
 ## 0.0.18
 
 ### Patch Changes

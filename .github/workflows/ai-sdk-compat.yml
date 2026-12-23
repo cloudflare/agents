@@ -1,37 +1,60 @@
 name: AI SDK compat
 
-# `@cloudflare/think` (and the packages it builds on) declare an
-# `ai@^6 || ^7` peer range. This matrix installs and exercises each AI SDK
-# major so neither can silently regress: a single installed `ai` version
-# resolves across `agents`, `@cloudflare/ai-chat`, `@cloudflare/codemode`, and
-# `@cloudflare/think`, then Think is type-checked and its workers tests run.
+# `agents` and `@cloudflare/ai-chat` declare an `ai@^6 || ^7` peer range
+# (`@cloudflare/think` is `^7` only). The pull request tests run on the
+# lockfile's v7; this installs v6, so that major cannot silently regress: a
+# single `ai@6` resolves across the workspace, and the two packages' chat
+# tests run against the dist built on v7, as a consumer on v6 has it.
+#
+# On a pull request that is a smoke: the files listed below (a turn, a tool
+# call, a client tool, an approval, a resume, a recovery), since every test
+# file already runs once on v7 in the pull request workflow. The nightly
+# schedule runs the two packages' whole chat suites on v6.
+# The newest v7 the ranges allow is what the nightly workflow runs on.
 
 on:
+  # Nightly: a new AI SDK v6 release reaches users without any change here.
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
   pull_request:
     paths:
       - "packages/agents/**"
       - "packages/ai-chat/**"
       - "packages/codemode/**"
-      - "packages/think/**"
       - "scripts/use-ai-sdk-major.mjs"
       - ".github/workflows/ai-sdk-compat.yml"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
   NX_PARALLEL: "2"
 
 jobs:
-  think-compat:
-    name: think (ai@${{ matrix.ai-major }})
+  v6:
+    name: ai@6 (agents, ai-chat)
     timeout-minutes: 20
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        ai-major: ["6", "7"]
+    env:
+      # The smoke: one file for each thing the AI SDK's types and stream
+      # parts carry through a chat. ai-chat's `workers` project, then the
+      # chat module's own project in agents.
+      # Known difference on v6, not in the smoke (#3962):
+      # ai-chat's approved-client-tool.test.ts fails on ai@6: the reply is
+      # continued at a client tool's approval before the tab's result.
+      AI_CHAT_SMOKE: >-
+        src/tests/chat-persistence.test.ts
+        src/tests/tool-result-replay.test.ts
+        src/tests/client-tools-continuation.test.ts
+        src/tests/stale-approval-repair.test.ts
+        src/tests/resumable-streaming.test.ts
+        src/tests/durable-chat-recovery.test.ts
+      AGENTS_CHAT_SMOKE: >-
+        src/chat/__tests__/turn-task.test.ts
+        src/chat/__tests__/client-tools.test.ts
+        src/chat/__tests__/recovery.test.ts
     steps:
       - uses: actions/checkout@v6
         with:
@@ -40,22 +63,36 @@ jobs:
 
       - uses: ./.github/actions/install
 
-      # Build Think and its workspace dependencies against the installed
-      # (lockfile / v7) AI SDK, mirroring the published dist that consumers
-      # actually resolve against their own `ai`.
-      - run: pnpm exec nx run @cloudflare/think:build
+      # Built against the lockfile's (v7) AI SDK, mirroring the published
+      # dist that consumers resolve against their own `ai`.
+      - run: pnpm exec nx run-many -t build -p agents @cloudflare/ai-chat
 
-      # For the v6 leg, repin the AI SDK deps to v6 and re-resolve so a single
-      # `ai@6` is shared across the workspace packages, then re-run against the
-      # already-built (v7) dist — the real consumer-on-v6 scenario.
+      # Repin the AI SDK deps to v6 and re-resolve so a single `ai@6` is
+      # shared across the workspace packages, then run against the
+      # already-built (v7) dist: the real consumer-on-v6 scenario.
       - name: Pin AI SDK to v6
-        if: matrix.ai-major == '6'
         run: |
           node scripts/use-ai-sdk-major.mjs 6
           pnpm install --no-frozen-lockfile
 
-      - name: Typecheck @cloudflare/think
-        run: cd packages/think && pnpm exec tsc --noEmit -p tsconfig.json
+      # Neither package's own source is type-checked here: both are written
+      # against v7's types (their tests and e2e Workers too) and do not
+      # compile on v6. A consumer on v6 gets the built declarations, not the
+      # source: what is checked on v6 is that the built packages run.
+      # Two steps, so a failure in one package does not hide the other's.
+      - name: Test @cloudflare/ai-chat (the smoke)
+        if: github.event_name == 'pull_request'
+        run: cd packages/ai-chat && pnpm exec vitest --run --project workers $AI_CHAT_SMOKE
 
-      - name: Test @cloudflare/think (workers)
-        run: cd packages/think && pnpm run test:workers
+      - name: Test agents' chat module (the smoke)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: cd packages/agents && pnpm exec vitest --run --project chat $AGENTS_CHAT_SMOKE
+
+      # Without the file that is known to fail on v6 (#3962, above).
+      - name: Test @cloudflare/ai-chat (the whole workers suite)
+        if: github.event_name != 'pull_request'
+        run: cd packages/ai-chat && pnpm exec vitest --run --project workers --exclude '**/approved-client-tool.test.ts'
+
+      - name: Test agents' chat module (the whole suite)
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: cd packages/agents && pnpm exec vitest --run --project chat

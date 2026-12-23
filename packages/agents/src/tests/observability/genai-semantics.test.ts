@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   createStreamMessages,
-  inputMessageAttributes,
+  modelInputAttributes,
   outputMessageAttributes
 } from "../../observability/ai/content";
+import { resolveRecording } from "../../observability/ai/recording";
 import type { TraceAttributes } from "../../observability/tracing/tracer";
 
 const INPUT_MESSAGES = "gen_ai.input.messages";
@@ -13,7 +14,7 @@ const OUTPUT_MESSAGES = "gen_ai.output.messages";
 // gen-ai-input-messages.json and gen-ai-output-messages.json schemas.
 describe("genai_semantics", () => {
   it("formats input history as role/parts messages", () => {
-    const attributes = inputMessageAttributes(
+    const attributes = modelInputAttributes(
       {
         prompt: [
           { role: "system", content: "Keep this instruction in history" },
@@ -46,7 +47,7 @@ describe("genai_semantics", () => {
           }
         ]
       },
-      true
+      resolveRecording(undefined, { storeMessages: true })
     );
 
     expect(parseMessages(attributes, INPUT_MESSAGES)).toEqual([

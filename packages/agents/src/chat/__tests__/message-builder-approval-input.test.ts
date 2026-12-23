@@ -4,7 +4,6 @@ import {
   applyLateToolInput,
   isLateToolInputChunk,
   isReplayChunk,
-  lateToolInputForwardChunks,
   type MessagePart,
   type StreamChunkData
 } from "../message-builder";
@@ -166,40 +165,5 @@ describe("tool input around approval requests (#1872)", () => {
     );
     expect(part.state).toBe("approval-requested");
     expect(part.input).toEqual(INPUT);
-  });
-
-  it("forwards the late input followed by the approval request again", () => {
-    const parts = applyStream([start, approvalRequest, inputAvailable]);
-    expect(lateToolInputForwardChunks(parts, inputAvailable)).toEqual([
-      { ...inputAvailable, input: INPUT },
-      { type: "tool-approval-request", approvalId: "ap1", toolCallId: "tc1" }
-    ]);
-    const annotated = { ...approvalRequest, approvalDescriptor: { a: 1 } };
-    expect(
-      lateToolInputForwardChunks(parts, inputAvailable, annotated)[1]
-    ).toBe(annotated);
-  });
-
-  it("rebuilds the approval with its input from the forwarded chunks", () => {
-    // What stream replay and orphan reconstruction see.
-    const live = applyStream([start, approvalRequest, inputAvailable]);
-    const stored = [
-      start,
-      approvalRequest,
-      ...lateToolInputForwardChunks(live, inputAvailable)
-    ];
-    const replayed: MessagePart[] = [];
-    for (const chunk of stored) applyChunkToParts(replayed, chunk);
-    expect(toolPart(replayed)).toMatchObject({
-      state: "approval-requested",
-      approval: { id: "ap1" },
-      input: INPUT
-    });
-  });
-
-  it("forwards nothing once the approval has been responded to", () => {
-    const parts = applyStream([start, approvalRequest]);
-    (parts[0] as Record<string, unknown>).state = "approval-responded";
-    expect(lateToolInputForwardChunks(parts, inputAvailable)).toEqual([]);
   });
 });

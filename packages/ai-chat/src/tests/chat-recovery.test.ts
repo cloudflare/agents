@@ -1,11 +1,12 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getAgentByName } from "agents";
 import type { UIMessage as ChatMessage } from "ai";
 import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
 import { MessageType } from "../types";
 
 interface ChatTestStub {
+  recentTerminalForTest(requestId: string): Promise<unknown>;
   getPersistedMessages(): Promise<ChatMessage[]>;
   getActiveFibers(): Promise<Array<{ id: string; name: string }>>;
   getOnChatMessageCallCount(): Promise<number>;
@@ -16,17 +17,6 @@ interface ChatTestStub {
       partialText: string;
       streamId: string;
       recoveryRootRequestId: string;
-    }>
-  >;
-  enableExhaustedCaptureForTest(maxAttempts: number): Promise<void>;
-  getExhaustedContextsForTest(): Promise<
-    Array<{
-      recoveryRootRequestId: string;
-      terminalMessage: string;
-      partialText: string;
-      reason: string;
-      streamId: string;
-      createdAt: number;
     }>
   >;
   waitForIdleForTest(): Promise<void>;
@@ -52,13 +42,16 @@ interface ChatTestStub {
     chunks: Array<{ body: string; index: number }>,
     ageMs?: number
   ): Promise<void>;
-  insertInterruptedFiber(name: string, snapshot?: unknown): Promise<void>;
+  insertInterruptedFiber(
+    name: string,
+    snapshot?: unknown,
+    legacySnapshot?: boolean
+  ): Promise<void>;
   triggerFiberRecovery(): Promise<void>;
   setChatRecoveryConfigForTest(config: {
     maxAttempts?: number;
     terminalMessage?: string;
   }): Promise<void>;
-  readProgressMarkerForTest(): Promise<number>;
   seedIncidentForTest(incident: {
     incidentId: string;
     requestId: string;
@@ -77,6 +70,22 @@ interface SlowStreamStub {
   getActiveFibers(): Promise<Array<{ id: string; name: string }>>;
   getAbortControllerCount(): Promise<number>;
   waitForIdleForTest(): Promise<boolean>;
+  holdStreamForTest(requestId: string): Promise<void>;
+  isStreamHeldForTest(requestId: string): Promise<boolean>;
+  releaseStreamForTest(requestId: string): Promise<void>;
+  handledMessageCountForTest(type: string): Promise<number>;
+}
+
+/** Bounds for waits on the agent, inside the 10 s test timeout. */
+const BOUNDS = { timeout: 3_000, interval: 20 };
+
+/** Wait until a finished turn left no fiber and no abort controller. */
+async function cleanedUp(stub: SlowStreamStub | ThrowingStub): Promise<void> {
+  await stub.waitForIdleForTest();
+  await vi.waitFor(async () => {
+    expect(await stub.getActiveFibers()).toHaveLength(0);
+    expect(await stub.getAbortControllerCount()).toBe(0);
+  }, BOUNDS);
 }
 
 interface ThrowingStub {
@@ -374,7 +383,6 @@ describe("chatRecovery", () => {
       const { ws } = await connectChatWS(
         `/agents/recovery-throwing-agent/${room}`
       );
-      await new Promise((r) => setTimeout(r, 50));
 
       const stub = (await getAgentByName(
         env.RecoveryThrowingAgent,
@@ -384,7 +392,10 @@ describe("chatRecovery", () => {
 
       sendChatRequest(ws, "req-err", [userMessage]);
 
-      await new Promise((r) => setTimeout(r, 200));
+      // The turn ran (and threw) before the idle wait.
+      await vi.waitFor(async () => {
+        expect(await stub.getOnChatMessageCallCount()).toBe(1);
+      }, BOUNDS);
       await stub.waitForIdleForTest();
 
       expect(await stub.getOnChatMessageCallCount()).toBe(1);
@@ -398,12 +409,36 @@ describe("chatRecovery", () => {
       ws.close(1000);
     });
 
+    it("continueLastTurn hands onError the error onChatMessage threw, and leaves nothing behind", async () => {
+      const room = crypto.randomUUID();
+      const stub = await getAgentByName(env.RecoveryThrowingAgent, room);
+
+      const outcome = await stub.testContinueLastTurnWhileThrowing();
+
+      // onError hears of the failure once, from the turn (its one run), as
+      // it does for a client request and for saveMessages. It gets the error
+      // onChatMessage threw, never its own result. The caller gets what
+      // onError threw.
+      expect(outcome.onErrorSeen).toEqual(["Simulated onChatMessage error"]);
+      expect(outcome.thrown).toBe("onError(Simulated onChatMessage error)");
+      // The recovery fiber, the turn's checkpoint, the turn queue and the
+      // abort registry are clean.
+      expect(outcome.liveRecoveryTurns).toBe(0);
+      expect(outcome.checkpointEntries).toBe(0);
+      expect(outcome.fibers).toBe(0);
+      expect(outcome.abortControllers).toBe(0);
+      expect(outcome.queueIdle).toBe(true);
+
+      // The next continuation runs normally.
+      const next = await stub.callContinueLastTurn();
+      expect(next.status).toBe("completed");
+    });
+
     it("still works for subsequent requests after an error", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(
         `/agents/recovery-throwing-agent/${room}`
       );
-      await new Promise((r) => setTimeout(r, 50));
 
       const stub = (await getAgentByName(
         env.RecoveryThrowingAgent,
@@ -413,7 +448,9 @@ describe("chatRecovery", () => {
       // First request: throw
       await stub.setShouldThrow(true);
       sendChatRequest(ws, "req-fail", [userMessage]);
-      await new Promise((r) => setTimeout(r, 200));
+      await vi.waitFor(async () => {
+        expect(await stub.getOnChatMessageCallCount()).toBe(1);
+      }, BOUNDS);
       await stub.waitForIdleForTest();
 
       expect(await stub.getAbortControllerCount()).toBe(0);
@@ -527,73 +564,200 @@ describe("chatRecovery", () => {
       ws.close(1000);
     });
 
-    it("stashed data round-trips through fiber recovery via onChatRecovery", async () => {
-      const room = crypto.randomUUID();
-      const stub = (await getAgentByName(
-        env.ChatRecoveryTestAgent,
-        room
-      )) as unknown as ChatTestStub;
+    it.each([
+      ["the run's checkpoint", false],
+      ["storage, as a turn accepted before checkpoints left it", true]
+    ])(
+      "stashed data in %s round-trips through fiber recovery via onChatRecovery",
+      async (_where, legacySnapshot) => {
+        const room = crypto.randomUUID();
+        const stub = (await getAgentByName(
+          env.ChatRecoveryTestAgent,
+          room
+        )) as unknown as ChatTestStub;
 
-      await stub.setRecoveryOverride({ continue: false });
+        await stub.setRecoveryOverride({ continue: false });
 
-      await stub.persistMessages([
-        {
-          id: "user-1",
-          role: "user",
-          parts: [{ type: "text", text: "Hello" }]
-        }
-      ] as ChatMessage[]);
+        await stub.persistMessages([
+          {
+            id: "user-1",
+            role: "user",
+            parts: [{ type: "text", text: "Hello" }]
+          }
+        ] as ChatMessage[]);
 
-      const stashedData = {
-        responseId: "openai-resp-xyz",
-        provider: "openai",
-        model: "gpt-4"
-      };
+        const stashedData = {
+          responseId: "openai-resp-xyz",
+          provider: "openai",
+          model: "gpt-4"
+        };
 
-      await stub.insertInterruptedStream("stream-stash", "req-stash", [
-        {
-          body: JSON.stringify({
-            type: "start",
-            messageId: "assistant-stash"
-          }),
-          index: 0
-        },
-        { body: JSON.stringify({ type: "text-start" }), index: 1 },
-        {
-          body: JSON.stringify({
-            type: "text-delta",
-            delta: "Partial with stash"
-          }),
-          index: 2
-        }
-      ]);
-      await stub.insertInterruptedFiber(
-        "__cf_internal_chat_turn:req-stash",
-        stashedData
-      );
+        await stub.insertInterruptedStream("stream-stash", "req-stash", [
+          {
+            body: JSON.stringify({
+              type: "start",
+              messageId: "assistant-stash"
+            }),
+            index: 0
+          },
+          { body: JSON.stringify({ type: "text-start" }), index: 1 },
+          {
+            body: JSON.stringify({
+              type: "text-delta",
+              delta: "Partial with stash"
+            }),
+            index: 2
+          }
+        ]);
+        await stub.insertInterruptedFiber(
+          "__cf_internal_chat_turn:req-stash",
+          stashedData,
+          legacySnapshot
+        );
 
-      await stub.triggerFiberRecovery();
+        await stub.triggerFiberRecovery();
 
-      const contexts = await stub.getRecoveryContexts();
-      expect(contexts.length).toBeGreaterThanOrEqual(1);
+        const contexts = await stub.getRecoveryContexts();
+        expect(contexts.length).toBeGreaterThanOrEqual(1);
 
-      const lastCtx = contexts[contexts.length - 1];
-      expect(lastCtx.recoveryData).toEqual(stashedData);
-      expect(lastCtx.partialText).toBe("Partial with stash");
-      expect(lastCtx.streamId).toBe("stream-stash");
+        const lastCtx = contexts[contexts.length - 1];
+        expect(lastCtx.recoveryData).toEqual(stashedData);
+        expect(lastCtx.partialText).toBe("Partial with stash");
+        expect(lastCtx.streamId).toBe("stream-stash");
+      }
+    );
+  });
+
+  it("ends a cut-off request for the tabs when the app declines to continue it", async () => {
+    const room = crypto.randomUUID();
+    // A tab connected while recovery runs hears the end live.
+    const { ws } = await connectChatWS(
+      `/agents/chat-recovery-test-agent/${room}`
+    );
+    const heard: unknown[] = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      heard.push(JSON.parse(event.data as string));
+    });
+    const stub = (await getAgentByName(
+      env.ChatRecoveryTestAgent,
+      room
+    )) as unknown as ChatTestStub;
+    await stub.setRecoveryOverride({ continue: false });
+    await stub.persistMessages([
+      { id: "user-1", role: "user", parts: [{ type: "text", text: "Hi" }] }
+    ] as ChatMessage[]);
+    await stub.insertInterruptedStream("stream-decl", "req-decl", [
+      {
+        body: JSON.stringify({ type: "start", messageId: "a-decl" }),
+        index: 0
+      },
+      { body: JSON.stringify({ type: "text-start" }), index: 1 },
+      {
+        body: JSON.stringify({ type: "text-delta", delta: "Part" }),
+        index: 2
+      }
+    ]);
+    await stub.insertInterruptedFiber("__cf_internal_chat_turn:req-decl");
+
+    await stub.triggerFiberRecovery();
+
+    await vi.waitFor(() =>
+      expect(
+        heard.some(
+          (m) =>
+            isUseChatResponseMessage(m) &&
+            m.id === "req-decl" &&
+            m.done === true &&
+            (m as { outcome?: string }).outcome === "aborted"
+        )
+      ).toBe(true)
+    );
+    ws.close();
+    // Recorded, so a tab that comes back later learns the request ended.
+    expect(await stub.recentTerminalForTest("req-decl")).toMatchObject({
+      outcome: "aborted"
     });
   });
 
+  it("tells a tab that comes back how a declined, discarded reply's request ended, without its chunks", async () => {
+    const room = crypto.randomUUID();
+    const stub = (await getAgentByName(
+      env.ChatRecoveryTestAgent,
+      room
+    )) as unknown as ChatTestStub;
+    await stub.setRecoveryOverride({ persist: false, continue: false });
+    await stub.persistMessages([
+      { id: "user-1", role: "user", parts: [{ type: "text", text: "Hi" }] }
+    ] as ChatMessage[]);
+    await stub.insertInterruptedStream("stream-gone", "req-gone", [
+      {
+        body: JSON.stringify({ type: "start", messageId: "a-gone" }),
+        index: 0
+      },
+      { body: JSON.stringify({ type: "text-start" }), index: 1 },
+      {
+        body: JSON.stringify({ type: "text-delta", delta: "Discarded" }),
+        index: 2
+      }
+    ]);
+    await stub.insertInterruptedFiber("__cf_internal_chat_turn:req-gone");
+    await stub.triggerFiberRecovery();
+
+    // The tab comes back still waiting on req-gone.
+    const { ws } = await connectChatWS(
+      `/agents/chat-recovery-test-agent/${room}`
+    );
+    const heard: Array<Record<string, unknown>> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const m = JSON.parse(event.data as string) as Record<string, unknown>;
+      heard.push(m);
+      if (m.type === MessageType.CF_AGENT_STREAM_RESUMING) {
+        ws.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
+            id: m.id
+          })
+        );
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+        requestIds: ["req-gone"]
+      })
+    );
+
+    await vi.waitFor(() =>
+      expect(
+        heard.some(
+          (m) =>
+            isUseChatResponseMessage(m) &&
+            m.id === "req-gone" &&
+            m.done === true &&
+            (m as { outcome?: string }).outcome === "aborted"
+        )
+      ).toBe(true)
+    );
+    // The reply the app discarded does not come back.
+    expect(
+      heard.some(
+        (m) =>
+          isUseChatResponseMessage(m) &&
+          typeof m.body === "string" &&
+          m.body.includes("Discarded")
+      )
+    ).toBe(false);
+    ws.close();
+  });
+
   describe("recovery preserves settled work (#1631)", () => {
-    it("persists the settled partial when the recovery budget is exhausted", async () => {
+    it("stores the settled partial of a turn an earlier version left cut off, its tool result included", async () => {
       const room = crypto.randomUUID();
       const stub = (await getAgentByName(
         env.ChatRecoveryTestAgent,
         room
       )) as unknown as ChatTestStub;
       // maxAttempts: 1 so a seeded attempt at the cap exhausts on the next wake.
-      await stub.setChatRecoveryConfigForTest({ maxAttempts: 1 });
-
       // text PLUS a settled (completed, non-idempotent) tool call — the work
       // the budget-exhaustion path used to discard and force the model to re-run.
       await stub.insertInterruptedStream("stream-exh", "req-exh", [
@@ -625,30 +789,10 @@ describe("chatRecovery", () => {
         }
       ]);
       await stub.insertInterruptedFiber("__cf_internal_chat_turn:req-exh");
-      // Seed an incident already at the cap so this recovery exhausts.
-      // `lastAttemptAt` is aged past the alarm-debounce window (#1637/#1638) so
-      // this wake counts as a genuine new attempt (1 → 2 > maxAttempts) rather
-      // than being collapsed as a debounced reconnect (which would hold the
-      // attempt at 1 and never exhaust).
-      await stub.seedIncidentForTest({
-        incidentId: "req-exh:",
-        requestId: "req-exh",
-        recoveryKind: "continue",
-        attempt: 1,
-        maxAttempts: 1,
-        status: "scheduled",
-        firstSeenAt: Date.now() - 60_000,
-        lastAttemptAt: Date.now() - 60_000,
-        // The marker is derived from the stream log, so the seeded stream's
-        // segments already count. Record them as the incident's last observed
-        // progress: this wake must see no NEW content, exactly as a real
-        // incident that opened over this stream would.
-        progress: await stub.readProgressMarkerForTest()
-      });
-
       await stub.triggerFiberRecovery();
 
-      // Exhaustion seals the turn but must NOT discard the settled partial.
+      // The turn is carried onto the chat's lane; what it had streamed is
+      // stored first.
       const messages = await stub.getPersistedMessages();
       const assistantMsgs = messages.filter((m) => m.role === "assistant");
       expect(assistantMsgs).toHaveLength(1);
@@ -663,9 +807,6 @@ describe("chatRecovery", () => {
         );
       });
       expect(settledTool).toBeDefined();
-
-      const incidents = await stub.getChatRecoveryIncidentsForTest();
-      expect(incidents[0]?.status).toBe("exhausted");
     });
 
     it("never drops settled tool results on { persist: false } — preserves them anyway", async () => {
@@ -790,63 +931,6 @@ describe("chatRecovery", () => {
       expect(contexts.length).toBeGreaterThanOrEqual(1);
       expect(contexts[0]?.recoveryRootRequestId).toBe("req-root");
     });
-
-    it("onExhausted context carries terminalMessage, recoveryRootRequestId, and the partial", async () => {
-      const room = crypto.randomUUID();
-      const stub = (await getAgentByName(
-        env.ChatRecoveryTestAgent,
-        room
-      )) as unknown as ChatTestStub;
-      await stub.enableExhaustedCaptureForTest(1);
-
-      await stub.insertInterruptedStream("stream-exctx", "req-exctx", [
-        {
-          body: JSON.stringify({ type: "start", messageId: "a-exctx" }),
-          index: 0
-        },
-        { body: JSON.stringify({ type: "text-start" }), index: 1 },
-        {
-          body: JSON.stringify({
-            type: "text-delta",
-            delta: "work before giving up"
-          }),
-          index: 2
-        }
-      ]);
-      await stub.insertInterruptedFiber("__cf_internal_chat_turn:req-exctx");
-      // `lastAttemptAt` aged past the alarm-debounce window (#1637/#1638) so this
-      // wake counts as a genuine new attempt (1 → 2 > maxAttempts) and exhausts,
-      // rather than being collapsed as a debounced reconnect.
-      await stub.seedIncidentForTest({
-        incidentId: "req-exctx:",
-        requestId: "req-exctx",
-        recoveryKind: "continue",
-        attempt: 1,
-        maxAttempts: 1,
-        status: "scheduled",
-        firstSeenAt: Date.now() - 60_000,
-        lastAttemptAt: Date.now() - 60_000,
-        // The marker is derived from the stream log, so the seeded stream's
-        // segments already count. Record them as the incident's last observed
-        // progress: this wake must see no NEW content, exactly as a real
-        // incident that opened over this stream would.
-        progress: await stub.readProgressMarkerForTest()
-      });
-
-      await stub.triggerFiberRecovery();
-
-      const exhausted = await stub.getExhaustedContextsForTest();
-      expect(exhausted).toHaveLength(1);
-      const ctx = exhausted[0];
-      expect(ctx.recoveryRootRequestId).toBe("req-exctx");
-      expect(ctx.terminalMessage.length).toBeGreaterThan(0);
-      expect(ctx.partialText).toContain("work before giving up");
-      expect(ctx.reason).toBe("max_attempts_exceeded");
-      // streamId + createdAt let a consumer emit correlated terminal telemetry
-      // (e.g. msSinceTurnStart) without re-deriving identity (D4).
-      expect(ctx.streamId).toBe("stream-exctx");
-      expect(typeof ctx.createdAt).toBe("number");
-    });
   });
 
   describe("durable programmatic turn", () => {
@@ -884,19 +968,35 @@ describe("chatRecovery", () => {
       const { ws } = await connectChatWS(
         `/agents/recovery-slow-stream-agent/${room}`
       );
-      await new Promise((r) => setTimeout(r, 50));
 
       const collecting = collectMessages(ws);
+      const stub = (await getAgentByName(
+        env.RecoverySlowStreamAgent,
+        room
+      )) as unknown as SlowStreamStub;
 
+      // Cancel mid-stream: the stream is held after its first chunk until
+      // the cancel is handled.
+      await stub.holdStreamForTest("req-cancel");
+      onTestFinished(() => stub.releaseStreamForTest("req-cancel"));
       sendChatRequest(ws, "req-cancel", [userMessage], {
         format: "sse",
         chunkCount: 100,
         chunkDelayMs: 50,
         useAbortSignal: true
       });
-
-      await new Promise((r) => setTimeout(r, 300));
+      await vi.waitFor(async () => {
+        expect(await stub.isStreamHeldForTest("req-cancel")).toBe(true);
+      }, BOUNDS);
       sendCancel(ws, "req-cancel");
+      await vi.waitFor(async () => {
+        expect(
+          await stub.handledMessageCountForTest(
+            MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+          )
+        ).toBe(1);
+      }, BOUNDS);
+      await stub.releaseStreamForTest("req-cancel");
 
       const { messages, timedOut } = await collecting;
       expect(timedOut).toBe(false);
@@ -910,18 +1010,7 @@ describe("chatRecovery", () => {
       );
       expect(dataChunks.length).toBeLessThan(100);
 
-      await new Promise((r) => setTimeout(r, 200));
-
-      const stub = (await getAgentByName(
-        env.RecoverySlowStreamAgent,
-        room
-      )) as unknown as SlowStreamStub;
-
-      const fibers = await stub.getActiveFibers();
-      expect(fibers).toHaveLength(0);
-
-      const abortCount = await stub.getAbortControllerCount();
-      expect(abortCount).toBe(0);
+      await cleanedUp(stub);
 
       ws.close(1000);
     });
@@ -931,7 +1020,6 @@ describe("chatRecovery", () => {
       const { ws } = await connectChatWS(
         `/agents/recovery-slow-stream-agent/${room}`
       );
-      await new Promise((r) => setTimeout(r, 50));
 
       const collecting = collectMessages(ws);
 
@@ -947,18 +1035,11 @@ describe("chatRecovery", () => {
       const chatResponses = messages.filter(isUseChatResponseMessage);
       expect(chatResponses.find((m) => m.done === true)).toBeDefined();
 
-      await new Promise((r) => setTimeout(r, 100));
-
       const stub = (await getAgentByName(
         env.RecoverySlowStreamAgent,
         room
       )) as unknown as SlowStreamStub;
-
-      const fibers = await stub.getActiveFibers();
-      expect(fibers).toHaveLength(0);
-
-      const abortCount = await stub.getAbortControllerCount();
-      expect(abortCount).toBe(0);
+      await cleanedUp(stub);
 
       ws.close(1000);
     });
@@ -1015,6 +1096,15 @@ describe("chatRecovery", () => {
       await stub.insertInterruptedFiber("__cf_internal_chat_turn:req-mid");
 
       await stub.triggerFiberRecovery();
+      // Recovery schedules the continuation; it has not started a turn yet,
+      // so the turn queue reads idle until it does. Wait for the turn
+      // itself, then for it to finish.
+      await expect
+        .poll(() => stub.getOnChatMessageCallCount(), {
+          timeout: 10_000,
+          interval: 25
+        })
+        .toBe(1);
       await stub.waitForIdleForTest();
 
       // Progress was made: the continuation re-ran inference and produced new

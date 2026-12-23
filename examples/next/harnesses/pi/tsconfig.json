@@ -3,7 +3,7 @@
   "compilerOptions": {
     "types": [
       "@cloudflare/workers-types",
-      "@cloudflare/vitest-pool-workers/types",
+      "@cloudflare/vitest-plugin/types",
       "vite/client"
     ],
     "paths": {
@@ -31,7 +31,8 @@
       "@earendil-works/pi-telemetry/*": [
         "./node_modules/@earendil-works/pi-telemetry/dist/*"
       ]
-    }
+    },
+    "module": "esnext"
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "env.d.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", ".cloudflare/types"]
 }

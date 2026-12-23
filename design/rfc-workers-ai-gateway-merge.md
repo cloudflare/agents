@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # RFC: Merge `ai-gateway-provider` into `workers-ai-provider`
 
 Status: accepted — implemented in [cloudflare/ai#573](https://github.com/cloudflare/ai/pull/573) (single `createWorkersAI` entry; run + gateway transports; resume; client/server fallback; BYOK; metadata; full provider registry; live e2e). Remaining open questions are follow-ups, not blockers.
@@ -6,7 +8,7 @@ Status: accepted — implemented in [cloudflare/ai#573](https://github.com/cloud
 > repo (`packages/workers-ai-provider`, `packages/ai-gateway-provider`). This RFC
 > lives here because the motivation — resumable LLM streams in Think — is an
 > agents-repo concern, and the empirical groundwork is the
-> [`experimental/gateway-resume`](../experimental/gateway-resume/README.md) harness.
+> [`experimental/gateway-resume`](https://github.com/cloudflare/agents/tree/49e9d3f86d8b7f92f1a43beb057608914b60ddfd/experimental/gateway-resume) (a harness, since removed; the link is pinned to the last commit that had it) harness.
 
 ## The problem
 
@@ -926,7 +928,7 @@ RFC-first otherwise.
 
 ## History
 
-- Empirical basis: [`experimental/gateway-resume`](../experimental/gateway-resume/README.md)
+- Empirical basis: [`experimental/gateway-resume`](https://github.com/cloudflare/agents/tree/49e9d3f86d8b7f92f1a43beb057608914b60ddfd/experimental/gateway-resume) (a harness, since removed; the link is pinned to the last commit that had it)
   — verified native resume across OpenAI / Anthropic / Google catalog models.
 - Reference (not a dependency): [cloudflare/ai#409](https://github.com/cloudflare/ai/pull/409)
   — `createAIGateway` decorator rewrite (open; not expected to land soon). We

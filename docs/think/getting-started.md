@@ -26,32 +26,45 @@ Install dependencies:
 
 ```sh
 npm install @cloudflare/think @cloudflare/computer agents ai zod react react-dom
-npm install -D wrangler @cloudflare/vite-plugin @cloudflare/workers-types @vitejs/plugin-react @tailwindcss/vite tailwindcss typescript vite
+npm install -D cf @cloudflare/vite-plugin@^2 @cloudflare/workers-types @vitejs/plugin-react @tailwindcss/vite tailwindcss typescript vite
 ```
 
 Think bundles [`workers-ai-provider`](https://www.npmjs.com/package/workers-ai-provider), so you do not need to install or import it for the common case — `getModel()` can return a model id string (see below).
 
-## 2. Configure wrangler
+## 2. Configure the Worker
 
-Create `wrangler.jsonc`:
+Create `cloudflare.config.ts`:
 
-```jsonc
-{
-  "name": "my-think-agent",
-  "compatibility_date": "2026-01-28",
-  "compatibility_flags": ["nodejs_compat"],
-  "ai": { "binding": "AI" },
-  "assets": {
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/agents/*"]
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-think-agent",
+  entrypoint,
+  compatibilityDate: "2026-01-28",
+  compatibilityFlags: ["nodejs_compat"],
+  assets: {
+    notFoundHandling: "single-page-application",
+    runWorkerFirst: ["/agents/*"]
   },
-  "durable_objects": {
-    "bindings": [{ "class_name": "MyAgent", "name": "MyAgent" }]
-  },
-  "migrations": [{ "new_sqlite_classes": ["MyAgent"], "tag": "v1" }],
-  "main": "src/server.ts"
-}
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
+
+Pass the `worker` value, not its name, to `bindings.durableObject()`: that keeps `env.MyAgent` typed. The [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md) guide in `agents` explains why.
 
 Create `vite.config.ts`:
 
@@ -70,9 +83,15 @@ Create `tsconfig.json`:
 
 ```json
 {
-  "extends": "agents/tsconfig"
+  "extends": "agents/tsconfig",
+  "include": ["**/*", ".cloudflare/types"],
+  "compilerOptions": {
+    "module": "esnext"
+  }
 }
 ```
+
+`module: "esnext"` allows the `with { type: "cf-worker" }` import in `cloudflare.config.ts`. `cf` writes the `Env` type to `.cloudflare/types/` when the dev server starts; add `.cloudflare/` to `.gitignore`.
 
 ## 3. Define the agent
 
@@ -87,7 +106,7 @@ export class MyAgent extends Think<Env> {
     // A string is resolved through Think's built-in workers-ai-provider off the
     // `AI` binding. Use a "@cf/..." id for Workers AI, or a "provider/model"
     // slug like "openai/gpt-5.5" to route through AI Gateway.
-    return "@cf/moonshotai/kimi-k2.7-code";
+    return "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
   }
 
   getSystemPrompt() {
@@ -191,12 +210,14 @@ Create `index.html`:
 ## 5. Run it
 
 ```sh
-npx vite dev
+npx cf dev
 ```
 
 Open the browser and send a message. The agent responds with streaming text, and workspace file tools are available to the model automatically.
 
 > **`setMessages` is display-only on Think.** Think is server-authoritative — its transcript is a projection of the Session tree, not a flat array the client owns. `useAgentChat` from `@cloudflare/think/react` therefore keeps `setMessages` local to the React view: edits update what's on screen but are **not** persisted and won't survive a refresh or reconnect (the server re-projects the authoritative history). To persist a clear, call `clearHistory()`. If you push a full transcript to Think anyway (for example, by using `@cloudflare/ai-chat/react` against a Think server), the server ignores it and logs a one-time dev warning.
+
+To inspect a deployed turn in the dashboard, follow [Trace your first agent turn](https://github.com/cloudflare/agents/blob/main/docs/agents/getting-started-with-tracing.md). With `@cloudflare/think`, set `tracing` on your class without wrapping the AI SDK yourself.
 
 ## 6. Add persistent memory
 
@@ -207,7 +228,7 @@ import type { ContextConfig } from "agents/context";
 
 export class MyAgent extends Think<Env> {
   getModel() {
-    return "@cf/moonshotai/kimi-k2.7-code";
+    return "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
   }
 
   configureContext(): ContextConfig[] {
@@ -231,9 +252,9 @@ export class MyAgent extends Think<Env> {
 
 Now the model sees a `MEMORY` section in its system prompt and gets a `set_context` tool to update it. A block declared without a `provider` is auto-wired to durable per-agent SQLite, so facts written to memory survive DO hibernation and restarts.
 
-When you declare context blocks, the system prompt is built from those blocks rather than `getSystemPrompt()`. The `"soul"` block above acts as the system identity: it is read-only and always appears first. The `"memory"` block is writable, and the model updates it when it learns something useful. The frozen system prompt is always persisted, so a cold wake reuses the exact prompt string the model already cached.
+When you declare context blocks, the system prompt is built from those blocks, with an overridden `getSystemPrompt()` at the top. The `"soul"` block above acts as the system identity: it is read-only and always appears first. The `"memory"` block is writable, and the model updates it when it learns something useful. The frozen system prompt is always persisted, so a cold wake reuses the exact prompt string the model already cached.
 
-The assembled blocks are available as `this.context` once the Lifecycle has started. See the [Context documentation](https://github.com/cloudflare/agents/blob/main/docs/agents/context.md) for providers, tools, and frozen-prompt behavior, and the [Sessions documentation](https://github.com/cloudflare/agents/blob/main/docs/agents/sessions.md) for compaction, search, and multi-session support.
+The assembled blocks are available as `this.context` once the Lifecycle has started. See [Context](./context.md) for providers, tools, and what the model is sent, and the [Sessions documentation](https://github.com/cloudflare/agents/blob/main/docs/agents/sessions.md) for compaction, search, and multi-session support.
 
 ## 7. Add custom tools
 
@@ -315,5 +336,5 @@ See [Lifecycle Hooks](./lifecycle-hooks.md) for the full reference.
 - [Tools](./tools.md) — workspace tools, code execution, extensions
 - [Client Tools](./client-tools.md) — browser-side tools, approval flows, concurrency
 - [Sub-agents and Programmatic Turns](./sub-agents.md) — RPC streaming, scheduled turns, recovery
-- [Context](https://github.com/cloudflare/agents/blob/main/docs/agents/context.md) — context blocks, providers, prompt assembly
+- [Context](./context.md) — context blocks, providers, what the model is sent
 - [Sessions](https://github.com/cloudflare/agents/blob/main/docs/agents/sessions.md) — compaction, search, attachments, multi-session

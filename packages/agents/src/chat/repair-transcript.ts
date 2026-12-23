@@ -19,7 +19,11 @@
  */
 
 import type { UIMessage } from "ai";
-import { normalizeToolInput } from "./message-builder";
+import { normalizeToolInput, settleInterruptedPart } from "./message-builder";
+import { partAwaitsClientInteraction } from "./tool-state";
+import { replyIsEmpty } from "./reply-empty";
+
+export { replyIsEmpty };
 
 /**
  * Whether a tool part already has a settled result the provider accepts, so it
@@ -44,6 +48,93 @@ export function toolPartHasSettledResult(
   );
 }
 
+/** The tool call id of a tool part, or `undefined` for any other part. */
+function toolCallIdOf(record: Record<string, unknown>): string | undefined {
+  const isToolPart =
+    typeof record.type === "string" &&
+    (record.type.startsWith("tool-") || record.type === "dynamic-tool");
+  return isToolPart &&
+    typeof record.toolCallId === "string" &&
+    record.toolCallId.length > 0
+    ? record.toolCallId
+    : undefined;
+}
+
+/**
+ * Remove the reasoning an assistant message ends in.
+ *
+ * Anthropic rejects a request in which an assistant message's final block
+ * is a thinking block ("The final block in an assistant message cannot be
+ * `thinking`"), whether that message is the last one or a user message or a
+ * tool result follows it. A reply cut off right after the model's reasoning
+ * is stored in exactly that shape, and would fail every later request.
+ *
+ * `convertToModelMessages` turns each step of a UI message into its own
+ * assistant message, and the Anthropic provider joins consecutive ones. So
+ * reasoning is safe when anything the model is sent comes after it in the
+ * message (text, a file, a tool call), in the same step or a later one, and
+ * unsafe only at the end. This removes every reasoning part after the last
+ * such part, then the `step-start` markers left with nothing after them.
+ * A text part with no text goes with it: it is the start of an answer the
+ * model never wrote, and a continuation would write its answer into it, in
+ * front of its own reasoning. Parts that send nothing to the model but that
+ * a client shows (sources, data parts) are kept.
+ *
+ * @returns The same message when it does not end in reasoning.
+ */
+export function stripTrailingReasoning<TMessage extends UIMessage>(
+  message: TMessage
+): TMessage {
+  if (message.role !== "assistant") return message;
+  let lastContent = -1;
+  for (let i = message.parts.length - 1; i >= 0; i--) {
+    if (partSendsContent(message.parts[i])) {
+      lastContent = i;
+      break;
+    }
+  }
+  const tail = message.parts.slice(lastContent + 1);
+  if (!tail.some((part) => part.type === "reasoning")) return message;
+  // A text part in the tail has no text: one with text is content, and the
+  // tail starts after the last content part.
+  const kept = tail.filter(
+    (part) => part.type !== "reasoning" && part.type !== "text"
+  );
+  while (kept.at(-1)?.type === "step-start") kept.pop();
+  return {
+    ...message,
+    parts: [...message.parts.slice(0, lastContent + 1), ...kept]
+  };
+}
+
+/**
+ * Whether the hosts remove this stored reply before the next turn: it holds
+ * nothing once its trailing reasoning is gone ({@link replyIsEmpty} of
+ * {@link stripTrailingReasoning}).
+ */
+export function replyIsRemovedAsEmpty(message: {
+  role: string;
+  parts: ReadonlyArray<unknown>;
+}): boolean {
+  if (message.role !== "assistant") return false;
+  // SAFETY: `stripTrailingReasoning` reads only the role and each part's
+  // `type`, `text` and tool call id, which any stored message carries.
+  return replyIsEmpty(stripTrailingReasoning(message as UIMessage));
+}
+
+function countReasoning(message: UIMessage): number {
+  return message.parts.filter((part) => part.type === "reasoning").length;
+}
+
+/** Whether a part reaches the model as something other than reasoning. */
+function partSendsContent(part: UIMessage["parts"][number]): boolean {
+  const record = part as Record<string, unknown>;
+  if (record.type === "text") {
+    return typeof record.text === "string" && record.text.length > 0;
+  }
+  return record.type === "file" || toolCallIdOf(record) !== undefined;
+}
+
 export interface RepairInterruptedToolPartsOptions {
   /**
    * Decide the replacement for an interrupted tool part (no settled result, not
@@ -52,7 +143,9 @@ export interface RepairInterruptedToolPartsOptions {
    * expose this as an overridable `repairInterruptedToolPart` hook so a subclass
    * can, e.g., convert an interrupted client-resolved tool into a text part.
    */
-  repairPart: (part: UIMessage["parts"][number]) => UIMessage["parts"][number];
+  repairPart: (
+    part: UIMessage["parts"][number]
+  ) => UIMessage["parts"][number] | null;
   /**
    * Whether a tool part already carries a settled result (defaults to
    * {@link toolPartHasSettledResult}).
@@ -72,8 +165,14 @@ export interface RepairInterruptedToolPartsOptions {
    * interaction (an `input-available` client tool or an `approval-requested`
    * part the user may still answer) so it is left verbatim rather than clobbered
    * with an error. Skipped parts are not counted in `removedToolCalls`.
+   *
+   * `context.isLastMessage` is `true` for a part of the last message, the one
+   * no later message follows.
    */
-  shouldRepair?: (part: UIMessage["parts"][number]) => boolean;
+  shouldRepair?: (
+    part: UIMessage["parts"][number],
+    context: { isLastMessage: boolean }
+  ) => boolean;
   /**
    * Also repair `approval-responded` parts in any message a later message
    * follows. Pass `true` only when no continuation will execute them: a turn
@@ -84,6 +183,21 @@ export interface RepairInterruptedToolPartsOptions {
    * `repairPart`. Defaults to `false`.
    */
   repairApprovalResponded?: boolean;
+  /**
+   * Do not report the last message as empty ({@link replyIsEmpty}). A
+   * continuation turn passes `true`: the last message is the one it writes
+   * into. Defaults to `false`.
+   */
+  keepEmptyLastMessage?: boolean;
+  /**
+   * Remove the reasoning an assistant message ends in
+   * ({@link stripTrailingReasoning}) from what is returned and stored.
+   * Defaults to `true`: a reply cut off in its reasoning. The before-turn
+   * repair passes `false`, because a stored reply may have completed that
+   * way: it is kept, and the reasoning is left out of the model request
+   * only ({@link requestMessages}).
+   */
+  stripReasoning?: boolean;
 }
 
 export interface RepairInterruptedToolPartsResult {
@@ -95,6 +209,18 @@ export interface RepairInterruptedToolPartsResult {
   normalizedInputs: number;
   /** The tool-call ids that were repaired. */
   toolCallIds: string[];
+  /**
+   * Count of reasoning parts removed from the end of assistant messages
+   * ({@link stripTrailingReasoning}).
+   */
+  removedReasoningParts: number;
+  /**
+   * Ids of the assistant messages in `messages` that hold nothing
+   * ({@link replyIsEmpty}), whether this repair emptied them or they were
+   * stored that way. `messages` still lists them, in place. A caller that
+   * stores the result removes them.
+   */
+  emptyReplyIds: string[];
 }
 
 /**
@@ -111,6 +237,9 @@ export interface RepairInterruptedToolPartsResult {
  *     `repairPart` (default: flipped to an errored result);
  *   - a tool part WITH a settled result only has its `input` normalized.
  *
+ * An assistant message that ends in reasoning has that reasoning removed
+ * ({@link stripTrailingReasoning}).
+ *
  * Messages with no changed part keep their original object reference so callers
  * can cheaply detect what to persist.
  */
@@ -125,7 +254,9 @@ export function repairInterruptedToolParts(
 
   let removedToolCalls = 0;
   let normalizedInputs = 0;
+  let removedReasoningParts = 0;
   const toolCallIds: string[] = [];
+  const emptyReplyIds: string[] = [];
   const repaired: UIMessage[] = [];
 
   for (const [messageIndex, message] of messages.entries()) {
@@ -134,13 +265,8 @@ export function repairInterruptedToolParts(
     let messageChanged = false;
     for (const part of message.parts) {
       const record = part as Record<string, unknown>;
-      const toolCallId =
-        typeof record.toolCallId === "string" ? record.toolCallId : undefined;
-      const isToolPart =
-        typeof record.type === "string" &&
-        (record.type.startsWith("tool-") || record.type === "dynamic-tool") &&
-        toolCallId;
-      if (!isToolPart) {
+      const toolCallId = toolCallIdOf(record);
+      if (toolCallId === undefined) {
         parts.push(part);
         continue;
       }
@@ -182,7 +308,7 @@ export function repairInterruptedToolParts(
         // clobber a tool-result / approval the client may still replay. Only
         // hosts whose default repair ERRORS the part opt into this; Think keeps
         // the default (repair everything, converting client tools via its hook).
-        if (!shouldRepair(part)) {
+        if (!shouldRepair(part, { isLastMessage })) {
           parts.push(part);
           continue;
         }
@@ -195,12 +321,12 @@ export function repairInterruptedToolParts(
         const normalized = normalizeInput(
           "input" in record ? record.input : undefined
         );
-        parts.push(
-          repairPart({
-            ...part,
-            input: normalized.input
-          } as UIMessage["parts"][number])
-        );
+        // `null` drops the call from the message.
+        const replaced = repairPart({
+          ...part,
+          input: normalized.input
+        } as UIMessage["parts"][number]);
+        if (replaced !== null) parts.push(replaced);
         if (normalized.changed) normalizedInputs++;
         removedToolCalls++;
         messageChanged = true;
@@ -224,13 +350,143 @@ export function repairInterruptedToolParts(
       parts.push(part);
     }
 
-    repaired.push(messageChanged ? { ...message, parts } : message);
+    const settled = messageChanged ? { ...message, parts } : message;
+    const stripped =
+      options.stripReasoning === false
+        ? settled
+        : stripTrailingReasoning(settled);
+    removedReasoningParts += countReasoning(settled) - countReasoning(stripped);
+    repaired.push(stripped);
+    if (
+      replyIsEmpty(stripped) &&
+      !(options.keepEmptyLastMessage && isLastMessage)
+    ) {
+      emptyReplyIds.push(stripped.id);
+    }
   }
 
   return {
     messages: repaired,
     removedToolCalls,
     normalizedInputs,
-    toolCallIds
+    toolCallIds,
+    removedReasoningParts,
+    emptyReplyIds
   };
+}
+
+/**
+ * Settle the tool calls a cut-off reply left unanswered.
+ *
+ * A reply whose stream did not finish (an eviction, a stall, a provider
+ * error, a stop) can hold a tool call with no result. If the tool ran on the
+ * server, its `execute()` died with the stream and nothing will ever answer
+ * it. Hosts call this on such a reply before they persist it, and on the
+ * reply a recovery attempt is about to continue, so the stored transcript
+ * never shows a call as running that nothing is running.
+ *
+ * Reasoning the reply ends in is removed too
+ * ({@link stripTrailingReasoning}): a reply cut off right after the model's
+ * reasoning would otherwise fail every later request.
+ *
+ * A text or reasoning part the cut left `streaming` is closed
+ * (`settleInterruptedPart`).
+ *
+ * A call a client is known to own (`clientToolNames`, from the tool schemas
+ * the client sent) is kept: the client replays its result after a reconnect.
+ * So are `approval-requested` and `approval-responded` calls, which a client
+ * answer or a continuation still completes. Every other unanswered call goes
+ * to `repairPart`, which by default turns it into an errored result.
+ *
+ * Do NOT call this on a reply whose stream finished. There, an unanswered
+ * call is one the stream ended on, so it is waiting for a client, whether or
+ * not the client ever sent that tool's schema.
+ *
+ * The result can be empty ({@link replyIsEmpty}), for a reply cut off while
+ * the model was still reasoning. The caller must not store it.
+ *
+ * @returns The same message when nothing changed.
+ */
+export function settleInterruptedReply<TMessage extends UIMessage>(
+  message: TMessage,
+  options: SettleInterruptedReplyOptions
+): TMessage {
+  // SAFETY: repairInterruptedToolParts returns the message it was given, or a
+  // copy of it with repaired parts.
+  return settleInterruptedReplyParts(message, options).messages[0] as TMessage;
+}
+
+export interface SettleInterruptedReplyOptions {
+  repairPart: RepairInterruptedToolPartsOptions["repairPart"];
+  clientToolNames: ReadonlySet<string>;
+}
+
+function settleInterruptedReplyParts(
+  message: UIMessage,
+  options: SettleInterruptedReplyOptions
+): RepairInterruptedToolPartsResult {
+  const result = repairInterruptedToolParts([message], {
+    repairPart: options.repairPart,
+    // An approved call that has not run yet is kept: the reply is the last
+    // message, and the repair never touches an approved call there.
+    shouldRepair: (part) =>
+      !partAwaitsClientInteraction(part, options.clientToolNames)
+  });
+  // Nothing will write into a text or reasoning part the cut left
+  // `streaming`: a continuation opens parts of its own. Close it, so the
+  // stored reply does not show a part as still being written.
+  const settled = result.messages[0];
+  const parts = settled.parts.map(settleInterruptedPart);
+  return parts.every((part, index) => part === settled.parts[index])
+    ? result
+    : { ...result, messages: [{ ...settled, parts }] };
+}
+
+/**
+ * The messages a model request is built from: each assistant message
+ * without the reasoning it ends in ({@link stripTrailingReasoning}), and
+ * without the messages that leaves empty ({@link replyIsEmpty}). Anthropic
+ * rejects a request in which an assistant message's final block is
+ * thinking. What is stored is not changed: a reply that completed with
+ * only reasoning stays in the transcript.
+ *
+ * @param keepLast - Keep the last message even when it is left empty: a
+ *   continuation turn writes into it.
+ * @returns `messages` itself when nothing ends in reasoning.
+ */
+export function requestMessages(
+  messages: UIMessage[],
+  keepLast = false
+): UIMessage[] {
+  let changed = false;
+  const request: UIMessage[] = [];
+  for (const [index, message] of messages.entries()) {
+    const stripped = stripTrailingReasoning(message);
+    if (stripped !== message) changed = true;
+    if (
+      replyIsEmpty(stripped) &&
+      !(keepLast && index === messages.length - 1)
+    ) {
+      changed = true;
+      continue;
+    }
+    request.push(stripped);
+  }
+  return changed ? request : messages;
+}
+
+/** Whether a stored chunk log holds the `finish` chunk of its stream. */
+export function streamChunksFinished(
+  chunks: ReadonlyArray<{ body: string }>
+): boolean {
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    try {
+      if ((JSON.parse(chunks[i].body) as { type?: string }).type === "finish") {
+        return true;
+      }
+    } catch {
+      // A malformed body is not a finish chunk.
+    }
+  }
+  return false;
 }

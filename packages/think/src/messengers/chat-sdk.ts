@@ -16,7 +16,6 @@ import { Chat, Message, ThreadImpl } from "chat";
 import type {
   Agent,
   FiberContext,
-  FiberRecoveryContext,
   FiberRecoveryResult,
   StartFiberOptions,
   SubAgentClass,
@@ -26,6 +25,12 @@ import { createChatSdkState, defaultKeyShard } from "agents/chat-sdk";
 import type { ChatSdkStateAdapterOptions } from "agents/chat-sdk";
 import { ChatSdkStateAgent } from "agents/chat-sdk";
 import type { StreamCallback } from "../think";
+import {
+  postApology,
+  type LiveMessengerReply,
+  type MessengerReplyPayload,
+  type RecordReplyStage
+} from "./reply-task";
 import type {
   MessengerAttachment,
   MessengerAction,
@@ -44,12 +49,11 @@ import {
 import {
   deliverMessengerReply,
   EMPTY_MESSENGER_RESPONSE,
+  ERROR_MESSENGER_RESPONSE,
   INTERRUPTED_MESSENGER_RESPONSE,
-  MESSENGER_REPLY_FIBER_NAME,
   messengerReplyRecoveryMode,
-  messengerReplySnapshot,
-  parseMessengerReplySnapshot,
-  type MessengerReplySnapshot,
+  reviveMessengerEvent,
+  type MessengerReplyStage,
   type MessengerDeliveryPolicy,
   type MessengerDeliverySurface,
   type MessengerDeliveryTarget
@@ -64,15 +68,19 @@ export class ThinkMessengerStateAgent extends ChatSdkStateAgent {}
  */
 const FALLBACK_STREAMING_PLACEHOLDER_TEXT = null;
 
-/** The posts that deliver a recovered messenger reply, in order. */
-function recoveredReplyPosts(
+/** The posts that deliver a recovered messenger reply, in order. @internal */
+export function recoveredReplyPosts(
   definition: { delivery?: MessengerDeliveryPolicy },
   input: {
     outcome: "completed" | "interrupted";
     text?: string;
     partialPosted?: boolean;
+    notice?: true;
   }
 ): Array<string | { markdown: string }> {
+  if (input.notice) {
+    return [definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE];
+  }
   if (input.outcome === "interrupted") {
     return [
       definition.delivery?.interruptedResponseText ??
@@ -149,7 +157,7 @@ export type MessengerConcurrency = ConcurrencyStrategy | ConcurrencyConfig;
  * Chat SDK default (90 seconds) drops follow-ups sent early in a long turn,
  * so Think applies this unless `queueEntryTtlMs` is set explicitly.
  */
-export const MESSENGER_QUEUE_ENTRY_TTL_MS = 30 * 60 * 1000;
+const MESSENGER_QUEUE_ENTRY_TTL_MS = 30 * 60 * 1000;
 
 export const DEFAULT_MESSENGER_CONCURRENCY: MessengerConcurrency = {
   debounceMs: 600,
@@ -173,6 +181,55 @@ interface ChatSdkQueueInternals {
     threadId: string,
     lockKey: string
   ): Promise<void>;
+}
+
+/**
+ * Answer the messages queued on `threadId` behind a reply whose isolate
+ * died: once the dead holder's lock expires, take the lock and hand the
+ * queue to the SDK's own drain. A live holder drains the queue itself,
+ * which ends the wait.
+ *
+ * @internal
+ */
+export async function drainStrandedQueue(
+  chat: Chat<Record<string, Adapter>>,
+  definition: NormalizedMessengerDefinition,
+  threadId: string
+): Promise<void> {
+  const internals = chat as unknown as Partial<ChatSdkQueueInternals>;
+  if (
+    typeof internals.getLockKey !== "function" ||
+    typeof internals.drainQueue !== "function"
+  ) {
+    return;
+  }
+  await chat.initialize();
+  const state = chat.getState();
+  const lockKey = await internals.getLockKey.call(
+    chat,
+    definition.adapter,
+    threadId
+  );
+  const deadline = Date.now() + CHAT_SDK_LOCK_TTL_MS + 5_000;
+  while ((await state.queueDepth(lockKey)) > 0) {
+    const lock = await state.acquireLock(lockKey, CHAT_SDK_LOCK_TTL_MS);
+    if (lock) {
+      try {
+        await internals.drainQueue.call(
+          chat,
+          lock,
+          definition.adapter,
+          threadId,
+          lockKey
+        );
+      } finally {
+        await state.releaseLock(lock);
+      }
+      return;
+    }
+    if (Date.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
 }
 
 /** Fill in Think's queue-entry TTL where the setting leaves it unset. */
@@ -251,15 +308,10 @@ export interface MessengerThinkHost extends MessengerThinkTarget {
   ): Promise<MessengerFiberStartResult>;
   resolveFiber(id: string, result: FiberRecoveryResult): Promise<boolean>;
   /**
-   * Durably accept one messenger reply run on the host's Tasks capability
-   * and execute it inline while this isolate lives. The same idempotency key
-   * joins the existing run (`accepted: false`).
+   * Durably accept one messenger reply as a delivery and answer it inline
+   * while this isolate lives. The same id joins a reply still running.
    */
-  _runMessengerReplyTask(input: {
-    nonce: string;
-    idempotencyKey: string;
-    metadata: Record<string, unknown>;
-  }): Promise<{ accepted: boolean }>;
+  _sendMessengerReply(id: string, live: LiveMessengerReply): Promise<void>;
   subAgent<T extends Agent>(
     agentClass: SubAgentClass<T>,
     name: string
@@ -268,7 +320,7 @@ export interface MessengerThinkHost extends MessengerThinkTarget {
   keepAliveWhile?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
-export interface MessengerFiberStartResult {
+interface MessengerFiberStartResult {
   accepted: boolean;
   fiberId: string;
   snapshot?: unknown;
@@ -286,25 +338,6 @@ export function chatSdkMessenger(
 
 export class ThinkMessengerRuntime {
   private chat?: Chat<Record<string, Adapter>>;
-  /**
-   * Live reply closures keyed by run nonce. A closure exists only in the
-   * isolate that accepted the webhook; an interrupted reply is recovered on
-   * wake through {@link handleFiberRecovery} from its persisted snapshot.
-   */
-  private readonly liveReplies = new Map<
-    string,
-    {
-      definition: NormalizedMessengerDefinition;
-      event: MessengerEvent;
-      thread: ChatThread;
-      snapshotEvent: ReturnType<typeof serializableMessengerEvent>;
-      snapshotThread: ReturnType<ChatThread["toJSON"]>;
-    }
-  >();
-  private readonly definitionsByAdapterName = new Map<
-    string,
-    NormalizedMessengerDefinition
-  >();
   private readonly definitionsById = new Map<
     string,
     NormalizedMessengerDefinition
@@ -323,7 +356,6 @@ export class ThinkMessengerRuntime {
     );
     this.definitions = normalizeMessengers(definitions);
     for (const definition of this.definitions) {
-      this.definitionsByAdapterName.set(definition.adapterName, definition);
       this.definitionsById.set(definition.id, definition);
     }
   }
@@ -374,115 +406,52 @@ export class ThinkMessengerRuntime {
     return chat.webhooks[definition.adapterName](request);
   }
 
-  async handleFiberRecovery(
-    ctx: FiberRecoveryContext,
-    options?: {
-      /**
-       * Capability-run recovery: persist re-entry checkpoints here instead
-       * of the legacy managed-fiber ledger, whose row does not exist for
-       * runs on the Tasks capability. Terminal settlement is implied by the
-       * caller's recovery decision, so the legacy `resolveFiber` completion
-       * calls are skipped when this hook is present.
-       */
-      persistRecoverySnapshot?: (
-        snapshot: ReturnType<typeof messengerReplySnapshot>
-      ) => Promise<void> | void;
-      /**
-       * Whether the caller replays this recovery after it throws `error`.
-       * Messages queued behind the reply are drained only once it settles,
-       * so they are never answered ahead of it. Default: no replay.
-       */
-      retriesAfter?: (error: unknown) => boolean;
-    }
-  ): Promise<boolean> {
-    if (ctx.name !== MESSENGER_REPLY_FIBER_NAME) {
-      return false;
-    }
-
-    const snapshot = parseMessengerReplySnapshot(ctx.snapshot);
-    if (!snapshot) {
-      return false;
-    }
-
-    const definition = this.definitionsById.get(snapshot.event.messengerId);
+  /**
+   * Answer again, or apologize, for a reply a reset cut off at `stage`.
+   *
+   * @internal
+   */
+  async recoverReply(
+    payload: MessengerReplyPayload,
+    stage: MessengerReplyStage,
+    record: RecordReplyStage
+  ): Promise<void> {
+    const event = reviveMessengerEvent(payload.event);
+    const definition = this.definitionsById.get(event.messengerId);
     if (!definition) {
       throw new Error(
-        `No messenger definition found for recovered messenger ${snapshot.event.messengerId}`
+        `No messenger definition found for recovered messenger ${event.messengerId}`
       );
     }
-
-    const thread = this.reviveThread(definition, snapshot.thread);
-    let handled: boolean;
-    try {
-      handled = await this.recoverReply(
-        ctx,
-        definition,
+    const thread = this.reviveThread(definition, payload.thread);
+    const mode = messengerReplyRecoveryMode(stage);
+    if (mode === "answer") {
+      await this.answer(definition, event, thread, record, event);
+      return;
+    }
+    if (mode === "apologize") {
+      await postApology(
         thread,
-        snapshot,
-        options
+        definition.delivery?.interruptedResponseText ??
+          INTERRUPTED_MESSENGER_RESPONSE,
+        definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+        () => record("completed")
       );
-    } catch (error) {
-      if (!options?.retriesAfter?.(error)) {
-        this.drainQueuedMessagesInBackground(definition, thread.id);
-      }
-      throw error;
+      record("completed");
     }
-    this.drainQueuedMessagesInBackground(definition, thread.id);
-    return handled;
   }
 
-  private async recoverReply(
-    ctx: FiberRecoveryContext,
-    definition: NormalizedMessengerDefinition,
-    thread: ChatThread,
-    snapshot: MessengerReplySnapshot,
-    options:
-      | {
-          persistRecoverySnapshot?: (
-            snapshot: ReturnType<typeof messengerReplySnapshot>
-          ) => Promise<void> | void;
-        }
-      | undefined
-  ): Promise<boolean> {
-    const mode = messengerReplyRecoveryMode(snapshot);
-
-    if (mode === "answer") {
-      await this.answer(
-        definition,
-        snapshot.event,
-        thread,
-        undefined,
-        snapshot.event,
-        async (nextSnapshot) => {
-          if (options?.persistRecoverySnapshot) {
-            await options.persistRecoverySnapshot(nextSnapshot);
-            return;
-          }
-          await this.host.resolveFiber(ctx.id, {
-            snapshot: nextSnapshot,
-            status:
-              nextSnapshot.stage === "completed" ? "completed" : "interrupted"
-          });
-        }
-      );
-      return true;
-    }
-
-    if (mode === "apologize") {
-      await thread.post(
-        definition.delivery?.interruptedResponseText ??
-          INTERRUPTED_MESSENGER_RESPONSE
-      );
-      if (!options?.persistRecoverySnapshot) {
-        await this.host.resolveFiber(ctx.id, { status: "completed" });
-      }
-      return true;
-    }
-
-    if (!options?.persistRecoverySnapshot) {
-      await this.host.resolveFiber(ctx.id, { status: "completed" });
-    }
-    return true;
+  /**
+   * After a recovered reply ended or gave up, answer the messages queued
+   * behind it.
+   *
+   * @internal
+   */
+  drainAfterRecovery(payload: MessengerReplyPayload): void {
+    const definition = this.definitionsById.get(payload.event.messengerId);
+    if (!definition) return;
+    const thread = this.reviveThread(definition, payload.thread);
+    this.drainQueuedMessagesInBackground(definition, thread.id);
   }
 
   /**
@@ -511,208 +480,21 @@ export class ThinkMessengerRuntime {
     definition: NormalizedMessengerDefinition,
     threadId: string
   ): Promise<void> {
-    const chat = (this.chat ??= this.createChat());
-    const internals = chat as unknown as Partial<ChatSdkQueueInternals>;
-    if (
-      typeof internals.getLockKey !== "function" ||
-      typeof internals.drainQueue !== "function"
-    ) {
-      return;
-    }
-    await chat.initialize();
-    const state = chat.getState();
-    const lockKey = await internals.getLockKey.call(
-      chat,
-      definition.adapter,
+    await drainStrandedQueue(
+      (this.chat ??= this.createChat()),
+      definition,
       threadId
     );
-    const deadline = Date.now() + CHAT_SDK_LOCK_TTL_MS + 5_000;
-    while ((await state.queueDepth(lockKey)) > 0) {
-      const lock = await state.acquireLock(lockKey, CHAT_SDK_LOCK_TTL_MS);
-      if (lock) {
-        try {
-          await internals.drainQueue.call(
-            chat,
-            lock,
-            definition.adapter,
-            threadId,
-            lockKey
-          );
-        } finally {
-          await state.releaseLock(lock);
-        }
-        return;
-      }
-      if (Date.now() >= deadline) return;
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-    }
   }
 
   private createChat(): Chat<Record<string, Adapter>> {
-    const adapters = Object.fromEntries(
-      this.definitions.map((definition) => [
-        definition.adapterName,
-        definition.adapter
-      ])
-    ) as Record<string, Adapter>;
-    const chat = new Chat({
-      adapters,
+    return createMessengerChat({
+      definitions: this.definitions,
       concurrency: this.concurrency,
-      fallbackStreamingPlaceholderText: FALLBACK_STREAMING_PLACEHOLDER_TEXT,
-      state: createChatSdkState({
-        agent: ThinkMessengerStateAgent,
-        keyShard: (key) => this.shardStateKey(key),
-        // The Chat SDK never extends its 30 second thread lock while a
-        // handler runs; a Think turn often takes longer.
-        lockHeartbeat: true,
-        parent: this.host as unknown as ChatSdkStateAdapterOptions["parent"],
-        shardKey: (threadId) => this.shardThread(threadId)
-      }),
-      userName: this.definitions[0]?.userName ?? "think"
-    } satisfies ChatConfig<Record<string, Adapter>>);
-
-    chat.onDirectMessage(async (thread, message, _channel, context) => {
-      const definition = this.definitionForThread(thread);
-      if (!definition) return;
-      if (definition.respondTo.includes("direct-message")) {
-        await this.enqueueReply(
-          definition,
-          await this.toEvent(definition, {
-            eventKind: "direct-message",
-            message,
-            skipped: context?.skipped,
-            thread
-          }),
-          thread
-        );
-      }
+      parent: this.host,
+      onEvent: (definition, event, thread) =>
+        this.enqueueReply(definition, event, thread)
     });
-
-    chat.onNewMention(async (thread, message, context) => {
-      const definition = this.definitionForThread(thread);
-      if (!definition) return;
-      if (definition.subscribeOnMention) {
-        await thread.subscribe();
-      }
-      if (definition.respondTo.includes("mention")) {
-        await this.enqueueReply(
-          definition,
-          await this.toEvent(definition, {
-            eventKind: "mention",
-            message,
-            skipped: context?.skipped,
-            thread
-          }),
-          thread
-        );
-      }
-    });
-
-    // A burst is routed on its newest message only. When an earlier message
-    // in an unsubscribed thread mentioned the bot, answer the burst as that
-    // mention instead of letting it fall through unanswered.
-    chat.onNewMessage(/[\s\S]*/, async (thread, message, context) => {
-      const definition = this.definitionForThread(thread);
-      if (!definition || !definition.respondTo.includes("mention")) return;
-      if (!context?.skipped.some((skipped) => mentionsBot(definition, skipped)))
-        return;
-      if (definition.subscribeOnMention) {
-        await thread.subscribe();
-      }
-      await this.enqueueReply(
-        definition,
-        await this.toEvent(definition, {
-          eventKind: "mention",
-          message,
-          skipped: context.skipped,
-          thread
-        }),
-        thread
-      );
-    });
-
-    chat.onSubscribedMessage(async (thread, message, context) => {
-      const definition = this.definitionForThread(thread);
-      if (!definition) return;
-      const mentioned =
-        message.isMention ||
-        (context?.skipped.some((skipped) => mentionsBot(definition, skipped)) ??
-          false);
-      if (
-        definition.respondTo.includes("subscribed-thread") ||
-        (mentioned && definition.respondTo.includes("mention"))
-      ) {
-        await this.enqueueReply(
-          definition,
-          await this.toEvent(definition, {
-            eventKind: mentioned ? "mention" : "subscribed-message",
-            message,
-            skipped: context?.skipped,
-            thread
-          }),
-          thread
-        );
-      }
-    });
-
-    chat.onAction(async (event) => {
-      if (!event.thread) return;
-      const thread = event.thread as ChatThread;
-      const definition = this.definitionForThread(thread);
-      if (!definition) return;
-      if (definition.respondTo.includes("action")) {
-        await this.enqueueReply(
-          definition,
-          await this.toEvent(definition, {
-            action: event,
-            eventKind: "action",
-            raw: event.raw,
-            thread
-          }),
-          thread
-        );
-      }
-    });
-
-    return chat.registerSingleton();
-  }
-
-  /** Whether this isolate still holds the live closure for one reply. */
-  hasLiveReply(nonce: string): boolean {
-    return this.liveReplies.has(nonce);
-  }
-
-  /**
-   * The durable "accepted" snapshot for one live reply, when its closure is
-   * still held. The task definition persists this BEFORE delivery begins:
-   * an isolate lost mid-answer recovers through it, and without it replay
-   * could neither deliver nor apologize.
-   */
-  initialReplySnapshot(nonce: string): unknown | undefined {
-    const entry = this.liveReplies.get(nonce);
-    if (!entry) return undefined;
-    return messengerReplySnapshot(
-      "accepted",
-      entry.snapshotEvent,
-      entry.snapshotThread
-    );
-  }
-
-  /** Execute one live (same-isolate) reply under the given fiber context. */
-  async executeLiveReply(nonce: string, fiber: FiberContext): Promise<void> {
-    const entry = this.liveReplies.get(nonce);
-    if (!entry) {
-      throw new Error(
-        "Messenger reply closure is no longer available in this isolate"
-      );
-    }
-    await this.answer(
-      entry.definition,
-      entry.event,
-      entry.thread,
-      fiber,
-      entry.snapshotEvent
-    );
   }
 
   private async enqueueReply(
@@ -721,54 +503,29 @@ export class ThinkMessengerRuntime {
     thread: ChatThread
   ): Promise<void> {
     const snapshotEvent = serializableMessengerEvent(event);
-    const snapshotThread = thread.toJSON();
-    const nonce = crypto.randomUUID();
-    this.liveReplies.set(nonce, {
-      definition,
-      event,
-      thread,
-      snapshotEvent,
-      snapshotThread
+    // Durable acceptance plus inline execution, as one delivery. A
+    // duplicate webhook joins a reply still running; a reply a reset cut
+    // off is answered again or apologized for on wake, by its stage.
+    await this.host._sendMessengerReply(idempotencyKeyForEvent(event), {
+      payload: { event: snapshotEvent, thread: thread.toJSON() },
+      answer: (record) =>
+        this.answer(definition, event, thread, record, snapshotEvent)
     });
-    try {
-      // Durable acceptance plus inline execution on the host's Fibers
-      // capability. A duplicate webhook joins the existing run
-      // (`accepted: false`) and returns; an interrupted run is recovered on
-      // wake by the reply definition's `recover` callback, which replaces
-      // the legacy join-time recovery branch.
-      await this.host._runMessengerReplyTask({
-        nonce,
-        idempotencyKey: idempotencyKeyForEvent(event),
-        metadata: {
-          messengerId: event.messengerId,
-          messageId: event.message?.id,
-          provider: event.provider,
-          threadId: event.thread.id
-        }
-      });
-    } finally {
-      this.liveReplies.delete(nonce);
-    }
   }
 
   private async answer(
     definition: NormalizedMessengerDefinition,
     event: MessengerEvent,
     thread: ChatThread,
-    fiber?: FiberContext,
-    snapshotEvent = serializableMessengerEvent(event),
-    checkpoint?: (
-      snapshot: ReturnType<typeof messengerReplySnapshot>
-    ) => Promise<void> | void
+    record?: RecordReplyStage,
+    snapshotEvent = serializableMessengerEvent(event)
   ): Promise<void> {
     const target = await this.resolveTarget(definition, event);
     await deliverMessengerReply({
       event,
-      checkpoint,
-      fiber,
+      ...(record && { onStage: record }),
       policy: definition.delivery,
       snapshotEvent,
-      snapshotThread: thread.toJSON(),
       surface: thread satisfies MessengerDeliverySurface,
       target,
       userMessage: toMessengerUserMessage(event, definition.channelSpeakerLabel)
@@ -792,7 +549,10 @@ export class ThinkMessengerRuntime {
     if (!definition || !threadId) {
       return undefined;
     }
-    const chat = this.chat ?? this.createChat();
+    const chat = (this.chat ??= this.createChat());
+    // Out of a turn (no webhook yet) the Chat may not have connected its
+    // state, which a post records to.
+    await chat.initialize();
     return chat.thread(threadId) satisfies MessengerDeliverySurface;
   }
 
@@ -810,6 +570,7 @@ export class ThinkMessengerRuntime {
     text?: string;
     partialPosted?: boolean;
     chunk: number;
+    notice?: true;
   }): Promise<{ chunks: number }> {
     const definition = this.definitionsById.get(input.messengerId);
     const surface = await this.resolveDeliverySurface(
@@ -865,66 +626,6 @@ export class ThinkMessengerRuntime {
     };
   }
 
-  private definitionForThread(
-    thread: ChatThread
-  ): NormalizedMessengerDefinition | undefined {
-    return (
-      this.definitionsByAdapterName.get(thread.toJSON().adapterName) ??
-      this.definitionForThreadId(thread.id) ??
-      this.definitionForThreadId(thread.channelId)
-    );
-  }
-
-  private definitionForThreadId(
-    threadId: string | undefined
-  ): NormalizedMessengerDefinition | undefined {
-    if (!threadId) {
-      return undefined;
-    }
-
-    if (this.definitions.length === 1) {
-      return this.definitions[0];
-    }
-
-    return this.definitions.find(
-      (definition) =>
-        threadId === definition.id ||
-        threadId.startsWith(`${definition.id}:`) ||
-        (this.hasUniqueProvider(definition.provider) &&
-          (threadId === definition.provider ||
-            threadId.startsWith(`${definition.provider}:`))) ||
-        threadId === definition.adapterName ||
-        threadId.startsWith(`${definition.adapterName}:`)
-    );
-  }
-
-  private hasUniqueProvider(provider: string): boolean {
-    return (
-      this.definitions.filter((definition) => definition.provider === provider)
-        .length === 1
-    );
-  }
-
-  private shardThread(threadId: string): string {
-    const definition = this.definitionForThreadId(threadId);
-    return (
-      definition?.shardKey?.(threadId) ||
-      threadId.split(":").slice(0, 2).join(":") ||
-      "default"
-    );
-  }
-
-  private shardStateKey(key: string): string | undefined {
-    for (const definition of this.definitions) {
-      const shard = definition.keyShard?.(key);
-      if (shard) {
-        return shard;
-      }
-    }
-
-    return defaultKeyShard(key, (threadId) => this.shardThread(threadId));
-  }
-
   /**
    * `ThreadImpl.fromJSON` (what `chat.reviver()` calls) builds the thread
    * without the Chat's streaming config, so a recovered reply would fall back to
@@ -934,39 +635,215 @@ export class ThinkMessengerRuntime {
     definition: NormalizedMessengerDefinition,
     value: unknown
   ): ChatThread {
-    if (value === undefined) {
-      throw new Error(
-        "Messenger recovery snapshot is missing chat object data"
-      );
-    }
-    const chat = (this.chat ??= this.createChat());
-    const json = JSON.parse(JSON.stringify(value)) as SerializedThread;
-    // Bound explicitly: a lazy thread resolves its adapter from the
-    // module-global Chat singleton on first use, which another runtime in
-    // this isolate can replace while recovery awaits.
-    return new ThreadImpl({
-      adapter: definition.adapter,
-      stateAdapter: chat.getState(),
-      channelId: json.channelId,
-      channelVisibility: json.channelVisibility,
-      currentMessage: json.currentMessage
-        ? Message.fromJSON(json.currentMessage)
-        : undefined,
-      fallbackStreamingPlaceholderText: FALLBACK_STREAMING_PLACEHOLDER_TEXT,
-      id: json.id,
-      isDM: json.isDM
-    });
-  }
-
-  private async toEvent(
-    definition: NormalizedMessengerDefinition,
-    input: ChatSdkMessengerEventInput
-  ): Promise<MessengerEvent> {
-    return (
-      (await definition.toEvent?.(input)) ??
-      defaultChatSdkEvent(definition, input)
+    return reviveMessengerThread(
+      (this.chat ??= this.createChat()),
+      definition,
+      value
     );
   }
+}
+
+/**
+ * The Chat SDK `Chat` a Think's messengers take their webhooks through: its
+ * state on Think's state sub-agents (subscriptions, thread locks, queued
+ * messages), its concurrency, and the handlers that turn what each
+ * messenger answers (`respondTo`) into a {@link MessengerEvent} for
+ * `onEvent`. A handler holds the thread's lock until `onEvent` resolves.
+ *
+ * @internal
+ */
+export function createMessengerChat(options: {
+  definitions: NormalizedMessengerDefinition[];
+  concurrency: MessengerConcurrency;
+  parent: unknown;
+  onEvent(
+    definition: NormalizedMessengerDefinition,
+    event: MessengerEvent,
+    thread: ChatThread
+  ): Promise<void>;
+}): Chat<Record<string, Adapter>> {
+  const { definitions } = options;
+  const lookup = messengerLookup(definitions);
+  const adapters = Object.fromEntries(
+    definitions.map((definition) => [
+      definition.adapterName,
+      definition.adapter
+    ])
+  ) as Record<string, Adapter>;
+  const chat = new Chat({
+    adapters,
+    concurrency: options.concurrency,
+    fallbackStreamingPlaceholderText: FALLBACK_STREAMING_PLACEHOLDER_TEXT,
+    state: createChatSdkState({
+      agent: ThinkMessengerStateAgent,
+      keyShard: (key) => lookup.shardStateKey(key),
+      // The Chat SDK never extends its 30 second thread lock while a
+      // handler runs; a Think turn often takes longer.
+      lockHeartbeat: true,
+      parent: options.parent as ChatSdkStateAdapterOptions["parent"],
+      shardKey: (threadId) => lookup.shardThread(threadId)
+    }),
+    userName: definitions[0]?.userName ?? "think"
+  } satisfies ChatConfig<Record<string, Adapter>>);
+
+  chat.onDirectMessage(async (thread, message, _channel, context) => {
+    const definition = lookup.forThread(thread);
+    if (!definition) return;
+    if (definition.respondTo.includes("direct-message")) {
+      await options.onEvent(
+        definition,
+        await messengerEvent(definition, {
+          eventKind: "direct-message",
+          message,
+          skipped: context?.skipped,
+          thread
+        }),
+        thread
+      );
+    }
+  });
+
+  chat.onNewMention(async (thread, message, context) => {
+    const definition = lookup.forThread(thread);
+    if (!definition) return;
+    if (definition.subscribeOnMention) {
+      await thread.subscribe();
+    }
+    if (definition.respondTo.includes("mention")) {
+      await options.onEvent(
+        definition,
+        await messengerEvent(definition, {
+          eventKind: "mention",
+          message,
+          skipped: context?.skipped,
+          thread
+        }),
+        thread
+      );
+    }
+  });
+
+  // A burst is routed on its newest message only. When an earlier message
+  // in an unsubscribed thread mentioned the bot, answer the burst as that
+  // mention instead of letting it fall through unanswered.
+  chat.onNewMessage(/[\s\S]*/, async (thread, message, context) => {
+    const definition = lookup.forThread(thread);
+    if (!definition || !definition.respondTo.includes("mention")) return;
+    if (!context?.skipped.some((skipped) => mentionsBot(definition, skipped)))
+      return;
+    if (definition.subscribeOnMention) {
+      await thread.subscribe();
+    }
+    await options.onEvent(
+      definition,
+      await messengerEvent(definition, {
+        eventKind: "mention",
+        message,
+        skipped: context.skipped,
+        thread
+      }),
+      thread
+    );
+  });
+
+  chat.onSubscribedMessage(async (thread, message, context) => {
+    const definition = lookup.forThread(thread);
+    if (!definition) return;
+    const mentioned =
+      message.isMention ||
+      (context?.skipped.some((skipped) => mentionsBot(definition, skipped)) ??
+        false);
+    if (
+      definition.respondTo.includes("subscribed-thread") ||
+      (mentioned && definition.respondTo.includes("mention"))
+    ) {
+      await options.onEvent(
+        definition,
+        await messengerEvent(definition, {
+          eventKind: mentioned ? "mention" : "subscribed-message",
+          message,
+          skipped: context?.skipped,
+          thread
+        }),
+        thread
+      );
+    }
+  });
+
+  chat.onAction(async (event) => {
+    if (!event.thread) return;
+    const thread = event.thread as ChatThread;
+    const definition = lookup.forThread(thread);
+    if (!definition) return;
+    if (definition.respondTo.includes("action")) {
+      await options.onEvent(
+        definition,
+        await messengerEvent(definition, {
+          action: event,
+          eventKind: "action",
+          raw: event.raw,
+          thread
+        }),
+        thread
+      );
+    }
+  });
+
+  return chat.registerSingleton();
+}
+
+/** Which messenger a thread or a state key belongs to. */
+function messengerLookup(definitions: NormalizedMessengerDefinition[]) {
+  const byAdapterName = new Map(
+    definitions.map((definition) => [definition.adapterName, definition])
+  );
+  const hasUniqueProvider = (provider: string): boolean =>
+    definitions.filter((definition) => definition.provider === provider)
+      .length === 1;
+  const forThreadId = (
+    threadId: string | undefined
+  ): NormalizedMessengerDefinition | undefined => {
+    if (!threadId) return undefined;
+    if (definitions.length === 1) return definitions[0];
+    return definitions.find(
+      (definition) =>
+        threadId === definition.id ||
+        threadId.startsWith(`${definition.id}:`) ||
+        (hasUniqueProvider(definition.provider) &&
+          (threadId === definition.provider ||
+            threadId.startsWith(`${definition.provider}:`))) ||
+        threadId === definition.adapterName ||
+        threadId.startsWith(`${definition.adapterName}:`)
+    );
+  };
+  const shardThread = (threadId: string): string =>
+    forThreadId(threadId)?.shardKey?.(threadId) ||
+    threadId.split(":").slice(0, 2).join(":") ||
+    "default";
+  return {
+    forThread: (thread: ChatThread) =>
+      byAdapterName.get(thread.toJSON().adapterName) ??
+      forThreadId(thread.id) ??
+      forThreadId(thread.channelId),
+    shardThread,
+    shardStateKey(key: string): string | undefined {
+      for (const definition of definitions) {
+        const shard = definition.keyShard?.(key);
+        if (shard) return shard;
+      }
+      return defaultKeyShard(key, shardThread);
+    }
+  };
+}
+
+async function messengerEvent(
+  definition: NormalizedMessengerDefinition,
+  input: ChatSdkMessengerEventInput
+): Promise<MessengerEvent> {
+  return (
+    (await definition.toEvent?.(input)) ??
+    defaultChatSdkEvent(definition, input)
+  );
 }
 
 export function normalizeMessengers(
@@ -1013,6 +890,40 @@ export function normalizeMessengers(
   }
 
   return normalized;
+}
+
+/**
+ * `ThreadImpl.fromJSON` (what `chat.reviver()` calls) builds the thread
+ * without the Chat's streaming config, so a recovered reply would fall back to
+ * the `"..."` placeholder, and `chat.thread(id)` has no current message to
+ * stream against. Rebuild a reply's thread from its JSON with that config.
+ *
+ * @internal
+ */
+export function reviveMessengerThread(
+  chat: Chat<Record<string, Adapter>>,
+  definition: NormalizedMessengerDefinition,
+  value: unknown
+): ChatThread {
+  if (value === undefined) {
+    throw new Error("Messenger recovery snapshot is missing chat object data");
+  }
+  const json = JSON.parse(JSON.stringify(value)) as SerializedThread;
+  // Bound explicitly: a lazy thread resolves its adapter from the
+  // module-global Chat singleton on first use, which another runtime in
+  // this isolate can replace while recovery awaits.
+  return new ThreadImpl({
+    adapter: definition.adapter,
+    stateAdapter: chat.getState(),
+    channelId: json.channelId,
+    channelVisibility: json.channelVisibility,
+    currentMessage: json.currentMessage
+      ? Message.fromJSON(json.currentMessage)
+      : undefined,
+    fallbackStreamingPlaceholderText: FALLBACK_STREAMING_PLACEHOLDER_TEXT,
+    id: json.id,
+    isDM: json.isDM
+  });
 }
 
 export function defaultConversationName(event: MessengerEvent): string {
@@ -1129,7 +1040,7 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function toMessengerAction(action: ChatActionEvent): MessengerAction {
+function toMessengerAction(action: ChatActionEvent): MessengerAction {
   return {
     actionId: action.actionId,
     messageId: action.messageId,

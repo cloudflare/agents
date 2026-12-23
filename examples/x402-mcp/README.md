@@ -71,7 +71,9 @@ export class PayAgent extends Agent<Env> {
   @callable()
   async callTool(toolName: string, args: Record<string, unknown>) {
     const res = await this.x402Client.callTool(
-      this.requestPaymentConfirmation.bind(this),
+      // The callback only receives the requirements, so pass the tool name
+      // along for the confirmation dialog's resource.
+      (requirements) => this.requestPaymentConfirmation(toolName, requirements),
       { name: toolName, arguments: args }
     );
     return { text: res.content[0]?.text, isError: res.isError };

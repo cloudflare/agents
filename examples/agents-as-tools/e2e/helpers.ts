@@ -14,7 +14,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * the page with `?user=<unique>` so the Assistant DO is fresh —
  * no helper-rows / chat-history / pending-alarm state from a
  * previous test bleeds in. Tests can run repeatedly without
- * `rm -rf .wrangler/state`.
+ * `rm -rf .cloudflare/state`.
  *
  * Originally this also worked around a `partyserver` 0.5.3 bug
  * where alarms inside helper facets lost `ctx.id.name` when they
@@ -94,7 +94,7 @@ export async function waitForChatReady(page: Page): Promise<void> {
  *
  * Timeout is generous (90s) because the wait window has to cover
  * the parent's first-token latency on Workers AI (which can be
- * 5-30s for `kimi-k2.7-code`) plus the time to actually pick a tool
+ * 5-30s for `deepseek-v4.1-flash-1017`) plus the time to actually pick a tool
  * and emit the synthesized `started` event the panel renders from.
  */
 export async function waitForHelperOfType(

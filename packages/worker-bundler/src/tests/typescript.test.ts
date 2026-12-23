@@ -77,6 +77,43 @@ describe("createTypescriptLanguageService", { timeout: 30_000 }, () => {
     );
   });
 
+  it("uses typescriptLibs instead of fetching TypeScript's lib files", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const fileSystem = new InMemoryFileSystem({
+        "tsconfig.json": tsconfig,
+        "index.ts": "const value: string = preloaded;"
+      });
+
+      const environment = await createTypescriptLanguageService({
+        fileSystem,
+        typescriptLibs: {
+          "lib.es2024.d.ts": [
+            "interface Array<T> { length: number; [n: number]: T; }",
+            "interface Boolean {}",
+            "interface CallableFunction {}",
+            "interface Function {}",
+            "interface IArguments {}",
+            "interface NewableFunction {}",
+            "interface Number {}",
+            "interface Object {}",
+            "interface RegExp {}",
+            "interface String {}",
+            "declare const preloaded: number;"
+          ].join("\n")
+        }
+      });
+
+      const diagnostics =
+        environment.languageService.getSemanticDiagnostics("index.ts");
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(diagnostics.map((diagnostic) => diagnostic.code)).toEqual([2322]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("uses default compiler options when no tsconfig.json is present", async () => {
     const fileSystem = new InMemoryFileSystem({
       "index.ts": "const value = 1;"

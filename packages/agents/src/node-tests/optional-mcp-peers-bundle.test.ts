@@ -30,6 +30,29 @@ describe("optional MCP peers", () => {
     ).toBe(true);
   });
 
+  it("pin the v1 SDK exactly and accept any 2.x client and server", async () => {
+    const packageJson = JSON.parse(
+      await readFile(resolve("package.json"), "utf8")
+    ) as {
+      devDependencies: Record<string, string>;
+      peerDependencies: Record<string, string>;
+    };
+
+    // WorkerTransport reads private fields of the v1 SDK transport, so the
+    // peer must match the exact version CI tests.
+    expect(packageJson.peerDependencies["@modelcontextprotocol/sdk"]).toBe(
+      packageJson.devDependencies["@modelcontextprotocol/sdk"]
+    );
+    for (const name of [
+      "@modelcontextprotocol/client",
+      "@modelcontextprotocol/server"
+    ]) {
+      expect(packageJson.peerDependencies[name]).toBe(
+        `^${packageJson.devDependencies[name]}`
+      );
+    }
+  });
+
   for (const [name, entry] of Object.entries(entries)) {
     it(`${name} does not load @modelcontextprotocol/sdk or /server`, async () => {
       const result = await build({

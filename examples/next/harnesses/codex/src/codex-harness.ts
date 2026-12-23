@@ -113,7 +113,11 @@ export type CodexHarnessOptions = {
   readonly sessions: Sessions;
   /** Durable filesystem the Codex tools operate on. */
   readonly workspace: CodexWorkspace;
-  /** AI SDK LanguageModelV4 used for every Codex round and for compaction. */
+  /**
+   * AI SDK LanguageModelV4 used for every Codex round and for compaction. The
+   * Codex harness takes AI SDK models only, never pi-ai's (see
+   * design/rfc-harness-model-provider-boundary.md).
+   */
   readonly model: LanguageModelV4;
   /** Model rounds one turn may take before it is failed. @default 128 */
   readonly maxRounds?: number;
@@ -254,10 +258,14 @@ export class CodexHarness extends LifecycleCapability {
 
   #enqueueDriver(operationId: string): Promise<unknown> {
     // Tasks dedupes on runId, so re-enqueueing an accepted operation is safe.
-    return this.tasks.__DO_NOT_USE_WILL_BREAK__enqueue(
+    return this.tasks.run(
       DRIVER_DEFINITION,
       { operationId },
-      { runId: `codex:${operationId}`, metadata: { operationId } }
+      {
+        runId: `codex:${operationId}`,
+        metadata: { operationId },
+        start: "alarm"
+      }
     );
   }
 

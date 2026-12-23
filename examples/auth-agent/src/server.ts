@@ -2,7 +2,7 @@
  * Worker entry point — routes requests to:
  * 1. /auth/*  → GitHub OAuth login, callback, logout, current user
  * 2. /chat    → user-scoped agent route resolved server-side
- * 3. /*       → Vite SPA (via wrangler assets config)
+ * 3. /*       → Vite SPA (via the assets config in cloudflare.config.ts)
  */
 
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
@@ -27,7 +27,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 
     const result = streamText({
       abortSignal: options?.abortSignal,
-      model: workersai("@cf/moonshotai/kimi-k2.7-code", {
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017", {
         sessionAffinity: this.sessionAffinity
       }),
       instructions: `You are a helpful assistant. The authenticated user's GitHub login is ${this.name}. Address them by their login occasionally.`,

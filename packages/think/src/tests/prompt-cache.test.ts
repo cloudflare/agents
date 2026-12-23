@@ -31,23 +31,28 @@ describe("prompt-cache prefix stability (#2200)", () => {
     expect(prefixBreaks(report)).toEqual([]);
   });
 
-  it("sends a changed remind block after the prefix until a refresh promotes it (#2089)", async () => {
-    const report = await measure("prefix-context-reminder", {
-      turns: 6,
-      environmentByTurn: [
-        "Today is 2026-09-28.",
-        "Today is 2026-09-28.",
-        "Today is 2026-09-29."
-      ],
-      refreshSystemPromptAtTurns: [0, 4]
-    });
+  it("sends a changed remind block once, where it was delivered, until a refresh promotes it (#2089)", async () => {
+    const report = await measure(
+      `prefix-context-reminder-${crypto.randomUUID()}`,
+      {
+        turns: 6,
+        environmentByTurn: [
+          "Today is 2026-09-28.",
+          "Today is 2026-09-28.",
+          "Today is 2026-09-29."
+        ],
+        refreshSystemPromptAtTurns: [0, 4]
+      }
+    );
     const [first] = report;
     expect(first.system).toContain("Today is 2026-09-28.");
+    // The change rides on turn 2's user message and is recorded there, so
+    // later requests render it in the same place rather than moving it.
     expect(report.map((turn) => turn.reminded)).toEqual([
       false,
       false,
       true,
-      true,
+      false,
       false,
       false
     ]);
@@ -55,10 +60,9 @@ describe("prompt-cache prefix stability (#2200)", () => {
       Array(4).fill(first.system)
     );
     expect(report[4].system).toContain("Today is 2026-09-29.");
-    // A standing reminder moves to each new user message, so only the
-    // previous user message falls out of the cache, never the system prompt.
+    // Every request extends the one before it, except the refresh.
     expect(report[2].firstChangedMessage).toBeNull();
-    expect(report[3].firstChangedMessage).toBe(report[2].messages - 1);
+    expect(report[3].firstChangedMessage).toBeNull();
     expect(report[4].firstChangedMessage).toBe(0);
     expect(report[5].firstChangedMessage).toBeNull();
   });
@@ -73,6 +77,15 @@ describe("prompt-cache prefix stability (#2200)", () => {
     expect(roles).toEqual(["system", "user", "assistant", "user"]);
     expect(last).toContain("Continue your previous response");
     expect(last).toContain("Tuesday");
+  });
+
+  it("sends the messages a beforeTurn edited in place and returned", async () => {
+    const agent = await getAgentByName(
+      env.ThinkPromptCacheTestAgent,
+      `edit-in-place-${crypto.randomUUID()}`
+    );
+    const request = await agent.editMessagesInPlaceForTest("edited in place");
+    expect(request).toContain("edited in place");
   });
 
   it("rewrites truncated tool outputs once per step, not every turn", async () => {
@@ -108,8 +121,8 @@ describe("prompt-cache prefix stability (#2200)", () => {
     expect(prefixBreaks(report)).toEqual([6, 10, 14]);
   });
 
-  it("rewrites the prefix once when media is evicted", async () => {
-    const report = await measure("prefix-media", {
+  it("rewrites the prefix once when media is evicted by passes that run on their own", async () => {
+    const report = await measure(`prefix-media-own-${crypto.randomUUID()}`, {
       turns: 8,
       firstTurnMediaChars: 50_000,
       mediaEviction: { keepRecentMessages: 2, minPartBytes: 10_000 }
@@ -118,14 +131,16 @@ describe("prompt-cache prefix stability (#2200)", () => {
     expect(report.at(-1)!.requestChars).toBeLessThan(10_000);
   });
 
-  it("evicts media sent every turn once per truncation step, at defaults (#2356)", async () => {
-    const report = await measure("prefix-media-every-turn", {
-      turns: 16,
-      everyTurnMediaChars: 50_000,
-      mediaEviction: {}
-    });
+  it("evicts media sent every turn once per truncation step, by passes that run on their own", async () => {
+    const report = await measure(
+      `prefix-media-every-turn-own-${crypto.randomUUID()}`,
+      {
+        turns: 16,
+        everyTurnMediaChars: 50_000,
+        mediaEviction: {}
+      }
+    );
     expect(prefixBreaks(report)).toEqual([10, 14]);
-    // Media on the most recent 11 messages is never evicted, whatever turn.
     expect(report.at(-1)!.requestChars).toBeGreaterThan(5 * 50_000);
     expect(report.at(-1)!.requestChars).toBeLessThan(12 * 50_000);
   });

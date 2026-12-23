@@ -4,25 +4,21 @@
  * ThinkRecoveryE2EAgent: mock slow stream with chatRecovery for kill/restart testing.
  */
 import { createWorkersAI } from "workers-ai-provider";
-import { createOpenAI } from "@ai-sdk/openai";
-import { createAnthropic } from "@ai-sdk/anthropic";
 import { Agent, callable, routeAgentRequest } from "agents";
-import type { FiberContext } from "agents";
 import {
-  CHAT_RECOVERY_TASK_NAME,
-  createChatFiberSnapshot,
-  wrapChatFiberSnapshot
-} from "agents/chat";
-import type { ResumableStream } from "agents/chat";
+  EFFECT_TASK,
+  effectKeyOf,
+  effectRunId,
+  stableHash
+} from "../action-ledger";
 import { agentTool } from "agents/agent-tools";
 import type { Adapter } from "chat";
 import {
   chatSdkMessenger,
-  messengerReplySnapshot,
-  MESSENGER_REPLY_FIBER_NAME,
   type MessengerEvent,
   type ThinkMessengers
 } from "../messengers";
+import { sendMessengerReply } from "../messengers/reply-task";
 import { RpcTarget } from "cloudflare:workers";
 import type { WorkflowEvent } from "cloudflare:workers";
 import { tool } from "ai";
@@ -32,7 +28,7 @@ import type { Session } from "../think";
 import type { ObservabilityEvent } from "agents/observability";
 import { Workspace } from "@cloudflare/computer";
 import { action, Think, defaultContextOverflowClassifier } from "../think";
-import type { Action } from "../think";
+import type { Action, ChunkContext } from "../think";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "../workflows";
 import type {
   ChatErrorClassification,
@@ -45,6 +41,12 @@ import type {
   TurnConfig,
   TurnContext
 } from "../think";
+import { TEST_MODEL } from "../../../../scripts/test-model";
+
+/** The agent's parent side of agent tools (an internal module). */
+function agentToolsOf(agent: unknown): unknown {
+  return (agent as { _agentTools: unknown })._agentTools;
+}
 
 type Env = {
   TestAssistant: DurableObjectNamespace<TestAssistant>;
@@ -68,15 +70,7 @@ type Env = {
   STEP_PROMPT_WORKFLOW: Workflow;
   AI: Ai;
   R2: R2Bucket;
-  // Optional — only set when the corresponding key is exported in the test env.
-  // The OpenAI/Anthropic legs of the structured-output e2e skip when absent.
-  OPENAI_API_KEY?: string;
-  ANTHROPIC_API_KEY?: string;
 };
-
-/** Providers exercised by the cross-provider structured-output e2e (#1685). */
-type StructuredProvider = "workers-ai" | "openai" | "anthropic";
-const STRUCTURED_PROVIDER_KEY = "test:structured-provider";
 
 // AI SDK v3 LanguageModel spec helpers (mirror tests/agents/assistant-agent-loop.ts).
 const v3FinishReason = (unified: "stop" | "tool-calls") => ({
@@ -175,6 +169,27 @@ const TOOL_ROLLBACK_EXEC_DELAY_MS = 600;
  * execution appends a ledger row. A completed step that re-runs after an
  * eviction shows up as a duplicate index.
  */
+
+/** The table submissions lived in before Tasks; a restart moves its rows. */
+const LEGACY_SUBMISSIONS_TABLE = `
+  CREATE TABLE IF NOT EXISTS cf_think_submissions (
+    submission_id TEXT PRIMARY KEY,
+    idempotency_key TEXT UNIQUE,
+    request_id TEXT,
+    stream_id TEXT,
+    status TEXT NOT NULL,
+    messages_json TEXT NOT NULL,
+    metadata_json TEXT,
+    error_message TEXT,
+    created_at INTEGER NOT NULL,
+    messages_applied_at INTEGER,
+    started_at INTEGER,
+    completed_at INTEGER,
+    result_status TEXT,
+    output_json TEXT,
+    message_id TEXT
+  )`;
+
 export class ThinkToolRollbackE2EAgent extends Think<Env> {
   static options = { keepAliveIntervalMs: 2_000 };
   override maxSteps = 500;
@@ -233,8 +248,7 @@ export class ThinkToolRollbackE2EAgent extends Think<Env> {
       SELECT idx, COUNT(*) as count FROM tool_ledger GROUP BY idx ORDER BY idx
     `;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return {
       totalExecutions: rows.reduce((n, r) => n + r.count, 0),
@@ -324,8 +338,7 @@ export class ThinkPersistFalseE2EAgent extends Think<Env> {
       SELECT idx, COUNT(*) as count FROM tool_ledger GROUP BY idx ORDER BY idx
     `;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     const assistant = this.messages.filter((m) => m.role === "assistant");
     const settledToolPartsInTranscript = assistant.reduce((n, m) => {
@@ -364,6 +377,23 @@ type RecoveryContextLogEntry = {
   partialText: string;
 };
 
+/** The agent-tool runs a parent keeps, oldest first. */
+function agentToolRunRows(agent: unknown): Array<{
+  run_id: string;
+  status: string;
+  error_message: string | null;
+}> {
+  return (
+    agentToolsOf(agent) as {
+      _listAgentToolRuns(): Array<{
+        run_id: string;
+        status: string;
+        error_message: string | null;
+      }>;
+    }
+  )._listAgentToolRuns();
+}
+
 type AgentToolRunStatus = {
   runId: string;
   status: string;
@@ -380,10 +410,9 @@ export class TestAssistant extends Think<Env> {
   override workspace = new Workspace({ storage: this.ctx.storage });
 
   getModel(): LanguageModel {
-    return createWorkersAI({ binding: this.env.AI })(
-      "@cf/moonshotai/kimi-k2.7-code",
-      { sessionAffinity: this.sessionAffinity }
-    );
+    return createWorkersAI({ binding: this.env.AI })(TEST_MODEL, {
+      sessionAffinity: this.sessionAffinity
+    });
   }
 
   getSystemPrompt(): string {
@@ -540,11 +569,10 @@ export class ThinkRecoveryE2EAgent extends Think<Env> {
   @callable()
   async hasFiberRows(): Promise<boolean> {
     // Chat turns run on the Tasks capability (cf_agents_task_runs); facet
-    // turns stay on the legacy fiber engine (cf_agents_runs). An in-flight
+    // turns an older release ran as fibers are fiber runs. An in-flight
     // durable turn exists if either engine holds a row.
     const rows = this.sql<{ count: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as count
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as count
     `;
     return rows[0].count > 0;
   }
@@ -635,8 +663,7 @@ export class ThinkStallRecoveryE2EAgent extends Think<Env> {
           .join("")
       : "";
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return {
       assistantMessages: assistant.length,
@@ -787,8 +814,7 @@ export class ThinkTaskParentE2EAgent extends Think<Env> {
       this.sql<{ c: number }>`SELECT COUNT(*) as c FROM parent_task_log`[0]
         ?.c ?? 0;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     let child: {
       totalExecutions: number;
@@ -882,20 +908,15 @@ export class ThinkAgentToolNaturalParentE2EAgent extends Think<Env> {
       hasFiberRows: boolean;
     } | null;
   }> {
-    const parentRunRows = this.sql<{ c: number }>`
-      SELECT COUNT(*) as c FROM cf_agent_tool_runs
-    `;
+    const parentRunRows = agentToolRunRows(this);
     // The status the PARENT collected for the child run (#1630 / N6): after a
     // real eviction the child self-heals its durable submission and the parent
     // re-attaches and collects `completed` — not `interrupted` (abandoned).
-    const parentChildRunRows = this.sql<{ status: string }>`
-      SELECT status FROM cf_agent_tool_runs
-      WHERE run_id = ${NATURAL_CHILD_TASK_RUN_ID}
-      LIMIT 1
-    `;
+    const parentChildRunRows = parentRunRows.filter(
+      (row) => row.run_id === NATURAL_CHILD_TASK_RUN_ID
+    );
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     let child: {
       totalExecutions: number;
@@ -925,7 +946,7 @@ export class ThinkAgentToolNaturalParentE2EAgent extends Think<Env> {
     return {
       // The agentTool() path doesn't write a parent_task_log; the parent run
       // row count is the closest analogue to "how many times the task ran".
-      parentTaskExecutions: parentRunRows[0]?.c ?? 0,
+      parentTaskExecutions: parentRunRows.length,
       parentRecoveries:
         (await this.ctx.storage.get<number>("parent:recovery-count")) ?? 0,
       parentHasFiberRows: (fiberRows[0]?.c ?? 0) > 0,
@@ -1013,8 +1034,7 @@ export class ThinkSlowChildE2EAgent extends Think<Env> {
       SELECT idx, COUNT(*) as count FROM tool_ledger GROUP BY idx ORDER BY idx
     `;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return {
       totalExecutions: rows.reduce((n, r) => n + r.count, 0),
@@ -1077,17 +1097,11 @@ export class ThinkSlowChildParentE2EAgent extends Think<Env> {
       hasFiberRows: boolean;
     } | null;
   }> {
-    const parentChildRunRows = this.sql<{
-      status: string;
-      error_message: string | null;
-    }>`
-      SELECT status, error_message FROM cf_agent_tool_runs
-      WHERE run_id = ${NATURAL_CHILD_TASK_RUN_ID}
-      LIMIT 1
-    `;
+    const parentChildRunRows = agentToolRunRows(this).filter(
+      (row) => row.run_id === NATURAL_CHILD_TASK_RUN_ID
+    );
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     let child: {
       maxIndex: number;
@@ -1217,11 +1231,11 @@ export class ThinkRecoveryHelperParent extends Agent<Env> {
 
   @callable()
   getAgentToolRuns(): AgentToolRunStatus[] {
-    return this.sql<AgentToolRunStatus>`
-      SELECT run_id as runId, status, error_message as error
-      FROM cf_agent_tool_runs
-      ORDER BY started_at ASC
-    `;
+    return agentToolRunRows(this).map((row) => ({
+      runId: row.run_id,
+      status: row.status,
+      error: row.error_message
+    }));
   }
 
   @callable()
@@ -1247,48 +1261,22 @@ export class ThinkRecoveryHelperParent extends Agent<Env> {
 }
 
 /**
- * Cross-provider regression fixture for issue #1685: `step.prompt({ output })`
- * must return a schema-shaped object on Workers AI, OpenAI, and Anthropic.
- *
- * The provider is selected per-instance (persisted so it survives the workflow
- * event re-entry / hibernation) and read synchronously in `getModel()`.
+ * Regression fixture for issue #1685: `step.prompt({ output })` must return a
+ * schema-shaped object on Workers AI, which rejects JSON Schema mode with
+ * streaming.
  */
 export class TestStructuredAgent extends Think<Env> {
   static options = { keepAliveIntervalMs: 2_000 };
   override maxSteps = 6;
-  private _provider: StructuredProvider = "workers-ai";
-
-  override async onStart(): Promise<void> {
-    const stored = (await this.ctx.storage.get(STRUCTURED_PROVIDER_KEY)) as
-      | StructuredProvider
-      | undefined;
-    if (stored) this._provider = stored;
-  }
 
   override getModel(): LanguageModel {
-    switch (this._provider) {
-      case "openai":
-        return createOpenAI({ apiKey: this.env.OPENAI_API_KEY })("gpt-4o-mini");
-      case "anthropic":
-        return createAnthropic({ apiKey: this.env.ANTHROPIC_API_KEY })(
-          "claude-haiku-4-5"
-        );
-      default:
-        return createWorkersAI({ binding: this.env.AI })(
-          "@cf/moonshotai/kimi-k2.7-code",
-          { sessionAffinity: this.sessionAffinity }
-        );
-    }
+    return createWorkersAI({ binding: this.env.AI })(TEST_MODEL, {
+      sessionAffinity: this.sessionAffinity
+    });
   }
 
   override getSystemPrompt(): string {
     return "You are a helpful assistant.";
-  }
-
-  @callable()
-  async setTestProvider(provider: StructuredProvider): Promise<void> {
-    this._provider = provider;
-    await this.ctx.storage.put(STRUCTURED_PROVIDER_KEY, provider);
   }
 
   /**
@@ -1685,6 +1673,12 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
   private _pauseSubmissionAtCutover = false;
   private _submissionAtCutover = false;
   private _structuredSubmission = false;
+  /** Pieces of text the submission's reply has streamed (the public hook). */
+  private _chunksOfSubmission = 0;
+
+  override onChunk(ctx: ChunkContext): void {
+    if (ctx.chunk.type === "text-delta") this._chunksOfSubmission++;
+  }
 
   override getModel(): LanguageModel {
     return this._structuredSubmission
@@ -1767,6 +1761,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
     }
     this._pauseSubmissionAtCutover = true;
     this._structuredSubmission = mode === "output";
+    this._chunksOfSubmission = 0;
     await this.submitMessages(
       [
         {
@@ -1805,12 +1800,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
       // Wait for actual streamed content so abort exercises message cutover,
       // not only the no-parts settlement covered by the Workers regression.
       for (let attempt = 0; attempt < 100; attempt++) {
-        const stream =
-          this._resumableStream.latestActiveStreamInfoForRequest(submissionId);
-        if (
-          stream &&
-          this._resumableStream.getStreamChunks(stream.id).length > 2
-        ) {
+        if (this._chunksOfSubmission > 1) {
           this.abortRequest(submissionId);
           return;
         }
@@ -1880,8 +1870,11 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
     requestId: string,
     applied: boolean
   ): Promise<void> {
-    // Ensure the submissions table exists (inspect goes through the ensure path).
-    await this.inspectSubmission(submissionId);
+    // Written as an older release left it: the restart moves it into a run.
+    // The release's schema version key with it, which it writes at every
+    // start: the restart reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.sql.exec(LEGACY_SUBMISSIONS_TABLE);
     const now = Date.now();
     const messagesJson = JSON.stringify([
       {
@@ -1902,168 +1895,6 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
         ${applied ? now : null}, ${now}, NULL
       )
     `;
-  }
-
-  /**
-   * Seed an inert interrupted submission before any model attempt exists. The
-   * next startup runs real chat classification over its user leaf and empty
-   * opened stream, then production schedules the recovered retry.
-   */
-  @callable()
-  async seedRecoverableEmptySubmission(submissionId: string): Promise<void> {
-    await this.inspectSubmission(submissionId);
-    const now = Date.now();
-    const userMessage: UIMessage = {
-      id: `user-${submissionId}`,
-      role: "user",
-      parts: [{ type: "text", text: "Recover this empty opened stream" }]
-    };
-    await this.session.appendMessage(userMessage);
-    this.sql`
-      INSERT INTO cf_think_submissions (
-        submission_id, idempotency_key, request_id, stream_id, status,
-        messages_json, metadata_json, error_message, created_at,
-        messages_applied_at, started_at, completed_at
-      ) VALUES (
-        ${submissionId}, NULL, ${submissionId}, NULL, 'running',
-        ${JSON.stringify([userMessage])}, NULL, NULL, ${now},
-        ${now}, ${now}, NULL
-      )
-    `;
-    this.sql`
-      INSERT INTO cf_agents_streams
-        (stream_id, state, tag, metadata, chunk_count, created_at, updated_at, closed_at)
-      VALUES (
-        ${`stream-${submissionId}`}, 'streaming', ${submissionId},
-        ${JSON.stringify({ cfChat: 1 })}, 0, ${now}, ${now}, NULL
-      )
-    `;
-
-    const snapshot = createChatFiberSnapshot({
-      kind: "think-chat-turn",
-      requestId: submissionId,
-      recoveryRootRequestId: submissionId,
-      continuation: false,
-      messages: [userMessage]
-    });
-    const wrapped = wrapChatFiberSnapshot(
-      "__cfThinkChatFiberSnapshot",
-      snapshot,
-      null
-    );
-    this.sql`
-      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
-      VALUES (
-        ${`fiber-${submissionId}`},
-        ${`${ThinkSubmissionRecoveryE2EAgent.CHAT_FIBER_NAME}:${submissionId}`},
-        ${JSON.stringify(wrapped)},
-        ${now}
-      )
-    `;
-    await this.ctx.storage.put(SUBMISSION_FORCE_STABLE_TIMEOUT_KEY, true);
-  }
-
-  private _submissionBookkeepingPaused = false;
-
-  /** Start a real recovery Task and park only its post-turn incident write. */
-  @callable()
-  async startRecoveryAtLedgerGap(submissionId: string): Promise<void> {
-    await this.seedRunningSubmission(submissionId, submissionId, true);
-    const userMessage: UIMessage = {
-      id: `user-${submissionId}`,
-      role: "user",
-      parts: [{ type: "text", text: "Recover before the ledger settles" }]
-    };
-    await this.session.appendMessage(userMessage);
-    const incidentId = `incident-${submissionId}`;
-    // SAFETY: this inert e2e fixture intercepts the existing bookkeeping seam;
-    // Tasks, inference, cutover, submission settlement, and restart stay real.
-    const internals = this as unknown as {
-      _updateChatRecoveryIncident(
-        id: string | undefined,
-        status: string,
-        reason?: string
-      ): Promise<void>;
-      _enqueueChatRecovery(
-        callback: "_chatRecoveryRetry",
-        data: Record<string, unknown>,
-        reason: "initial",
-        delay: number
-      ): Promise<void>;
-    };
-    const updateIncident = internals._updateChatRecoveryIncident.bind(this);
-    internals._updateChatRecoveryIncident = async (id, status, reason) => {
-      if (id === incidentId && status === "completed") {
-        this._submissionBookkeepingPaused = true;
-        // The test kills this process at the barrier; there is no live release.
-        await new Promise<void>(() => {});
-      }
-      return updateIncident(id, status, reason);
-    };
-    await internals._enqueueChatRecovery(
-      "_chatRecoveryRetry",
-      {
-        incidentId,
-        originalRequestId: submissionId,
-        recoveredRequestId: submissionId,
-        targetUserId: userMessage.id
-      },
-      "initial",
-      0
-    );
-  }
-
-  /** Observe the barrier only once both predecessor and successor Tasks are gone. */
-  @callable()
-  async isRecoveryAtLedgerGap(): Promise<boolean> {
-    const runs = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
-      WHERE definition IN (${CHAT_RECOVERY_TASK_NAME}, ${ThinkSubmissionRecoveryE2EAgent.CHAT_FIBER_NAME})
-    `;
-    return this._submissionBookkeepingPaused && runs[0]?.count === 0;
-  }
-
-  /** Starting a foreign stream runs real reclaim before inspecting the evidence. */
-  @callable()
-  async reclaimDuringSubmissionGap(submissionId: string): Promise<{
-    streamStatus: string | null;
-    resultStatus: string | null;
-  }> {
-    const submission = await this.inspectSubmission(submissionId);
-    // SAFETY: the fixture uses the host's existing adapter, not synthetic SQL cleanup.
-    const { _resumableStream: stream } = this as unknown as {
-      _resumableStream: ResumableStream;
-    };
-    const foreign = stream.start(crypto.randomUUID());
-    stream.complete(foreign);
-    return {
-      streamStatus: submission?.requestId
-        ? (stream.latestStreamInfoForRequest(submission.requestId)?.status ??
-          null)
-        : null,
-      resultStatus:
-        this.sql<{ result_status: string | null }>`
-          SELECT result_status FROM cf_think_submissions
-          WHERE submission_id = ${submissionId}
-          LIMIT 1
-        `[0]?.result_status ?? null
-    };
-  }
-
-  /** Report a production-scheduled retry parked in its durable backoff. */
-  @callable()
-  async hasWaitingRecoveryRetry(submissionId: string): Promise<boolean> {
-    const runs = await this.tasks.list({
-      definition: CHAT_RECOVERY_TASK_NAME,
-      status: ["waiting"],
-      limit: Number.MAX_SAFE_INTEGER
-    });
-    return runs.some(
-      (run) =>
-        run.metadata?.callback === "_chatRecoveryRetry" &&
-        typeof run.metadata.incidentId === "string" &&
-        run.metadata.recoveredRequestId === submissionId
-    );
   }
 
   @callable()
@@ -2109,8 +1940,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }
@@ -2118,17 +1948,16 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
 
 // ── Messenger reply fiber recovery ──────────────────────────────────
 //
-// Exercises the MESSENGER_REPLY_FIBER_NAME recovery delegation: a messenger
-// reply fiber interrupted by an eviction is recovered on restart through
-// `_handleInternalFiberRecovery` → `ThinkMessengerRuntime.handleFiberRecovery`.
-//  - `accepted` snapshot → "answer" mode: the reply is resumed (the model turn
-//    re-runs and posts the answer to the thread).
-//  - `streaming` snapshot → "apologize" mode: an interrupted message is posted.
+// A messenger reply (one delivery run) interrupted by an eviction is
+// recovered on restart by its next attempt, by the stage it recorded:
+//  - no stage ("accepted") → "answer": the model turn re-runs and the answer
+//    is posted to the thread.
+//  - "streaming" → "apologize": an interrupted message is posted.
 //
-// The reply fiber is seeded by genuinely starting it (it stashes the target
-// stage and parks), then a real mid-fiber SIGKILL leaves the orphaned run row.
-// On restart, the boot fiber-recovery sweep drives the messenger recovery, which
-// posts through an in-memory fake `chat` adapter that records into agent SQL.
+// The reply is started for real (it records the target stage and parks),
+// then a real SIGKILL leaves its run open. On restart the delivery wakes
+// and recovers it, posting through an in-memory fake `chat` adapter that
+// records into agent SQL.
 
 const FAKE_MESSENGER_ID = "fake";
 const FAKE_THREAD_ID = "fake:thread";
@@ -2259,21 +2088,25 @@ export class ThinkMessengerRecoveryE2EAgent extends Think<Env> {
     const stage = mode === "answer" ? "accepted" : "streaming";
     const event = makeMessengerReplyEvent();
     const thread = makeMessengerThreadSnapshot();
-    const result = await this.startFiber(
-      MESSENGER_REPLY_FIBER_NAME,
-      async (fiber: FiberContext) => {
-        // Stash the target stage, then park so a SIGKILL captures exactly this
-        // stage (the real reply work is performed by recovery on restart).
-        fiber.stash(messengerReplySnapshot(stage, event, thread));
+    const id = `messenger:fake:${mode}`;
+    // Not awaited: the reply records the target stage, then parks so a
+    // SIGKILL captures exactly this stage (recovery does the real work on
+    // restart).
+    let recorded!: () => void;
+    const stageKept = new Promise<void>((resolve) => (recorded = resolve));
+    void sendMessengerReply(this.tasks, id, {
+      payload: { event, thread },
+      answer: async (record) => {
+        if (stage === "streaming") record("streaming");
+        recorded();
         await new Promise((resolve) => setTimeout(resolve, 60_000));
-      },
-      {
-        idempotencyKey: `messenger:fake:${mode}`,
-        metadata: { messengerId: FAKE_MESSENGER_ID, threadId: FAKE_THREAD_ID },
-        waitForCompletion: false
       }
-    );
-    return result.fiberId;
+    });
+    // Returns once the stage is in the run's row: the reply's answer is
+    // running and its checkpoint written (this call's response waits for
+    // the write to be durable).
+    await stageKept;
+    return id;
   }
 
   @callable()
@@ -2288,8 +2121,7 @@ export class ThinkMessengerRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }
@@ -2454,8 +2286,9 @@ export class ThinkWorkflowRecoveryE2EAgent extends Think<Env> {
       (await this.ctx.storage.get<number>("e2e:delivered_notifications")) ?? 0;
     const pending =
       this.sql<{ c: number }>`
-        SELECT COUNT(*) as c FROM cf_agents_jobs
-        WHERE capability = 'queue' AND fn = '_cfDeliverWorkflowNotification'
+        SELECT COUNT(*) as c FROM cf_agents_task_runs
+        WHERE definition = '__cf_delivery:think-workflow-notification'
+          AND status IN ('pending', 'running')
       `[0]?.c ?? 0;
     return { total: delivered + pending, delivered };
   }
@@ -2464,8 +2297,7 @@ export class ThinkWorkflowRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }
@@ -2477,7 +2309,7 @@ export class ThinkWorkflowRecoveryE2EAgent extends Think<Env> {
 // resume with NO live client connection. This agent drives the full path
 // against the wrangler-dev runtime:
 //   1. a chat turn calls a `kind: "durable-pause"` action, which parks a row in
-//      `cf_think_action_pending_approvals` and ends the turn
+//      a decision run and ends the turn
 //   2. a real SIGKILL + restart proves the pending row + its descriptor survive
 //      the deploy (rebuilt from the durable store on cold start)
 //   3. `approveExecution` with no open socket runs the action exactly once and
@@ -2649,8 +2481,7 @@ export class ThinkActionPauseRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_runs)
-           + (SELECT COUNT(*) FROM cf_agents_task_runs) as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }
@@ -2663,7 +2494,7 @@ export class ThinkActionPauseRecoveryE2EAgent extends Think<Env> {
 
 // ── Action ledger pending-retry lease recovery (crash → reclaim) ────
 //
-// A crashed executor leaves a `pending` row in `cf_think_action_ledger`. We
+// A crashed executor leaves an effect run in doubt. We
 // represent that crash artifact deterministically by seeding a stale `pending`
 // row (a crash leaves exactly such a row), then prove it survives a REAL deploy
 // (SIGKILL + restart) and is reclaimed by a subsequent invocation: an action
@@ -2783,25 +2614,18 @@ export class ThinkActionLedgerRecoveryE2EAgent extends Think<Env> {
    */
   @callable()
   async seedStalePendingRow(): Promise<void> {
-    const ensure = this as unknown as {
-      _ensureActionLedgerTable: () => void;
-      _actionInputHash: (input: unknown) => string;
-    };
-    ensure._ensureActionLedgerTable();
-    const inputHash = ensure._actionInputHash({
-      message: LEDGER_RECOVERY_MESSAGE
-    });
     const past = Date.now() - 600_000;
-    this.sql`
-      INSERT INTO cf_think_action_ledger (
-        key, action_name, request_id, tool_call_id, input_hash, status,
-        result_json, created_at, updated_at
-      )
-      VALUES (
-        ${`action:slowAction:${LEDGER_RECOVERY_KEY}`}, ${"slowAction"}, ${null},
-        ${"tc-crashed"}, ${inputHash}, ${"pending"}, ${null}, ${past}, ${past}
-      )
-    `;
+    await this.tasks.importRun({
+      runId: effectRunId(`action:slowAction:${LEDGER_RECOVERY_KEY}`),
+      definition: EFFECT_TASK,
+      status: "running",
+      attempt: 1,
+      input: {
+        name: "slowAction",
+        inputHash: stableHash({ message: LEDGER_RECOVERY_MESSAGE })
+      },
+      createdAt: past
+    });
   }
 
   @callable()
@@ -2815,13 +2639,13 @@ export class ThinkActionLedgerRecoveryE2EAgent extends Think<Env> {
   async listLedgerRows(): Promise<
     Array<{ key: string; status: string; updated_at: number }>
   > {
-    (
-      this as unknown as { _ensureActionLedgerTable: () => void }
-    )._ensureActionLedgerTable();
-    return this.sql<{ key: string; status: string; updated_at: number }>`
-      SELECT key, status, updated_at FROM cf_think_action_ledger
-      ORDER BY key ASC
-    `;
+    return this.tasks
+      .peekList({ definition: EFFECT_TASK, order: "oldest" })
+      .map((record) => ({
+        key: effectKeyOf(record.runId),
+        status: record.status === "completed" ? "settled" : "pending",
+        updated_at: record.settledAt ?? record.createdAt
+      }));
   }
 
   @callable()

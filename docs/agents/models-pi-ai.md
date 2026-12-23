@@ -21,7 +21,7 @@ import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 
 const ai = createAI({ binding: env.AI, id: "prod", cacheTtl: 60 });
 
-ai("@cf/zai-org/glm-5.3-flash"); // Workers AI: our catalog, our compat layer
+ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"); // Workers AI: our catalog, our compat layer
 ai(getBuiltinModel("anthropic", "claude-opus-4-8")); // their model, our transport
 ```
 
@@ -31,7 +31,13 @@ serves, so a `<provider>/<id>` string resolves without importing anything:
 ```ts
 ai("anthropic/claude-opus-4.8"); // the same model, as AI Gateway's catalog names it
 ai("openai/gpt-5.4");
+ai("google/gemini-4-neon");
 ```
+
+pi-ai's gateway catalog lists no Google models, so the `google/` ids come from pi-ai's own Google
+registry (`@earendil-works/pi-ai/providers/google`), listed under the ids AI Gateway's catalog
+serves them by: the Gemini models, with Google's `-preview` suffix dropped as the catalog drops it
+(`google/gemini-3.1-pro` is Google's `gemini-3.1-pro-preview`).
 
 Any other string is a `TypeError` that names the way in. There is no prefix guessing here by
 design: a model this package cannot name exactly is yours to construct.
@@ -50,9 +56,14 @@ design: a model this package cannot name exactly is yours to construct.
 
 ## Quick start
 
-```jsonc
-// wrangler.jsonc
-{ "ai": { "binding": "AI" } }
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { AI: bindings.ai() }
+  }
+});
 ```
 
 ```sh
@@ -65,9 +76,12 @@ import { createAI } from "agents/models/pi-ai";
 export default {
   async fetch(_request: Request, env: { AI: Ai }) {
     const ai = createAI({ binding: env.AI });
-    const reply = await ai.complete(ai("@cf/zai-org/glm-5.3-flash"), {
-      messages: [{ role: "user", content: "Hello", timestamp: Date.now() }]
-    });
+    const reply = await ai.complete(
+      ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
+      {
+        messages: [{ role: "user", content: "Hello", timestamp: Date.now() }]
+      }
+    );
     // `content` is an array of parts — text, thinking, tool calls.
     const text = reply.content
       .filter((part) => part.type === "text")
@@ -102,7 +116,7 @@ Workers AI and catalog models go to AI Gateway's
 
 ```ts
 // 1. Workers AI — ours.
-ai("@cf/zai-org/glm-5.3-flash");
+ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
 
 // 2. pi-ai's Cloudflare AI Gateway catalog — a string, resolved by pi, not us.
 ai("anthropic/claude-opus-4.8");
@@ -196,7 +210,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 const models = createModels();
 models.setProvider(ai.provider); // provider id: "cloudflare"
 models.getModel("cloudflare", "anthropic/claude-opus-4.8");
-models.streamSimple(ai("@cf/zai-org/glm-5.3-flash"), context);
+models.streamSimple(ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"), context);
 ```
 
 The provider's static list is every Workers AI id pi-ai knows plus every `<provider>/<id>` in
@@ -221,7 +235,7 @@ ai("anthropic/claude-opus-4.8", {
   requestTimeoutMs: 30_000,
   retries: { maxAttempts: 3, backoff: "exponential", retryDelayMs: 500 },
   byokAlias: "team-a", // which stored BYOK key, by alias
-  fallback: ["@cf/zai-org/glm-5.3-flash"], // ids or models, in any mix
+  fallback: ["@cf/deepseek-ai/deepseek-v4.1-flash-1017"], // ids or models, in any mix
   headers: { "x-request-source": "docs" },
   sessionAffinity: "chat-42", // Workers AI prefix-cache routing
   reasoningEffort: "low", // "low" | "medium" | "high" | null
@@ -250,14 +264,21 @@ thinking level) is remapped through the model's own `thinkingLevelMap` — as fa
 can carry it; see [thinking shapes](#thinking-shapes) for the one limit. Precedence is call,
 then model, then `createAI` settings.
 
+With a `sessionId`, an Anthropic model whose `baseUrl` is `api.anthropic.com` uses pi-ai's message
+threads, and AI Gateway forwards the `thread` field, so later requests send only the new messages.
+A thread expires after a few minutes idle; when Anthropic can no longer continue one, pi-ai sends
+the whole conversation again as a new thread. To send the whole conversation every time, set `disableContinuation: true` on the call or
+`compat.supportsMessageThreads: false` on the model.
+
 ## How a request travels
 
-| Model                                   | `api`                | Through the binding                                       | With an account id and token                           |
-| --------------------------------------- | -------------------- | --------------------------------------------------------- | ------------------------------------------------------ |
-| `@cf/…`, `dynamic/…`                    | `cloudflare-ai`      | `env.AI.run` + Cloudflare's compat layer                  | the REST API + Cloudflare's compat layer               |
-| `anthropic/…` from pi's gateway catalog | `anthropic-messages` | `env.AI.run` → AI Gateway `/run`, Messages in and out     | the REST API's `/ai/v1/messages` → AI Gateway `/run`   |
-| `openai/…` from pi's gateway catalog    | `openai-responses`   | `env.AI.run` → AI Gateway `/run`, Responses in and out    | the REST API's `/ai/v1/responses` → AI Gateway `/run`  |
-| Any other model object                  | its own `api`        | the binding's `fetch` → AI Gateway's provider-native path | `gateway.ai.cloudflare.com` → the provider-native path |
+| Model                                   | `api`                  | Through the binding                                           | With an account id and token                                       |
+| --------------------------------------- | ---------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `@cf/…`, `dynamic/…`                    | `cloudflare-ai`        | `env.AI.run` + Cloudflare's compat layer                      | the REST API + Cloudflare's compat layer                           |
+| `anthropic/…` from pi's gateway catalog | `anthropic-messages`   | `env.AI.run` → AI Gateway `/run`, Messages in and out         | the REST API's `/ai/v1/messages` → AI Gateway `/run`               |
+| `openai/…` from pi's gateway catalog    | `openai-responses`     | `env.AI.run` → AI Gateway `/run`, Responses in and out        | the REST API's `/ai/v1/responses` → AI Gateway `/run`              |
+| `google/…` from pi's Google registry    | `google-generative-ai` | `env.AI.run` → AI Gateway `/run`, Generate Content in and out | the REST API's `/ai/run` as `{ model, input }` → AI Gateway `/run` |
+| Any other model object                  | its own `api`          | the binding's `fetch` → AI Gateway's provider-native path     | `gateway.ai.cloudflare.com` → the provider-native path             |
 
 A model from pi's Cloudflare AI Gateway catalog runs on `env.AI.run` under the gateway's
 catalog id (`anthropic/claude-opus-4.8`). pi-ai spells Claude ids as Anthropic does
@@ -267,20 +288,37 @@ converts nothing, so the answer, streams included, is the shape pi-ai's stream p
 read. `/run` picks the provider and bills through Unified Billing or a key stored on the
 gateway.
 
-Any other model object — one from pi's Anthropic, OpenAI or Groq registry, with the vendor's
-own id — goes to AI Gateway's **provider-native path** through the binding's `fetch`, with the
-provider slug taken from the model's `baseUrl` host. The gateway forwards it to the vendor with
+A `google/…` model's body is Google's own Generate Content request, built by pi-ai's Google
+implementation, and `/run` takes it as the model's input. Google's format carries each function
+call's thought signature, which Gemini 3 and later require back on the next request. Through the
+binding, the input asks `/run` to stream, so the answer streams and resumes like the other catalog
+models. The REST API's `/ai/run` doesn't stream: with an account id and token, a `google/…` model
+gets one whole response in the REST API's envelope, which reaches pi-ai's parser as a stream of one
+event.
+
+Any other model object — one from pi's Anthropic, OpenAI, Google or Groq registry, with the
+vendor's own id — goes to AI Gateway's **provider-native path** through the binding's `fetch`, with
+the provider slug taken from the model's `baseUrl` host. A Google model goes to `google-ai-studio`
+as Google's streaming call (`v1beta/models/<id>:streamGenerateContent?alt=sse`). The gateway forwards it to the vendor with
 the credential it holds and streams the vendor's own SSE back untouched.
 
 Either way no vendor credential leaves your Worker, and the model's `api`, `provider` and
-`id` are never rewritten, so thinking signatures and encrypted reasoning items replay on the
-next turn.
+`id` are never rewritten, so thinking signatures, Gemini's thought signatures and encrypted
+reasoning items replay on the next turn.
+
+A tool call another model made has no Gemini thought signature, and Gemini 3 and later refuse a
+turn that sends one back without it. So when a turn moves onto such a Gemini model (a fallback
+chain's next leg, say), the first call of each of those steps carries Google's documented
+placeholder signature instead. The model counts as Gemini 3 or later when pi-ai's
+`compat.requiresToolCallId` says so; pi-ai's Google catalog sets it on every Gemini model. A
+model object you build yourself without it is judged by its id, so set it to `true` for a Gemini 3
+or later id that names no version, such as `gemini-helium`.
 
 The `api` markers in that table are the only ones this package routes, and the table is the
-whole list: `cloudflare-ai`, `anthropic-messages`, `openai-responses`, `openai-completions`.
-Check your model's `api` before you pass it — several pi registries declare something else and
-are not routable today, among them `mistral` (`mistral-conversations`), `google`
-(`google-generative-ai`), `google-vertex`, `amazon-bedrock`, `azure-openai-responses` and
+whole list: `cloudflare-ai`, `anthropic-messages`, `openai-responses`, `openai-completions`,
+`google-generative-ai`. Check your model's `api` before you pass it — several pi registries
+declare something else and are not routable today, among them `mistral`
+(`mistral-conversations`), `google-vertex`, `amazon-bedrock`, `azure-openai-responses` and
 `openai-codex`.
 
 Workers AI stays on `env.AI.run`. Its departures from strict OpenAI chat completions (native
@@ -291,6 +329,20 @@ OpenAI chunks. Anything the layer had to drop is recorded on the message as a
 
 An `api` this package cannot route, or a `baseUrl` whose host AI Gateway does not serve, ends
 the stream with an `error` event naming it.
+
+### Output limit
+
+Some Workers AI models stop at 256 tokens when a request sets no `maxTokens`: Llama, Mistral,
+gpt-oss, Granite and Qwen 2.5. For these, `streamSimple` and `completeSimple` send the model's own
+`maxTokens`, fitted into what the input leaves of its context window, as pi-ai does for its own
+providers. That covers the Pi harness, which sets no `maxTokens` for a turn. If the input leaves
+room for fewer than 256 tokens, they send no cap, because it would only shorten the reply. Every
+other model gets no cap and writes up to its own limit. `stream` and `complete` send only the
+`maxTokens` you pass.
+
+pi-ai doesn't list every Workers AI model. One it doesn't list is taken to have a 128,000-token
+context window and to write up to 8,192 tokens. If its real limits are lower, pass them:
+`ai(id, { contextWindow, maxTokens })`.
 
 ### Thinking shapes
 
@@ -306,6 +358,13 @@ wire formats in `agents`, which is the one thing this package does not do: reach
 through pi-ai's own provider if you need its thinking shape. The `anthropic-messages` and
 `openai-responses` wires build the thinking shape their own model metadata declares.
 
+The `google-generative-ai` wire builds pi-ai's own Gemini thinking config: a `thinkingLevel`
+for Gemini 3 and later, mapped through the model's `thinkingLevelMap` (so `xhigh` reaches only a
+model that declares it), and a `thinkingBudget` for Gemini 2.5. On `/run` the level is sent in
+lowercase, as the catalog documents it. With no level, pi-ai turns thinking off, except on
+Gemini 2.5 Pro, which cannot turn it off: that model gets no budget and thinks as much as it
+decides to.
+
 ## Unified billing and BYOK
 
 Most vendors work with no key at all: the gateway bills them to your Cloudflare account. A
@@ -313,7 +372,7 @@ vendor that is not on unified billing answers with its own error until you store
 gateway — Google AI Studio, reached through a routable model, returns `403 unregistered
 callers`. That error is the vendor's, surfaced as-is; the gateway's own failures (no such
 gateway, an unpaid account) become a `CloudflareAIError`, so fallback and retry treat them the
-way they treat Workers AI failures. A model whose `api` is not one of the four routed markers
+way they treat Workers AI failures. A model whose `api` is not one of the five routed markers
 never gets that far: the stream ends with an `error` event naming the `api`.
 
 `byokAlias` picks a stored key by alias when the gateway holds several for one provider. It is
@@ -336,8 +395,11 @@ const cloudflare = message.diagnostics?.find(
 ```
 
 A failed dispatch ends the stream with an `error` event whose message carries a
-`cloudflare-error` diagnostic (`status`, `code`, `logId`), and `onResponse` fires with the raw
-status and headers for every request.
+`cloudflare-error` diagnostic (`status`, `code`, `logId`). `onResponse` fires with the raw status
+and headers of every response, as it does in pi-ai: a vendor's error response and the gateway's own
+failure included, so a caller can read headers such as `retry-after` off a failed request. It
+reports each request the provider sends, once: the reconnects of a [resumed stream](#stream-resume)
+continue that request and are not reported again.
 
 ## Stream resume
 
@@ -351,7 +413,7 @@ and are not resumed. The run id is on the `cloudflare` diagnostic as `runId`.
 ## Fallback
 
 ```ts
-ai(claude, { fallback: ["@cf/zai-org/glm-5.3-flash"] });
+ai(claude, { fallback: ["@cf/deepseek-ai/deepseek-v4.1-flash-1017"] });
 ```
 
 Legs may be Workers AI ids or models, in any mix. They are tried in order: a leg is abandoned
@@ -381,11 +443,21 @@ Image generation is Workers AI only. The knobs a model takes are the model's:
 `flux-1-schnell` takes a prompt and `steps` and nothing else, so `width`,
 `height`, `seed`, `guidance` and `negativePrompt` are dropped for it and listed
 in a `cloudflare-compat` diagnostic on the result rather than sent and ignored.
-Every other model in the catalog takes the full set.
+The FLUX.2 models (`@cf/black-forest-labs/flux-2-klein-9b`, `flux-2-klein-4b`
+and `flux-2-dev`) take `width`, `height`, `seed` and `guidance`, `steps` on
+`flux-2-dev` only, and up to four image input parts as reference images. They
+take multipart form data, which goes straight to Workers AI, so the gateway
+options do not apply to them. Every other model in the catalog takes the full
+set.
+
+Workers AI image models are sized in pixels, with `width` and `height`. pi-ai's own
+`aspectRatio` and `size` options (`"16:9"`, `"2K"`) have no Workers AI equivalent: pi-ai hands
+them to the image service as they are, and Workers AI does not read them. They are dropped and
+listed in the same diagnostic.
 
 ## Requirements
 
-This subpath needs `@earendil-works/pi-ai@~1.4.0`, an optional peer of `agents`. `agents`
+This subpath needs `@earendil-works/pi-ai` 1.11 (`~1.11.0`), an optional peer of `agents`. `agents`
 takes no vendor package as a dependency, optional or otherwise. An unlisted `@cf/` id resolves with default metadata (a
 128k context window, 8192 output tokens, zero cost); pass overrides when you know better.
 

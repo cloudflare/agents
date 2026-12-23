@@ -29,6 +29,11 @@ export class ChatStreamStalledError extends Error {
   }
 }
 
+/** What a stalled stream's error says: the released text, which apps match on. */
+export function chatStreamStalledMessage(timeoutMs: number): string {
+  return `Chat stream stalled: no activity for ${timeoutMs}ms; the turn was aborted by the stall watchdog.`;
+}
+
 /**
  * Wrap a UI-message stream with an inactivity watchdog. If no chunk arrives
  * within `timeoutMs`, `onStall` runs (aborting the upstream model stream) and
@@ -60,9 +65,7 @@ export async function* iterateWithStallWatchdog<T>(
         timer = setTimeout(() => {
           stalled = true;
           reject(
-            new ChatStreamStalledError(
-              `Chat stream stalled: no activity for ${timeoutMs}ms; the turn was aborted by the stall watchdog.`
-            )
+            new ChatStreamStalledError(chatStreamStalledMessage(timeoutMs))
           );
         }, timeoutMs);
       });

@@ -36,6 +36,18 @@ export type TruncateOptions = {
   maxTokens?: number;
 };
 
+/** Slice a prefix without splitting a surrogate pair at the boundary. */
+function sliceWell(text: string, end: number): string {
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1);
+    const next = text.charCodeAt(end);
+    if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end--;
+    }
+  }
+  return text.slice(0, end);
+}
+
 function budget(options?: TruncateOptions): {
   maxChars: number;
   maxTokens: number;
@@ -59,7 +71,7 @@ export function truncateResponse(
 
   const estimatedTokens = Math.ceil(text.length / CHARS_PER_TOKEN);
   return (
-    text.slice(0, maxChars) +
+    sliceWell(text, maxChars) +
     `\n\n${TRUNCATION_MARKER}\nResponse was ~${estimatedTokens.toLocaleString()} tokens ` +
     `(limit: ${maxTokens.toLocaleString()}). Narrow the request to reduce response size.`
   );
@@ -151,11 +163,11 @@ function shrink(value: Json, maxChars: number): Json {
 function shrinkString(value: string, maxChars: number): string {
   const suffix = ` ${TRUNCATION_MARKER} ${value.length.toLocaleString()} chars`;
   let keep = Math.max(0, maxChars - suffix.length - 2);
-  let out = value.slice(0, keep) + suffix;
+  let out = sliceWell(value, keep) + suffix;
   // Escapes inflate the serialized form; back off until it fits.
   while (keep > 0 && size(out) > maxChars) {
     keep = Math.max(0, keep - (size(out) - maxChars));
-    out = value.slice(0, keep) + suffix;
+    out = sliceWell(value, keep) + suffix;
   }
   // No room for a prefix and the size note: keep as much of the marker as fits.
   return size(out) <= maxChars

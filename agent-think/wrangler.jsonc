@@ -2,6 +2,10 @@
 // issues in a container-backed Workspace. The gh-app webhook service (private,
 // GitLab) calls the AgentThink entrypoint over a service binding, passing a
 // short-lived GitHub App installation token; this worker holds no App creds.
+//
+// A deploy resets every Durable Object onto the new code: a running turn loses
+// its container and spends minutes recovering. Check the command center for
+// active runs before deploying.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "agent-think",
@@ -16,7 +20,8 @@
   // attach fails at stage=health and the backend restarts healthy containers.
   "compatibility_flags": ["nodejs_compat", "enable_abortsignal_rpc"],
 
-  // Workers AI powers the model (see MODEL_ID in src/agent.ts).
+  // The model is reached through AI Gateway, not this binding (see
+  // src/model.ts).
   "ai": { "binding": "AI" },
 
   // Private token broker. GitHub App credentials remain in gh-app; this
@@ -61,8 +66,10 @@
     ]
   },
 
-  // Skills mounted read-only into every Workspace at /workspace/.agents.
+  // Skills served to the model through Think's R2 skill source.
   // Seed with `npm run seed:r2` (uploads skills/**/SKILL.md under `.agents/`).
+  // The deployed worker reads skills only from this bucket, so an edit to
+  // skills/** changes nothing until you seed again.
   "r2_buckets": [
     {
       "binding": "R2_SKILLS",
@@ -73,7 +80,9 @@
   // The read-only thread UI (React SPA) is built by Vite into dist/client and
   // served as static assets. `run_worker_first` for /thread/* so the worker's
   // fetch handler serves index.html for those routes (SPA fallback); other
-  // asset paths (JS/CSS) are served directly.
+  // asset paths (JS/CSS) are served directly. /agents/* must stay listed: the
+  // assets layer passes other unmatched requests on to the worker, but not
+  // WebSocket upgrades, so without it every wss:// connect fails.
   "assets": {
     "directory": "dist/client",
     "binding": "ASSETS",

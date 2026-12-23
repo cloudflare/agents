@@ -133,14 +133,16 @@ export function streamResponses(
           ? body
           : (overridden as Record<string, unknown>);
 
+      // Every response is reported, a gateway failure that throws included,
+      // as pi-ai reports error responses too.
       response = await sendGateway(
         request,
         transport,
         payload,
         openAIVendorHeaders(),
-        "responses"
+        "responses",
+        (raw) => options.onResponse?.(responseInfo(raw), model)
       );
-      await options.onResponse?.(responseInfo(response), model);
       attachCorrelation(
         output,
         correlationDetails(request, response, transport)
@@ -185,11 +187,6 @@ export function streamResponses(
     } catch (error) {
       if (response?.body !== null && response?.body?.locked === false) {
         void response.body.cancel().catch(() => {});
-      }
-      for (const block of output.content) {
-        delete (block as { index?: number }).index;
-        delete (block as { partialJson?: string }).partialJson;
-        delete (block as { customInput?: unknown }).customInput;
       }
       failStream(stream, output, error, options.signal);
     }

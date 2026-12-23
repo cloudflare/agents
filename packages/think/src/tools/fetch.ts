@@ -954,7 +954,12 @@ function extensionFor(contentType: string): string {
   if (contentType.startsWith("text/")) return "txt";
   if (contentType === "application/pdf") return "pdf";
   if (contentType.startsWith("image/")) {
-    return contentType.slice("image/".length).split("+")[0] || "img";
+    // Only letters and digits, so the extension never adds a path segment.
+    const subtype = contentType
+      .slice("image/".length)
+      .split("+")[0]
+      ?.replace(/[^a-z0-9]/g, "");
+    return subtype || "img";
   }
   return "bin";
 }

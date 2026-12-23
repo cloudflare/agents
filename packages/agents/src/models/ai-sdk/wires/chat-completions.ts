@@ -454,7 +454,6 @@ export function buildOpenAIRequest(
   });
   return {
     body: prepared.body,
-    reasoningOff: prepared.reasoningOff,
     warnings: [...warnings, ...prepared.warnings.map(fromCompat)]
   };
 }

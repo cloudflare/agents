@@ -1,4 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { describe, expect, it } from "vitest";
 import { createAI, CLOUDFLARE_DIAGNOSTIC } from "../../../models/pi-ai";
 import {
@@ -10,6 +11,7 @@ import {
   field,
   groqModel,
   jsonResponse,
+  openrouterModel,
   sseResponse,
   userContext,
   workersAITextStream,
@@ -17,7 +19,7 @@ import {
   workersAIToolStream
 } from "./helpers";
 
-const MODEL = "@cf/zai-org/glm-4.7-flash";
+const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 describe("pi-ai: Workers AI chat completions", () => {
   it("streams reasoning and text in the live stream shape", async () => {
@@ -225,6 +227,86 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(message.usage.output).toBe(4);
   });
 
+  describe("without maxTokens", () => {
+    async function sentMaxTokens(
+      model: string,
+      {
+        prompt = "hi",
+        simple = true,
+        callMaxTokens,
+        ...options
+      }: SentOptions = {}
+    ): Promise<unknown> {
+      const binding = fakeBinding(() => sseResponse(workersAITextStream()));
+      const ai = createAI({ binding: asAi(binding) });
+      const target = ai(model as typeof MODEL, options);
+      const context = userContext(prompt);
+      await collectEvents(
+        simple
+          ? ai.streamSimple(target, context, { maxTokens: callMaxTokens })
+          : ai.stream(target, context)
+      );
+      return field(binding.calls[0]?.input, "max_tokens");
+    }
+    type SentOptions = {
+      prompt?: string;
+      simple?: boolean;
+      /** The model's own limit. */
+      maxTokens?: number;
+      /** The limit set for this one call. */
+      callMaxTokens?: number;
+    };
+
+    // Workers AI stops these at 256 tokens when a request sets no cap (#2681).
+    it("asks a model that would stop at 256 tokens for its own limit", async () => {
+      expect(await sentMaxTokens("@cf/openai/gpt-oss-120b")).toBe(16_384);
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { maxTokens: 2_000 })
+      ).toBe(2_000);
+    });
+
+    it("sends the call's own maxTokens instead when it has one", async () => {
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { callMaxTokens: 100 })
+      ).toBe(100);
+    });
+
+    it("sends no cap when the room left is under 256 tokens", async () => {
+      // About 19,850 of the 24,000 tokens, which leaves 54 after pi-ai's 4,096.
+      expect(
+        await sentMaxTokens("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+          prompt: "x".repeat(69_475)
+        })
+      ).toBeUndefined();
+      // A model limit under 256 is still the limit.
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { maxTokens: 100 })
+      ).toBe(100);
+    });
+
+    it("leaves room for the input in the context window", async () => {
+      // A 24,000-token window: 7,000 characters are about 2,000 tokens, and
+      // pi-ai keeps 4,096 more free.
+      const sent = await sentMaxTokens(
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        { prompt: "x".repeat(7_000) }
+      );
+      expect(sent).toBeGreaterThan(17_000);
+      expect(sent).toBeLessThanOrEqual(24_000 - 2_000 - 4_096);
+    });
+
+    it("sends no cap to a model that writes up to its own limit", async () => {
+      expect(await sentMaxTokens("@cf/zai-org/glm-5.3")).toBeUndefined();
+      expect(await sentMaxTokens(MODEL)).toBeUndefined();
+    });
+
+    it("sends no cap for a full-options stream, as pi-ai does", async () => {
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { simple: false })
+      ).toBeUndefined();
+    });
+  });
+
   it("sends the chat-completions body through the binding with gateway options", async () => {
     const binding = fakeBinding(() => sseResponse(workersAITextStream()));
     const ai = createAI({
@@ -259,7 +341,9 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(field(call?.input, "stream")).toBe(true);
     expect(field(call?.input, "max_tokens")).toBe(32);
     expect(field(call?.input, "temperature")).toBe(0.2);
-    expect(field(call?.input, "reasoning_effort")).toBe("low");
+    // pi's registry entry for this model supports only high and max, so
+    // "low" clamps up to the lowest effort it does support.
+    expect(field(call?.input, "reasoning_effort")).toBe("high");
     expect(field(call?.input, "chat_template_kwargs")).toEqual({
       enable_thinking: false
     });
@@ -278,11 +362,9 @@ describe("pi-ai: Workers AI chat completions", () => {
     const binding = fakeBinding(() => sseResponse(workersAITextStream()));
     const ai = createAI({ binding: asAi(binding) });
     await collectEvents(
-      ai.streamSimple(
-        ai(groqModel("llama-3.1-8b-instant")),
-        userContext("hi"),
-        { sessionId: "s" }
-      )
+      ai.streamSimple(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"), {
+        sessionId: "s"
+      })
     );
     expect(binding.native[0]?.headers).not.toHaveProperty("x-session-affinity");
   });
@@ -328,6 +410,58 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(message.usage.totalTokens).toBe(241);
   });
 
+  it("omits `tools` when a turn has none, even after tool calls", async () => {
+    const binding = fakeBinding((_call, index) =>
+      index === 0
+        ? sseResponse(workersAIToolStream())
+        : sseResponse(workersAITextStream())
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const user = {
+      content: "Weather in London?",
+      role: "user" as const,
+      timestamp: 1
+    };
+    const first = await collectEvents(
+      ai.streamSimple(ai(MODEL), {
+        messages: [user],
+        tools: [
+          {
+            description: "Get weather",
+            name: "getWeather",
+            parameters: WEATHER_TOOL_PARAMETERS as never
+          }
+        ]
+      })
+    );
+    const call = first.message.content.find((part) => part.type === "toolCall");
+    if (call?.type !== "toolCall") throw new Error("expected a tool call");
+
+    await collectEvents(
+      ai.streamSimple(ai(MODEL), {
+        messages: [
+          user,
+          first.message,
+          {
+            content: [{ text: "London: clear", type: "text" }],
+            isError: false,
+            role: "toolResult",
+            timestamp: 2,
+            toolCallId: call.id,
+            toolName: call.name
+          }
+        ]
+      })
+    );
+
+    // vLLM 0.20+ rejects `"tools": []`; pi-ai omits it too (#11843).
+    const replay = binding.calls[1]?.input;
+    expect(field(replay, "messages.1.tool_calls.0.function.name")).toBe(
+      "getWeather"
+    );
+    expect(replay).not.toHaveProperty("tools");
+  });
+
   it("turns a non-streaming JSON body into a one-shot stream", async () => {
     const binding = fakeBinding(() => jsonResponse(workersAIToolJson()));
     const ai = createAI({ binding: asAi(binding) });
@@ -352,6 +486,94 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(message.usage.input).toBe(100);
   });
 
+  /** OpenAI chunks for one `getWeather` call whose arguments arrive in `pieces`. */
+  function streamedToolCall(pieces: string[]): string[] {
+    const chunk = (delta: Record<string, unknown>, finish?: string) =>
+      JSON.stringify({
+        choices: [{ delta, finish_reason: finish ?? null, index: 0 }],
+        id: "chatcmpl-args",
+        model: "gpt-5-mini-2025-08-07",
+        object: "chat.completion.chunk",
+        usage: null
+      });
+    return [
+      chunk({
+        role: "assistant",
+        tool_calls: [
+          {
+            function: { arguments: "", name: "getWeather" },
+            id: "call_a",
+            index: 0,
+            type: "function"
+          }
+        ]
+      }),
+      ...pieces.map((piece) =>
+        chunk({ tool_calls: [{ function: { arguments: piece }, index: 0 }] })
+      ),
+      chunk({}, "tool_calls"),
+      "[DONE]"
+    ];
+  }
+
+  it("shows a tool call's arguments as they stream, without the raw text", async () => {
+    const binding = fakeBinding(() =>
+      sseResponse(
+        streamedToolCall(['{"city": "Lon', 'don", "unit', 's": "metric"}'])
+      )
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const stream = ai.stream(
+      ai("dynamic/support"),
+      userContext("Weather in London?")
+    );
+    // `partial` is the message being built, so copy each block as it arrives.
+    const partials: Record<string, unknown>[] = [];
+    for await (const event of stream) {
+      const block = event.type === "toolcall_delta" && event.partial.content[0];
+      if (block && block.type === "toolCall") partials.push({ ...block });
+    }
+    const message = await stream.result();
+
+    expect(partials.map((block) => block.arguments)).toEqual([
+      { city: "Lon" },
+      { city: "London" },
+      { city: "London", units: "metric" }
+    ]);
+    for (const block of partials) {
+      expect(Object.keys(block).sort()).toEqual([
+        "arguments",
+        "id",
+        "name",
+        "type"
+      ]);
+    }
+    expect(message.content).toEqual([
+      {
+        arguments: { city: "London", units: "metric" },
+        id: "call_a",
+        name: "getWeather",
+        type: "toolCall"
+      }
+    ]);
+  });
+
+  it("reports malformed final arguments instead of keeping a parsed prefix", async () => {
+    const binding = fakeBinding(() =>
+      sseResponse(streamedToolCall(['{"city": "London"', " oops"]))
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(ai("dynamic/support"), userContext("Weather in London?"))
+    );
+
+    const block = message.content[0];
+    expect(block?.type).toBe("toolCall");
+    if (block?.type !== "toolCall") return;
+    expect(block.arguments).toEqual({});
+    expect(block.argumentsError).toContain('{"city": "London" oops');
+  });
+
   it("terminates with an error event on a gateway error response", async () => {
     const binding = fakeBinding(() =>
       jsonResponse(billingError(), {
@@ -361,7 +583,7 @@ describe("pi-ai: Workers AI chat completions", () => {
     );
     const ai = createAI({ binding: asAi(binding) });
     const { events, message } = await collectEvents(
-      ai.stream(ai(groqModel("llama-3.1-8b-instant")), userContext("hi"))
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"))
     );
     expect(events.map((e) => e.type)).toEqual(["error"]);
     expect(message.stopReason).toBe("error");
@@ -428,7 +650,7 @@ describe("pi-ai: vendor usage on the chat-completions wire", () => {
     );
     const ai = createAI({ binding: asAi(binding) });
     const message = await ai.complete(
-      ai(groqModel("llama-3.1-8b-instant")),
+      ai(groqModel("openai/gpt-oss-20b")),
       userContext("hi")
     );
     expect(message.usage.input).toBe(6);
@@ -436,6 +658,70 @@ describe("pi-ai: vendor usage on the chat-completions wire", () => {
     // `reasoning` rides on the usage object without being in pi-ai's type.
     expect((message.usage as { reasoning?: number }).reasoning).toBe(57);
     expect(message.usage.totalTokens).toBe(66);
+  });
+
+  it("reads reasoning tokens a vendor reports at the top level of usage", async () => {
+    // GitHub Copilot's spelling: `usage.reasoning_tokens`, with no
+    // `completion_tokens_details`. pi-ai's `parseChunkUsage` falls back to it.
+    const binding = fakeBinding(() =>
+      jsonResponse({
+        choices: [
+          {
+            finish_reason: "stop",
+            index: 0,
+            message: { content: "Hi!", role: "assistant" }
+          }
+        ],
+        id: "chatcmpl-r",
+        model: "openai/gpt-oss-20b",
+        object: "chat.completion",
+        usage: {
+          completion_tokens: 40,
+          prompt_tokens: 6,
+          reasoning_tokens: 32,
+          total_tokens: 46
+        }
+      })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const message = await ai.complete(
+      ai(groqModel("openai/gpt-oss-20b")),
+      userContext("hi")
+    );
+    expect((message.usage as { reasoning?: number }).reasoning).toBe(32);
+    expect(message.usage.output).toBe(40);
+  });
+
+  it("reads cached tokens a vendor reports at the top level of usage", async () => {
+    // Kimi's spelling: `usage.cached_tokens`, with no `prompt_tokens_details`.
+    // pi-ai's `parseChunkUsage` falls back to it.
+    const binding = fakeBinding(() =>
+      jsonResponse({
+        choices: [
+          {
+            finish_reason: "stop",
+            index: 0,
+            message: { content: "Hi!", role: "assistant" }
+          }
+        ],
+        id: "chatcmpl-c",
+        model: "openai/gpt-oss-20b",
+        object: "chat.completion",
+        usage: {
+          cached_tokens: 80,
+          completion_tokens: 5,
+          prompt_tokens: 100,
+          total_tokens: 105
+        }
+      })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const message = await ai.complete(
+      ai(groqModel("openai/gpt-oss-20b")),
+      userContext("hi")
+    );
+    expect(message.usage.cacheRead).toBe(80);
+    expect(message.usage.input).toBe(20);
   });
 });
 
@@ -448,7 +734,7 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
     return JSON.stringify({
       choices: [{ delta, finish_reason: finishReason, index: 0 }],
       id: "chatcmpl-vendor",
-      model: "llama-3.1-8b-instant",
+      model: "openai/gpt-oss-20b",
       object: "chat.completion.chunk"
     });
   }
@@ -466,7 +752,7 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
     );
     const ai = createAI({ binding: asAi(binding) });
     const { message } = await collectEvents(
-      ai.stream(ai(groqModel("llama-3.1-8b-instant")), userContext("hi"))
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"))
     );
 
     // The signature names the field, so pi replays the thinking under it.
@@ -486,7 +772,7 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
     );
     const ai = createAI({ binding: asAi(binding) });
     const { events, message } = await collectEvents(
-      ai.stream(ai(groqModel("llama-3.1-8b-instant")), userContext("hi"))
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"))
     );
 
     expect(events.at(-1)?.type).toBe("error");
@@ -496,13 +782,180 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
     expect(message.content[0]).toEqual({ text: "The answer is", type: "text" });
   });
 
+  it("words an error finish reason as pi-ai does, so pi's retry can match it", async () => {
+    // OpenRouter-style vendors end a stream with `finish_reason: "error"` when
+    // their provider fails mid-stream; pi-ai's retry classifier matches its
+    // own wording, "Provider finish_reason: error".
+    const binding = fakeBinding(() =>
+      sseResponse([
+        vendorChunk({ content: "The answer is", role: "assistant" }),
+        vendorChunk({}, "error"),
+        "[DONE]"
+      ])
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"))
+    );
+
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe("Provider finish_reason: error");
+    expect(isRetryableAssistantError(message)).toBe(true);
+  });
+
+  it("records OpenRouter's native finish reason as pi-ai does", async () => {
+    // OpenRouter sends the upstream provider's own reason beside the
+    // normalized one, and pi-ai records both; the message keeps pi-ai's
+    // prefix, so its retry classifier still matches.
+    const nativeChunk = (finishReason: string | null, native?: string) =>
+      JSON.stringify({
+        choices: [
+          {
+            delta: {},
+            finish_reason: finishReason,
+            index: 0,
+            ...(native !== undefined && { native_finish_reason: native })
+          }
+        ],
+        id: "gen-openrouter",
+        object: "chat.completion.chunk"
+      });
+    const binding = fakeBinding(() =>
+      sseResponse([
+        vendorChunk({ content: "The answer is", role: "assistant" }),
+        nativeChunk("error", "MALFORMED_FUNCTION_CALL"),
+        nativeChunk("error"),
+        "[DONE]"
+      ])
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(
+        ai(openrouterModel("meta-llama/llama-3.3-70b-instruct")),
+        userContext("hi")
+      )
+    );
+
+    expect(message.stopReason).toBe("error");
+    expect(message.rawStopReason).toBe("error.MALFORMED_FUNCTION_CALL");
+    expect(message.errorMessage).toBe(
+      "Provider finish_reason: error (native_finish_reason: MALFORMED_FUNCTION_CALL)"
+    );
+    expect(isRetryableAssistantError(message)).toBe(true);
+  });
+
+  describe("an OpenRouter stop with no visible output", () => {
+    // OpenRouter reports Gemini's MALFORMED_RESPONSE after reasoning as "stop";
+    // pi-ai retries such a stop when nothing visible came before it.
+    async function openRouterStop(
+      deltas: Record<string, unknown>[],
+      native: string
+    ) {
+      const binding = fakeBinding(() =>
+        sseResponse([
+          ...deltas.map((delta) => vendorChunk(delta)),
+          JSON.stringify({
+            choices: [
+              {
+                delta: {},
+                finish_reason: "stop",
+                index: 0,
+                native_finish_reason: native
+              }
+            ],
+            id: "gen-openrouter",
+            object: "chat.completion.chunk"
+          }),
+          "[DONE]"
+        ])
+      );
+      const ai = createAI({ binding: asAi(binding) });
+      const { message } = await collectEvents(
+        ai.stream(
+          ai(openrouterModel("meta-llama/llama-3.3-70b-instruct")),
+          userContext("hi")
+        )
+      );
+      return message;
+    }
+
+    it("is a retryable error after reasoning only and a failing native reason", async () => {
+      const message = await openRouterStop(
+        [{ reasoning: "Let me think.", role: "assistant" }],
+        "MALFORMED_RESPONSE"
+      );
+      expect(message.stopReason).toBe("error");
+      expect(message.rawStopReason).toBe("stop.MALFORMED_RESPONSE");
+      expect(message.errorMessage).toBe(
+        "OpenRouter returned an empty response (native_finish_reason: MALFORMED_RESPONSE)"
+      );
+      expect(isRetryableAssistantError(message)).toBe(true);
+    });
+
+    it("counts whitespace as no output, and reads the native reason in any case", async () => {
+      const message = await openRouterStop(
+        [{ content: "  ", role: "assistant" }],
+        "malformed_response"
+      );
+      expect(message.stopReason).toBe("error");
+      expect(isRetryableAssistantError(message)).toBe(true);
+    });
+
+    it("stays a stop for any other native reason, recorded but not retried", async () => {
+      // A clean stop, and failures a retry would not fix (SAFETY), or that
+      // OpenRouter's own mapping may treat as clean (Gemini's OTHER).
+      for (const native of ["end_turn", "End_Turn", "OTHER", "SAFETY"]) {
+        const message = await openRouterStop([], native);
+        expect(message.stopReason).toBe("stop");
+        expect(message.rawStopReason).toBe(`stop.${native}`);
+        expect(message.errorMessage).toBeUndefined();
+      }
+    });
+
+    it("stays a stop when text came before a failing native reason", async () => {
+      const message = await openRouterStop(
+        [{ content: "Done.", role: "assistant" }],
+        "MALFORMED_RESPONSE"
+      );
+      expect(message.stopReason).toBe("stop");
+      expect(message.rawStopReason).toBe("stop.MALFORMED_RESPONSE");
+    });
+  });
+
+  it("records the raw finish reason and ignores native_finish_reason off OpenRouter", async () => {
+    const binding = fakeBinding(() =>
+      sseResponse([
+        JSON.stringify({
+          choices: [
+            {
+              delta: { content: "hi", role: "assistant" },
+              finish_reason: "stop",
+              index: 0,
+              native_finish_reason: "MALFORMED_RESPONSE"
+            }
+          ],
+          id: "chatcmpl-vendor",
+          object: "chat.completion.chunk"
+        }),
+        "[DONE]"
+      ])
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"))
+    );
+
+    expect(message.stopReason).toBe("stop");
+    expect(message.rawStopReason).toBe("stop");
+  });
+
   it("completes a stream that ends with [DONE] and no finish reason", async () => {
     const binding = fakeBinding(() =>
       sseResponse([vendorChunk({ content: "hi", role: "assistant" }), "[DONE]"])
     );
     const ai = createAI({ binding: asAi(binding) });
     const { message } = await collectEvents(
-      ai.stream(ai(groqModel("llama-3.1-8b-instant")), userContext("hi"))
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"))
     );
     expect(message.stopReason).toBe("stop");
   });
@@ -518,7 +971,7 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
     );
     const ai = createAI({ binding: asAi(binding) });
     const { message } = await collectEvents(
-      ai.stream(ai(groqModel("llama-3.1-8b-instant")), userContext("hi"))
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("hi"))
     );
     expect(message.content[0]).toMatchObject({
       thinking: "once",
@@ -577,11 +1030,11 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
 
   it("keeps parallel tool calls apart in a vendor's JSON body", async () => {
     const binding = fakeBinding(() =>
-      jsonResponse(parallelToolJson("llama-3.1-8b-instant"))
+      jsonResponse(parallelToolJson("openai/gpt-oss-20b"))
     );
     const ai = createAI({ binding: asAi(binding) });
     const { events, message } = await collectEvents(
-      ai.stream(ai(groqModel("llama-3.1-8b-instant")), userContext("weather?"))
+      ai.stream(ai(groqModel("openai/gpt-oss-20b")), userContext("weather?"))
     );
 
     expect(message.stopReason).toBe("toolUse");
@@ -632,7 +1085,7 @@ describe("pi-ai: cached input on the chat-completions wire", () => {
         }
       ],
       id: "chatcmpl-cache",
-      model: "llama-3.1-8b-instant",
+      model: "openai/gpt-oss-20b",
       object: "chat.completion",
       usage
     };
@@ -653,7 +1106,7 @@ describe("pi-ai: cached input on the chat-completions wire", () => {
     const ai = createAI({ binding: asAi(binding) });
     // The prices are the model's own — a model object brings its metadata.
     const priced: Model<Api> = {
-      ...groqModel("llama-3.1-8b-instant"),
+      ...groqModel("openai/gpt-oss-20b"),
       cost: { cacheRead: 0.0028, cacheWrite: 0, input: 0.14, output: 0.28 }
     };
     const message = await ai.complete(ai(priced), userContext("hi"));
@@ -681,7 +1134,7 @@ describe("pi-ai: cached input on the chat-completions wire", () => {
     );
     const ai = createAI({ binding: asAi(binding) });
     const message = await ai.complete(
-      ai(groqModel("llama-3.1-8b-instant")),
+      ai(groqModel("openai/gpt-oss-20b")),
       userContext("hi")
     );
 
@@ -696,7 +1149,7 @@ describe("pi-ai: the vendor's own compat profile decides the body", () => {
   /** A vendor chat-completions model, with the compat profile under test. */
   function vendorModel(overrides: Partial<Model<Api>> = {}): Model<Api> {
     return {
-      ...groqModel("llama-3.1-8b-instant"),
+      ...groqModel("openai/gpt-oss-20b"),
       reasoning: true,
       ...overrides
     };
@@ -707,7 +1160,7 @@ describe("pi-ai: the vendor's own compat profile decides the body", () => {
     const ai = createAI({ binding: asAi(binding) });
     const { message } = await collectEvents(
       ai.stream(
-        ai(groqModel("llama-3.1-8b-instant"), {
+        ai(groqModel("openai/gpt-oss-20b"), {
           chatTemplateKwargs: { enable_thinking: false },
           reasoningEffort: null
         }),

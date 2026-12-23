@@ -8,7 +8,7 @@ Bundle and serve full-stack applications on Cloudflare's [Worker Loader binding]
 
 This package only runs **inside the Cloudflare Workers runtime (`workerd`)** — both in production and in `wrangler dev`. It bundles via an `esbuild-wasm` `WebAssembly.Module` import that only the Workers module loader can resolve.
 
-It will **not** work under plain Node.js. In particular, importing it from a Vitest/Jest test that uses the default Node pool will surface an error pointing you here. To test code that depends on `@cloudflare/worker-bundler`, run your tests with [`@cloudflare/vitest-pool-workers`](https://developers.cloudflare.com/workers/testing/vitest-integration/) so the test body executes inside `workerd`. See `packages/worker-bundler/src/tests/vitest.config.ts` in this repo for an example setup.
+It will **not** work under plain Node.js. In particular, importing it from a Vitest/Jest test that uses the default Node pool will surface an error pointing you here. To test code that depends on `@cloudflare/worker-bundler`, run your tests with [`@cloudflare/vitest-plugin`](https://developers.cloudflare.com/workers/testing/vitest-integration/) so the test body executes inside `workerd`. See `packages/worker-bundler/src/tests/vitest.config.ts` in this repo for an example setup.
 
 ## Installation
 
@@ -804,6 +804,19 @@ const errors = languageService.getSemanticDiagnostics("src/index.ts");
 // => []
 ```
 
+### With preloaded TypeScript libraries
+
+`createTypescriptLanguageService` fetches TypeScript's `lib.*.d.ts` files from the npm registry each time it runs. To start without that request, such as where the Worker has no outbound access, pass the library files yourself, keyed by file name (`lib.es2024.d.ts`):
+
+```ts
+const { languageService } = await createTypescriptLanguageService({
+  fileSystem,
+  typescriptLibs: preloadedTypescriptLibs
+});
+```
+
+Include every library the `lib` option names and every library those reference through `/// <reference lib="…" />`. The `lib/lib.*.d.ts` files of the `typescript` package hold the full set.
+
 ### With `installDependencies`
 
 Install type packages into the filesystem before creating the language service to get full type coverage:
@@ -876,7 +889,7 @@ await workspace.fs.writeFile("/workspace/src/index.ts", newContent);
 - **Long file paths in tarballs** — The tar parser handles classic headers but not POSIX extended (PAX) headers. Packages with paths longer than 100 characters may have those files silently truncated.
 - **Text files only from npm** — Only text files (`.js`, `.json`, `.css`, etc.) are extracted from tarballs. Binary files like `.wasm` or `.node` are skipped.
 - **No recursion depth limit** — Transitive dependency resolution has no depth limit. A pathological dependency tree could cause excessive network requests.
-- **TypeScript lib declarations fetched at runtime** — `createTypescriptLanguageService` downloads the TypeScript npm tarball (~23 MB) on every call to extract the standard library `.d.ts` files (~3.7 MB). There is no caching — each cold start of a Durable Object that creates a language service incurs this fetch. A future improvement would pre-bundle these declarations at build time (following the same pattern as the TypeScript compiler bundle).
+- **TypeScript lib declarations fetched at runtime** — Unless you pass `typescriptLibs` ([With preloaded TypeScript libraries](#with-preloaded-typescript-libraries)), `createTypescriptLanguageService` downloads the TypeScript npm tarball (~23 MB) on every call to extract the standard library `.d.ts` files (~3.7 MB). There is no caching — each cold start of a Durable Object that creates a language service incurs this fetch. A future improvement would pre-bundle these declarations at build time (following the same pattern as the TypeScript compiler bundle).
 
 ## License
 

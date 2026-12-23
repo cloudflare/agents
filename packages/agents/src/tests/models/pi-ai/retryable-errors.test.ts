@@ -11,7 +11,7 @@ import {
   userContext
 } from "./helpers";
 
-const MODEL = "@cf/zai-org/glm-4.7-flash";
+const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 /** A chat-completions chunk with no finish reason. */
 function chunk(content: string): string {
@@ -59,7 +59,7 @@ describe("pi-ai: cut-off model streams are retryable", () => {
     );
     const ai = createAI({ binding: asAi(binding) });
     const { message } = await collectEvents(
-      ai.stream(ai(openaiModel("gpt-5-mini")), userContext("hi"))
+      ai.stream(ai(openaiModel("gpt-5.4-mini")), userContext("hi"))
     );
 
     expect(message.stopReason).toBe("error");

@@ -1,10 +1,18 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import type { ThinkSubmissionStatus } from "@cloudflare/think";
+import type {
+  ThinkSubmissionInspection,
+  ThinkSubmissionStatus
+} from "@cloudflare/think";
 import { getAgentByName } from "agents";
 import { describe, expect, it } from "vitest";
 import { AgentThink, type ThinkAgent } from "../src/index";
 
+/**
+ * Give the agent one submission to report on, as Think's
+ * `inspectSubmission()` returns it: with the fields the app must not pass on
+ * (the idempotency key, the request id, the caller's metadata).
+ */
 async function createSubmission(
   agent: Awaited<ReturnType<typeof getAgentByName<Env, ThinkAgent>>>,
   input: {
@@ -16,24 +24,23 @@ async function createSubmission(
     completedAt?: number;
   }
 ): Promise<void> {
-  await runInDurableObject(agent, async (instance, state) => {
-    await instance.listSubmissions();
-    state.storage.sql.exec(
-      `INSERT INTO cf_think_submissions
-        (submission_id, idempotency_key, request_id, stream_id, status,
-         messages_json, metadata_json, error_message, created_at, started_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)`,
-      input.submissionId,
-      `key-${input.submissionId}`,
-      `request-${input.submissionId}`,
-      `stream-${input.submissionId}`,
-      input.status,
-      JSON.stringify({ instruction: "private workflow instruction" }),
-      input.error ?? null,
-      input.createdAt,
-      input.startedAt ?? null,
-      input.completedAt ?? null
-    );
+  await runInDurableObject(agent, async (instance) => {
+    const inspection: ThinkSubmissionInspection = {
+      submissionId: input.submissionId,
+      idempotencyKey: `key-${input.submissionId}`,
+      requestId: `request-${input.submissionId}`,
+      status: input.status,
+      metadata: { instruction: "private workflow instruction" },
+      createdAt: input.createdAt,
+      ...(input.error !== undefined && { error: input.error }),
+      ...(input.startedAt !== undefined && { startedAt: input.startedAt }),
+      ...(input.completedAt !== undefined && {
+        completedAt: input.completedAt
+      })
+    };
+    const inspect = instance.inspectSubmission.bind(instance);
+    instance.inspectSubmission = async (submissionId: string) =>
+      submissionId === input.submissionId ? inspection : inspect(submissionId);
   });
 }
 

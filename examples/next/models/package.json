@@ -5,22 +5,24 @@
   "type": "module",
   "version": "0.0.0",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "dev": "cf dev",
+    "deploy": "cf deploy",
     "typecheck": "tsc --noEmit",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
     "@ai-sdk/provider": "^4.0.0",
-    "@earendil-works/pi-agent-core": "~1.4.0",
-    "@earendil-works/pi-ai": "~1.4.0",
+    "@earendil-works/pi-agent-core": "~1.11.0",
+    "@earendil-works/pi-ai": "~1.11.0",
+    "@earendil-works/pi-schema": "~1.11.0",
     "agents": "*",
     "ai": "^7.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",
+    "cf": "1.3.0",
     "typescript": "^6.0.3",
-    "wrangler": "^4.145.0"
+    "wrangler": "^4.176.2"
   }
 }

@@ -1,4 +1,8 @@
 {
   "extends": "agents/tsconfig",
-  "exclude": ["src/tests/**/*.ts", "e2e/**/*.ts", "playwright.config.ts"]
+  "exclude": ["src/tests/**/*.ts", "e2e/**/*.ts", "playwright.config.ts"],
+  "include": ["**/*", ".cloudflare/types"],
+  "compilerOptions": {
+    "module": "esnext"
+  }
 }

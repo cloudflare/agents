@@ -62,7 +62,9 @@ function collectMessages(
   ws: WebSocket,
   count: number,
   predicate: (data: string) => boolean = isEchoPong,
-  timeout = 2000
+  // A bound, not a wait: it resolves as soon as `count` messages arrive.
+  // Under the 10 s test timeout, so a missing reply reports the count.
+  timeout = 8000
 ): Promise<string[]> {
   return new Promise((resolve) => {
     const messages: string[] = [];
@@ -207,7 +209,7 @@ describe("Spike: sub-agent routing via facet Fetcher", () => {
     // `_isFacet` was set, assuming facets had no direct client
     // sockets. Sub-agent routing broke that assumption — clients
     // connect directly to facets via `/sub/{class}/{name}`. The
-    // guard made `AIChatAgent._broadcastChatMessage` silently drop
+    // guard made `ChatFrames.broadcast` (AIChatAgent) silently drop
     // every streaming chunk to the client, so real-time chat
     // updates required a page refresh to pick up persisted messages.
     const parent = uniqueName();

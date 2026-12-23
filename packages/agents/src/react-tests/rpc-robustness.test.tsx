@@ -416,13 +416,22 @@ describe("useAgent RPC robustness", () => {
         { timeout: 10000 }
       );
 
+      // The 200 ms default is for the call the address change leaves with
+      // no connection; this one has a live socket and may take longer.
       await expect(
-        latestAgent!.call("closeConnectionsForTest", [1008, "policy"])
+        latestAgent!.call("closeConnectionsForTest", [1008, "policy"], {
+          timeout: 10000
+        })
       ).resolves.toBeGreaterThan(0);
 
-      await vi.waitFor(() => {
-        expect(latestAgent?.connectionError).toMatchObject({ code: 1008 });
-      });
+      // The close frame crosses a real socket to a loaded browser: the
+      // default 1 s is not a bound on that (CI saw it miss by under a second).
+      await vi.waitFor(
+        () => {
+          expect(latestAgent?.connectionError).toMatchObject({ code: 1008 });
+        },
+        { timeout: 10000 }
+      );
 
       setOptions!({
         ...baseOptions,
@@ -430,9 +439,12 @@ describe("useAgent RPC robustness", () => {
         name: `terminal-address-b-${crypto.randomUUID()}`
       });
 
-      await vi.waitFor(() => {
-        expect(latestAgent?.connectionError).toBeNull();
-      });
+      await vi.waitFor(
+        () => {
+          expect(latestAgent?.connectionError).toBeNull();
+        },
+        { timeout: 10000 }
+      );
 
       await expect(latestAgent!.call("add", [1, 2])).rejects.toThrow(
         /timed out after 200ms/
@@ -473,17 +485,23 @@ describe("useAgent RPC robustness", () => {
         latestAgent!.call("closeConnectionsForTest", [1011, "nonterminal"])
       ).resolves.toBeGreaterThan(0);
 
+      // The close reaches the client first, then the socket reconnects:
+      // waiting for `identified` before the close arrives would pass on the
+      // old socket.
+      await vi.waitFor(
+        () => {
+          expect(shouldReconnectOnClose).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 1011, reason: "nonterminal" })
+          );
+        },
+        { timeout: 10000 }
+      );
       await vi.waitFor(
         () => {
           expect(latestAgent?.identified).toBe(true);
         },
         { timeout: 10000 }
       );
-      await vi.waitFor(() => {
-        expect(shouldReconnectOnClose).toHaveBeenCalledWith(
-          expect.objectContaining({ code: 1011, reason: "nonterminal" })
-        );
-      });
       const reconnectedAgent = latestAgent as unknown as TestAgent;
       expect(reconnectedAgent.connectionError).toBeNull();
 
@@ -491,12 +509,15 @@ describe("useAgent RPC robustness", () => {
         latestAgent!.call("closeConnectionsForTest", [4001, "user-stop"])
       ).resolves.toBeGreaterThan(0);
 
-      await vi.waitFor(() => {
-        expect(latestAgent?.connectionError).toMatchObject({
-          code: 4001,
-          reason: "user-stop"
-        });
-      });
+      await vi.waitFor(
+        () => {
+          expect(latestAgent?.connectionError).toMatchObject({
+            code: 4001,
+            reason: "user-stop"
+          });
+        },
+        { timeout: 10000 }
+      );
       const terminalAgent = latestAgent as unknown as TestAgent;
       expect(terminalAgent.shouldReconnect).toBe(false);
     });

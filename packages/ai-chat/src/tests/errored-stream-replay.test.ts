@@ -96,7 +96,10 @@ function textDeltas(frames: Frame[], opts: { replayOnly: boolean }): string[] {
  * RESUME_REQUEST, ACK the STREAM_RESUMING offer, and collect everything the
  * server sends until a terminal `done: true` frame (or RESUME_NONE) arrives.
  */
-async function reconnectAndCollect(path: string): Promise<Frame[]> {
+async function reconnectAndCollect(
+  path: string,
+  requestIds: string[]
+): Promise<Frame[]> {
   const { ws } = await connectChatWS(path);
   const frames = collectFrames(ws);
   ws.addEventListener("message", (e: MessageEvent) => {
@@ -114,7 +117,13 @@ async function reconnectAndCollect(path: string): Promise<Frame[]> {
       // ignore
     }
   });
-  ws.send(JSON.stringify({ type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST }));
+  // A tab asks with the requests it still waits on, as the client does.
+  ws.send(
+    JSON.stringify({
+      type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+      requestIds
+    })
+  );
   await waitFor(() =>
     frames.some(
       (f) =>
@@ -168,16 +177,14 @@ describe("Errored stream replay (#1575)", () => {
           .length === 1
     );
 
-    // A fresh client — it observed none of the live frames — reconnects.
-    const frames = await reconnectAndCollect(path);
+    // The tab reconnects having seen none of the live frames.
+    const frames = await reconnectAndCollect(path, ["req-err-partial"]);
 
-    // It must observe the SAME outcome: the partial content (as replay
-    // frames), then a terminal done+error frame with the same error text.
-    expect(textDeltas(frames, { replayOnly: true })).toEqual([
-      "partial-0 ",
-      "partial-1 ",
-      "partial-2 "
-    ]);
+    // It observes the same outcome. The partial content is in the stored
+    // transcript (a failed reply keeps what it streamed), which the tab
+    // loads; the terminal done+error frame carries the same error text.
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(JSON.stringify(stored.at(-1))).toContain("partial-2");
     const terminal = frames.find(
       (f) =>
         f.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
@@ -219,7 +226,7 @@ describe("Errored stream replay (#1575)", () => {
           .length === 1
     );
 
-    const frames = await reconnectAndCollect(path);
+    const frames = await reconnectAndCollect(path, ["req-err-early"]);
 
     // No content existed before the error, so nothing is replayed — just the
     // terminal error frame.
@@ -231,56 +238,5 @@ describe("Errored stream replay (#1575)", () => {
         f.done === true
     );
     expect(terminal?.body).toBe("early in-band boom");
-  });
-
-  it("returns the documented contract from replayErroredChunksByRequestId (#1575)", async () => {
-    const room = crypto.randomUUID();
-    const path = `/agents/slow-stream-agent/${room}`;
-
-    // Produce a real errored stream with buffered partial content.
-    const { ws } = await connectChatWS(path);
-    const frames = collectFrames(ws);
-    sendChatRequest(ws, "req-drop", {
-      format: "sse",
-      streamError: "boom",
-      errorAfterChunks: 3,
-      chunkDelayMs: 10
-    });
-    await waitFor(() =>
-      frames.some(
-        (f) =>
-          f.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE && f.done === true
-      )
-    );
-    ws.close(1000);
-
-    const agentStub = await getAgentByName(env.SlowStreamAgent, room);
-    await waitFor(
-      async () =>
-        ((await agentStub.getChatResponseResults()) as ChatResponseResult[])
-          .length === 1
-    );
-
-    // No errored stream for the request → nothing to replay, but the caller
-    // should still proceed to send its terminal frame (returns true, sent 0).
-    expect(
-      await agentStub.replayErroredChunksByRequestIdForTest("no-such-req", 999)
-    ).toEqual({ returned: true, sent: 0 });
-
-    // All buffered chunks replay successfully → returns true.
-    const full = await agentStub.replayErroredChunksByRequestIdForTest(
-      "req-drop",
-      999
-    );
-    expect(full.returned).toBe(true);
-    expect(full.sent).toBeGreaterThan(1);
-
-    // Connection drops mid-replay → returns false and stops early, so the
-    // caller skips the terminal frame and the next reconnect retries.
-    const dropped = await agentStub.replayErroredChunksByRequestIdForTest(
-      "req-drop",
-      1
-    );
-    expect(dropped).toEqual({ returned: false, sent: 1 });
   });
 });

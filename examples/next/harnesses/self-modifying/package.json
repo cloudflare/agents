@@ -5,16 +5,16 @@
   "type": "module",
   "version": "0.0.0",
   "scripts": {
-    "start": "vite dev",
-    "build": "vite build",
-    "deploy": "vite build && wrangler deploy",
+    "start": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --config src/tests/vitest.config.ts",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
     "@ai-sdk/provider": "^4.0.0",
-    "@cloudflare/computer": "^0.8.0",
+    "@cloudflare/computer": "^0.10.0",
     "@cloudflare/kumo": "^2.6.0",
     "@cloudflare/worker-bundler": "*",
     "@phosphor-icons/react": "^2.1.10",
@@ -27,17 +27,17 @@
     "workers-ai-provider": "^4.0.0"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.62.3",
-    "@cloudflare/vitest-pool-workers": "^0.19.1",
+    "@cloudflare/vite-plugin": "2.2.2",
+    "@cloudflare/vitest-plugin": "1.13.2",
     "@cloudflare/workers-types": "^5.20261014.1",
     "@tailwindcss/vite": "^4",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "cf": "1.3.0",
     "tailwindcss": "^4.3.2",
     "typescript": "^6.0.3",
-    "vite": "^8.1.6",
-    "vitest": "4.1.11",
-    "wrangler": "^4.145.0"
+    "vite": "^8.1.7",
+    "vitest": "4.1.11"
   }
 }

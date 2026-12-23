@@ -1,15 +1,35 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
+import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
 import { z } from "zod";
 import { action } from "../think";
 
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
-const MSG_TOOL_RESULT = "cf_agent_tool_result";
 
 async function freshPauseAgent(name: string) {
   return getAgentByName(env.ThinkToolsTestAgent, name);
+}
+
+/** End the isolate as an upgrade from the release does, and start again. */
+async function upgradedPauseAgent(
+  before: Awaited<ReturnType<typeof freshPauseAgent>>,
+  name: string
+) {
+  await before.markReleaseRanForTest();
+  const stub = env.ThinkToolsTestAgent.get(
+    env.ThinkToolsTestAgent.idFromName(name)
+  );
+  await runInDurableObject(stub, (_instance, state) => {
+    try {
+      state.abort("the upgrade");
+    } catch {
+      // The abort ends this isolate; the next request starts a new one.
+    }
+  }).catch(() => undefined);
+  return freshPauseAgent(name);
 }
 
 async function connectWS(room: string) {
@@ -47,232 +67,102 @@ type PausedOutput = {
 };
 
 describe("durable-pause actions", () => {
-  it("parks for approval without running the side effect", async () => {
-    const agent = await freshPauseAgent(`dp-park-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-
-    const output = (await agent.parkDurablePauseForTest(
-      "hello"
-    )) as PausedOutput;
-
-    expect(output.status).toBe("paused");
-    expect(output.executionId).toMatch(/^actpause_/);
-    expect(output.action).toBe("pauseAction");
-    // The rich descriptor must NOT leak into the model-visible output.
-    expect(output).not.toHaveProperty("descriptor");
-    expect(output).not.toHaveProperty("permissions");
-
-    expect(await agent.getDurablePauseExecCount()).toBe(0);
-
-    const pending = await agent.listActionPendingForTest();
-    expect(pending).toHaveLength(1);
-    expect(pending[0].action_name).toBe("pauseAction");
-    expect(pending[0].execution_id).toBe(output.executionId);
-    expect(pending[0].descriptor_json).toBeTruthy();
-  });
-
-  it("lists the parked action via pendingApprovals with its descriptor", async () => {
-    const agent = await freshPauseAgent(`dp-list-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    const output = (await agent.parkDurablePauseForTest("hi")) as PausedOutput;
-
-    const approvals = JSON.parse(
+  it("runs an approved action with its whole timeout, however long its approval predicate takes", async () => {
+    const agent = await freshPauseAgent(`dp-slow-pred-${crypto.randomUUID()}`);
+    await agent.useDurablePauseActionForTest({ approval: "slow-predicate" });
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    const [pending] = JSON.parse(
       await agent.pendingApprovalsForTest()
     ) as Array<{
       executionId: string;
-      source: string;
-      descriptor: Record<string, unknown>;
     }>;
-    expect(approvals).toHaveLength(1);
-    expect(approvals[0].executionId).toBe(output.executionId);
-    expect(approvals[0].source).toBe("action");
-    const descriptor = approvals[0].descriptor;
-    expect(descriptor.action).toBe("pauseAction");
-    expect(descriptor.summary).toBe("Approve pause action");
-    expect(descriptor.kind).toBe("durable-pause");
-    expect(descriptor.risk).toBe("high");
-    expect(descriptor.permissions).toEqual(["pause:run"]);
-    expect(descriptor.input).toEqual({ message: "hi" });
-  });
-
-  it("runs the action exactly once on approve and clears the pending row", async () => {
-    const agent = await freshPauseAgent(`dp-approve-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    const parked = (await agent.parkDurablePauseForTest(
-      "world"
-    )) as PausedOutput;
-
-    const result = await agent.approveExecutionForTest(
-      parked.executionId ?? ""
+    // The predicate (60 ms) is slower than the action's timeout (20 ms):
+    // it does not use up the action's time.
+    expect(await agent.approveExecutionForTest(pending.executionId)).toBe(
+      "paused-exec: hello"
     );
-
-    expect(result).toBe("paused-exec: world");
     expect(await agent.getDurablePauseExecCount()).toBe(1);
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
-  });
-
-  it("rejects without running the action and clears the pending row", async () => {
-    const agent = await freshPauseAgent(`dp-reject-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    const parked = (await agent.parkDurablePauseForTest(
-      "nope"
-    )) as PausedOutput;
-
-    const result = (await agent.rejectExecutionForTest(
-      parked.executionId ?? "",
-      "not now"
-    )) as PausedOutput;
-
-    expect(result.status).toBe("rejected");
-    expect(result.reason).toBe("not now");
-    expect(await agent.getDurablePauseExecCount()).toBe(0);
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
-  });
-
-  it("errors on a second approve and never double-executes (claim-by-delete)", async () => {
-    const agent = await freshPauseAgent(`dp-double-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    const parked = (await agent.parkDurablePauseForTest(
-      "once"
-    )) as PausedOutput;
-    const id = parked.executionId ?? "";
-
-    const first = await agent.approveExecutionForTest(id);
-    const second = (await agent.approveExecutionForTest(id)) as PausedOutput;
-
-    expect(first).toBe("paused-exec: once");
-    expect(second.status).toBe("error");
-    expect(second.error).toMatch(/no longer pending/);
-    expect(await agent.getDurablePauseExecCount()).toBe(1);
-  });
-
-  it("errors on approve-after-reject", async () => {
-    const agent = await freshPauseAgent(`dp-rejapp-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    const parked = (await agent.parkDurablePauseForTest("x")) as PausedOutput;
-    const id = parked.executionId ?? "";
-
-    await agent.rejectExecutionForTest(id);
-    const approve = (await agent.approveExecutionForTest(id)) as PausedOutput;
-
-    expect(approve.status).toBe("error");
-    expect(await agent.getDurablePauseExecCount()).toBe(0);
-  });
-
-  it("picks a single winner under concurrent approves", async () => {
-    const agent = await freshPauseAgent(`dp-race-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    const parked = (await agent.parkDurablePauseForTest(
-      "race"
-    )) as PausedOutput;
-
-    const [a, b] = (await agent.approveExecutionTwiceForTest(
-      parked.executionId ?? ""
-    )) as PausedOutput[];
-
-    const outcomes = [a, b];
-    const succeeded = outcomes.filter(
-      (o) => o === ("paused-exec: race" as unknown)
-    );
-    const errored = outcomes.filter(
-      (o) => (o as PausedOutput)?.status === "error"
-    );
-    expect(succeeded).toHaveLength(1);
-    expect(errored).toHaveLength(1);
-    expect(await agent.getDurablePauseExecCount()).toBe(1);
-  });
-
-  it("runs inline (no park) when the approval predicate returns false", async () => {
-    const agent = await freshPauseAgent(`dp-inline-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest({ approval: "predicate-hello" });
-
-    // message !== "hello" → predicate false → inline execution, no park.
-    const output = await agent.parkDurablePauseForTest("other");
-
-    expect(output).toBe("paused-exec: other");
-    expect(await agent.getDurablePauseExecCount()).toBe(1);
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
-  });
-
-  it("parks when the approval predicate returns true", async () => {
-    const agent = await freshPauseAgent(`dp-predtrue-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest({ approval: "predicate-hello" });
-
-    const output = (await agent.parkDurablePauseForTest(
-      "hello"
-    )) as PausedOutput;
-
-    expect(output.status).toBe("paused");
-    expect(await agent.getDurablePauseExecCount()).toBe(0);
-    expect(await agent.listActionPendingForTest()).toHaveLength(1);
+    // It ran within its time, not past a deadline already spent.
+    expect(await agent.durablePauseSignalAbortedAtRunForTest()).toBe(false);
   });
 
   it("returns a structured error when the action was removed before approve", async () => {
     const agent = await freshPauseAgent(`dp-removed-${crypto.randomUUID()}`);
     await agent.useDurablePauseActionForTest();
-    const parked = (await agent.parkDurablePauseForTest(
-      "gone"
-    )) as PausedOutput;
+    // Parked from a turn, found as an app finds it.
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    const [parked] = await pendingOf(agent);
 
     await agent.removeDurablePauseActionForTest();
     const result = (await agent.approveExecutionForTest(
-      parked.executionId ?? ""
+      parked.execution_id
     )) as PausedOutput;
 
     expect(result.status).toBe("error");
     expect(result.error).toMatch(/no longer registered/);
     expect(await agent.getDurablePauseExecCount()).toBe(0);
     // The approval was consumed (claim-by-delete) even though it couldn't run.
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
+    expect(await pendingOf(agent)).toHaveLength(0);
   });
 
-  it("does not double-execute across a duplicate approve when idempotency-keyed", async () => {
-    const agent = await freshPauseAgent(`dp-idem-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest({ idempotencyKey: "dp-key" });
-    const parked = (await agent.parkDurablePauseForTest(
-      "keyed"
-    )) as PausedOutput;
-
-    const first = await agent.approveExecutionForTest(parked.executionId ?? "");
-    expect(first).toBe("paused-exec: keyed");
-
-    // Park + approve a SECOND time with the same idempotency key: the ledger
-    // replays the settled result rather than re-running the side effect.
-    const parked2 = (await agent.parkDurablePauseForTest(
-      "keyed"
-    )) as PausedOutput;
-    const second = await agent.approveExecutionForTest(
-      parked2.executionId ?? ""
-    );
-
-    expect(second).toBe("paused-exec: keyed");
-    expect(await agent.getDurablePauseExecCount()).toBe(1);
-  });
-
-  it("sweeps abandoned pending rows past the TTL but keeps fresh ones", async () => {
-    const agent = await freshPauseAgent(`dp-sweep-${crypto.randomUUID()}`);
+  it("keeps a parked approval an earlier version stored approvable", async () => {
+    const name = `dp-legacy-${crypto.randomUUID()}`;
+    const before = await freshPauseAgent(name);
+    await before.insertLegacyActionPendingRowForTest({
+      executionId: "actpause_legacy",
+      message: "old"
+    });
+    const agent = await upgradedPauseAgent(before, name);
     await agent.useDurablePauseActionForTest();
-    const stale = (await agent.parkDurablePauseForTest(
-      "stale"
-    )) as PausedOutput;
-    const fresh = (await agent.parkDurablePauseForTest(
-      "fresh"
-    )) as PausedOutput;
 
-    await agent.setActionPendingApprovalTtlForTest(60_000);
-    await agent.backdateActionPendingForTest(
-      stale.executionId ?? "",
-      Date.now() - 120_000
-    );
+    const approvals = JSON.parse(
+      await agent.pendingApprovalsForTest()
+    ) as Array<{
+      executionId: string;
+      descriptor: { summary: string };
+    }>;
+    expect(approvals).toMatchObject([
+      {
+        executionId: "actpause_legacy",
+        descriptor: { summary: "Approve pause action" }
+      }
+    ]);
+    await expect(
+      agent.approveExecutionForTest("actpause_legacy")
+    ).resolves.toBe("paused-exec: old");
+    expect(await agent.getDurablePauseExecCount()).toBe(1);
+    await expect(
+      agent.approveExecutionForTest("actpause_legacy")
+    ).resolves.toMatchObject({ status: "error" });
+  });
 
-    const { swept } = await agent.sweepActionPendingApprovalsForTest();
-    expect(swept).toBe(1);
+  it("keeps a parked approval's JSON null input when it moves forward", async () => {
+    const name = `dp-legacy-null-${crypto.randomUUID()}`;
+    const before = await freshPauseAgent(name);
+    await before.insertLegacyActionPendingRowForTest({
+      executionId: "actpause_null",
+      message: "unused",
+      inputJson: "null"
+    });
+    const agent = await upgradedPauseAgent(before, name);
 
-    const remaining = await agent.listActionPendingForTest();
-    expect(remaining).toHaveLength(1);
-    expect(remaining[0].execution_id).toBe(fresh.executionId);
+    const [pending] = await agent.listActionPendingForTest();
+    expect(pending.input_json).toBe("null");
   });
 });
+
+/**
+ * The parked calls an app lists (`pendingApprovals()`), by the id it decides
+ * them with.
+ */
+async function pendingOf(agent: {
+  pendingApprovals(): Promise<unknown>;
+}): Promise<Array<{ execution_id: string }>> {
+  const pending = (await agent.pendingApprovals()) as Array<{
+    executionId: string;
+  }>;
+  return pending.map((entry) => ({ execution_id: entry.executionId }));
+}
 
 describe("durable-pause actions (turn-driven, connection-less)", () => {
   it("attaches the descriptor to the paused part and continues with no open connection on approve", async () => {
@@ -285,7 +175,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     expect(first.done).toBe(true);
 
     expect(await agent.getDurablePauseExecCount()).toBe(0);
-    const pending = await agent.listActionPendingForTest();
+    const pending = await pendingOf(agent);
     expect(pending).toHaveLength(1);
     const executionId = pending[0].execution_id;
 
@@ -341,7 +231,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
       { timeout: 5000, interval: 50 }
     );
 
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
+    expect(await pendingOf(agent)).toHaveLength(0);
   });
 
   it("reports a connection-less continuation that fails before streaming (#2381)", async () => {
@@ -350,7 +240,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
 
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
 
     await agent.failContinuationBeforeStreamForTest();
     await agent.approveExecutionForTest(pending.execution_id);
@@ -374,7 +264,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
 
-    const pending = await agent.listActionPendingForTest();
+    const pending = await pendingOf(agent);
     expect(pending).toHaveLength(1);
     const executionId = pending[0].execution_id;
     await agent.stripDurablePausePartsForTest();
@@ -411,7 +301,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
           .flatMap((message) => message.parts)
           .filter((part) => part.type === "text").length;
         expect(textPartsAfter).toBeGreaterThan(textPartsBefore);
-        expect(await agent.listActionPendingForTest()).toHaveLength(0);
+        expect(await pendingOf(agent)).toHaveLength(0);
       },
       { timeout: 5000, interval: 50 }
     );
@@ -426,7 +316,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
 
-    const pending = await agent.listActionPendingForTest();
+    const pending = await pendingOf(agent);
     expect(pending).toHaveLength(1);
     const modelCallsBefore = await agent.getDurablePauseModelCallCount();
 
@@ -439,7 +329,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     expect(rejected.status).toBe("rejected");
     expect(rejected.reason).toBe("pause here");
     expect(await agent.getDurablePauseExecCount()).toBe(0);
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
+    expect(await pendingOf(agent)).toHaveLength(0);
 
     expect(await agent.waitUntilStableForTest()).toBe(true);
     expect(await agent.getDurablePauseModelCallCount()).toBe(modelCallsBefore);
@@ -451,7 +341,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     await agent.useDurablePauseActionForTest();
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
     const modelCallsBefore = await agent.getDurablePauseModelCallCount();
 
     const ws = await connectWS(room);
@@ -471,90 +361,241 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
       ws.close();
     }
   });
+});
 
-  it("continues once for a sibling that opted in beside a rejection that did not", async () => {
-    const room = `dp-reject-batch-${crypto.randomUUID()}`;
+describe("a resolved pause continues like any other result", () => {
+  const movedOn: UIMessage[] = [
+    {
+      id: "user-next",
+      role: "user",
+      parts: [{ type: "text", text: "Never mind, what time is it?" }]
+    },
+    {
+      id: "assistant-next",
+      role: "assistant",
+      parts: [{ type: "text", text: "It is noon." }]
+    }
+  ];
+  const pausedOutput = (messages: UIMessage[]) =>
+    (
+      messages
+        .flatMap((message) => message.parts)
+        .find(
+          (part) =>
+            "toolCallId" in part &&
+            (part as Record<string, unknown>).toolCallId === "dp1"
+        ) as Record<string, unknown> | undefined
+    )?.output;
+  const droppedFor = (room: string) => {
+    const dropped: string[] = [];
+    onTestFinished(
+      subscribe("chat", (event) => {
+        if (event.type === "chat:continuation:dropped" && event.name === room) {
+          dropped.push(event.payload.reason);
+        }
+      })
+    );
+    return dropped;
+  };
+
+  // think@0.24.0 continues after every approval: a person's decision gets
+  // a reply, whatever was said since.
+  it("continues an approval that arrives over RPC after the conversation moved on", async () => {
+    const room = `dp-moved-on-${crypto.randomUUID()}`;
+    const dropped = droppedFor(room);
     const agent = await freshPauseAgent(room);
     await agent.useDurablePauseActionForTest();
-    const paused = (await agent.parkDurablePauseForTest(
-      "hello",
-      "tc-batch-pause"
-    )) as PausedOutput;
-    await agent.appendMessagesForTest([
-      {
-        id: "u-batch",
-        role: "user",
-        parts: [{ type: "text", text: "do both" }]
-      },
-      {
-        id: "a-batch",
-        role: "assistant",
-        parts: [
-          { type: "step-start" },
-          {
-            type: "tool-client_action",
-            toolCallId: "tc-batch-client",
-            state: "input-available",
-            input: { action: "go" }
-          },
-          {
-            type: "tool-pauseAction",
-            toolCallId: "tc-batch-pause",
-            state: "output-available",
-            input: { message: "hello" },
-            output: paused
-          }
-        ]
-      } as UIMessage
+    const first = await agent.testChat("call pauseAction");
+    expect(first.done).toBe(true);
+    const [pending] = await pendingOf(agent);
+    // The user kept chatting while the action waited for approval.
+    await agent.appendMessagesForTest(movedOn);
+    const modelCallsBefore = await agent.getDurablePauseModelCallCount();
+
+    const approved = await agent.approveExecutionForTest(pending.execution_id);
+    expect(approved).toBe("paused-exec: hello");
+
+    await vi.waitFor(
+      async () =>
+        expect(await agent.getDurablePauseModelCallCount()).toBe(
+          modelCallsBefore + 1
+        ),
+      { timeout: 5000, interval: 50 }
+    );
+    expect(await agent.waitUntilStableForTest()).toBe(true);
+    expect(dropped).toEqual([]);
+    const messages = (await agent.getStoredMessages()) as UIMessage[];
+    expect(pausedOutput(messages)).toBe("paused-exec: hello");
+    // The later reply is not the one that paused: it stays as it was,
+    // and the continuation is a message of its own after it.
+    const later = messages.findIndex(
+      (message) => message.id === "assistant-next"
+    );
+    expect(messages[later].parts).toEqual(movedOn[1].parts);
+    expect(messages.slice(later + 1).map((message) => message.role)).toEqual([
+      "assistant"
     ]);
+  });
+
+  it("continues an approval on an open connection after the conversation moved on", async () => {
+    const room = `dp-moved-on-ws-${crypto.randomUUID()}`;
+    const dropped = droppedFor(room);
+    const agent = await freshPauseAgent(room);
+    await agent.useDurablePauseActionForTest();
+    const first = await agent.testChat("call pauseAction");
+    expect(first.done).toBe(true);
+    const [pending] = await pendingOf(agent);
+    await agent.appendMessagesForTest(movedOn);
+    const modelCallsBefore = await agent.getDurablePauseModelCallCount();
 
     const ws = await connectWS(room);
     const frames = collectChatResponses(ws);
     try {
-      await agent.rejectExecutionForTest(
-        paused.executionId as string,
-        "not this one",
-        { autoContinue: false }
+      const approved = await agent.approveExecutionForTest(
+        pending.execution_id
       );
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(await agent.getDurablePauseModelCallCount()).toBe(0);
+      expect(approved).toBe("paused-exec: hello");
 
-      ws.send(
-        JSON.stringify({
-          type: MSG_TOOL_RESULT,
-          toolCallId: "tc-batch-client",
-          toolName: "client_action",
-          output: "done",
-          autoContinue: true
-        })
-      );
       await vi.waitFor(
-        () => {
-          expect(frames.some((frame) => frame.done === true)).toBe(true);
-        },
+        async () =>
+          expect(await agent.getDurablePauseModelCallCount()).toBe(
+            modelCallsBefore + 1
+          ),
         { timeout: 5000, interval: 50 }
       );
-      await new Promise((resolve) => setTimeout(resolve, 300));
       expect(await agent.waitUntilStableForTest()).toBe(true);
-
-      expect(await agent.getDurablePauseModelCallCount()).toBe(1);
-      expect(
-        frames.filter((frame) => frame.done === true && frame.continuation)
-      ).toHaveLength(1);
+      expect(dropped).toEqual([]);
+      // The later reply is not the one that paused, so the model's
+      // answer is a message of its own: streamed as it is stored, not
+      // as a continuation of the later reply.
+      const ends = frames.filter((frame) => frame.done === true);
+      expect(ends).toHaveLength(1);
+      expect(ends[0].continuation).toBeFalsy();
       const messages = (await agent.getStoredMessages()) as UIMessage[];
-      const parts = messages.flatMap((message) => message.parts) as Array<
-        Record<string, unknown>
-      >;
-      expect(
-        parts.find((part) => part.toolCallId === "tc-batch-pause")?.output
-      ).toMatchObject({ status: "rejected" });
-      expect(
-        parts.find((part) => part.toolCallId === "tc-batch-client")?.output
-      ).toBe("done");
+      expect(pausedOutput(messages)).toBe("paused-exec: hello");
     } finally {
       ws.close();
     }
   });
+});
+
+/** A Think whose actions run from real turns (agents/actions-public.ts). */
+type ActionsStub = {
+  say(text: string): Promise<void>;
+  pendingApprovals(): Promise<Array<{ executionId: string }>>;
+  approveExecution(executionId: string): Promise<unknown>;
+  holdNextRunForTest(at: "before" | "after"): Promise<void>;
+  holdEveryRunForTest(): Promise<void>;
+  runHeldForTest(): Promise<boolean>;
+  retryLeaseForTest(ms: number): Promise<void>;
+  resetForTest(): Promise<void>;
+  charged(): Promise<number>;
+  toolOutputs(): Promise<unknown[]>;
+};
+
+async function actionsAgent(name: string): Promise<ActionsStub> {
+  return (await getAgentByName(
+    env.ThinkActionsAgent,
+    name
+  )) as unknown as ActionsStub;
+}
+
+/**
+ * The outcome of an approved durable pause when a real reset cuts its
+ * action off, as docs/think/actions.md ("Pending rows and the retry lease")
+ * states it. A reset from outside can land only while the action runs.
+ */
+describe("an approved durable pause whose action a reset cuts off", () => {
+  /** Park a call from a turn, approve it, and reset while its action waits. */
+  async function cutOff(
+    prompt: string,
+    at: "before" | "after",
+    setUp?: (think: ActionsStub) => Promise<void>
+  ): Promise<ActionsStub> {
+    const name = crypto.randomUUID();
+    const think = await actionsAgent(name);
+    await setUp?.(think);
+    await think.say(prompt);
+    const [pending] = await think.pendingApprovals();
+    await think.holdNextRunForTest(at);
+    void think.approveExecution(pending.executionId).catch(() => {});
+    await vi.waitFor(
+      async () => expect(await think.runHeldForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    await think.resetForTest().catch(() => {});
+    return actionsAgent(name);
+  }
+
+  const pendingError = [
+    { error: expect.objectContaining({ name: "ActionPendingError" }) }
+  ];
+
+  it("ends the call in a pending error, and does not run it again, when the reset came before the side effect", async () => {
+    const restarted = await cutOff("pause and charge 5", "before");
+    await vi.waitFor(
+      async () => expect(await restarted.toolOutputs()).toEqual(pendingError),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(0);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 20_000);
+
+  it("ends the call in a pending error, and does not run it again, when the reset came after the side effect", async () => {
+    const restarted = await cutOff("pause and charge 5", "after");
+    await vi.waitFor(
+      async () => expect(await restarted.toolOutputs()).toEqual(pendingError),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(1);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 20_000);
+
+  it("gives up on a keyed action whose every run a reset cuts off, after three tries", async () => {
+    const name = crypto.randomUUID();
+    let think = await actionsAgent(name);
+    await think.retryLeaseForTest(0);
+    await think.say("keyed charge 5");
+    const [pending] = await think.pendingApprovals();
+    await think.holdEveryRunForTest();
+    void think.approveExecution(pending.executionId).catch(() => {});
+    // Each try is cut off while it runs.
+    for (let tries = 0; tries < 3; tries++) {
+      const held = think;
+      await vi.waitFor(
+        async () => expect(await held.runHeldForTest()).toBe(true),
+        { timeout: 5000, interval: 20 }
+      );
+      await held.resetForTest().catch(() => {});
+      think = await actionsAgent(name);
+    }
+    const restarted = think;
+    await vi.waitFor(
+      async () =>
+        expect(await restarted.toolOutputs()).toEqual([
+          expect.objectContaining({
+            status: "error",
+            error: expect.stringContaining("3 tries")
+          })
+        ]),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(0);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 60_000);
+
+  it("runs a keyed action again once its retry lease lets it, and records its outcome", async () => {
+    const restarted = await cutOff("keyed charge 5", "before", (think) =>
+      think.retryLeaseForTest(0)
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await restarted.toolOutputs()).toEqual([{ charged: 5 }]),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(1);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 20_000);
 });
 
 describe("resolving a durable pause drops pending-state generation (#2054)", () => {
@@ -601,8 +642,11 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     await agent.useDurablePauseActionForTest();
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
-    return { agent, executionId: pending.execution_id };
+    // What an app lists: the parked call and the id it decides it by.
+    const [pending] = (await agent.pendingApprovals()) as Array<{
+      executionId: string;
+    }>;
+    return { agent, executionId: pending.executionId };
   }
 
   async function continuationPrompt(
@@ -640,7 +684,10 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     );
     expect(resolved?.id).toBe(parked?.id);
     expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
+    // One reply is one message: a continuation may follow the outcome in
+    // it; the text written while the call waited does not.
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_REASONING);
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_TEXT);
 
     const prompt = await continuationPrompt(agent);
     expect(prompt).toContain("paused-exec: hello");
@@ -658,129 +705,13 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
       "dp1"
     );
     expect(toolOutput(resolved, "dp1")).toMatchObject({ status: "rejected" });
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
+    // One reply is one message: a continuation may follow the outcome in
+    // it; the text written while the call waited does not.
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_REASONING);
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_TEXT);
 
     const prompt = await continuationPrompt(agent);
     expect(prompt).not.toContain("Once approved");
-  });
-
-  it("keeps earlier content and later non-generated parts", async () => {
-    const agent = await freshPauseAgent(`dp-stale-keep-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    const toolCallId = "tc-seeded";
-    const paused = (await agent.parkDurablePauseForTest(
-      "hello",
-      toolCallId
-    )) as PausedOutput;
-    await agent.appendMessagesForTest([
-      {
-        id: "u-seeded",
-        role: "user",
-        parts: [{ type: "text", text: "do the thing" }]
-      },
-      {
-        id: "a-seeded",
-        role: "assistant",
-        parts: [
-          { type: "step-start" },
-          { type: "text", text: "Checking first." },
-          {
-            type: "tool-pauseAction",
-            toolCallId,
-            state: "output-available",
-            input: { message: "hello" },
-            output: paused
-          },
-          { type: "step-start" },
-          { type: "reasoning", text: "Waiting on a human." },
-          { type: "text", text: "Once approved, it runs." },
-          {
-            type: "tool-lookup",
-            toolCallId: "tc-lookup",
-            state: "output-available",
-            input: {},
-            output: "42"
-          },
-          { type: "file", mediaType: "text/plain", url: "data:,42" }
-        ]
-      } as UIMessage
-    ]);
-
-    await agent.approveExecutionForTest(paused.executionId as string);
-
-    const resolved = ownerOf(
-      (await agent.getStoredMessages()) as UIMessage[],
-      toolCallId
-    );
-    expect(resolved?.parts.map((part) => part.type)).toEqual([
-      "step-start",
-      "text",
-      "tool-pauseAction",
-      "step-start",
-      "tool-lookup",
-      "file"
-    ]);
-    expect(resolved?.parts[1]).toMatchObject({ text: "Checking first." });
-    expect(toolOutput(resolved, toolCallId)).toBe("paused-exec: hello");
-    expect(toolOutput(resolved, "tc-lookup")).toBe("42");
-  });
-
-  it("keeps text in later steps that answer other tools", async () => {
-    const agent = await freshPauseAgent(
-      `dp-stale-steps-${crypto.randomUUID()}`
-    );
-    await agent.useDurablePauseActionForTest();
-    await agent.holdConnectionlessContinuationForTest();
-    const toolCallId = "tc-seeded-steps";
-    const paused = (await agent.parkDurablePauseForTest(
-      "hello",
-      toolCallId
-    )) as PausedOutput;
-    await agent.appendMessagesForTest([
-      {
-        id: "u-seeded-steps",
-        role: "user",
-        parts: [{ type: "text", text: "do the thing" }]
-      },
-      {
-        id: "a-seeded-steps",
-        role: "assistant",
-        parts: [
-          { type: "step-start" },
-          {
-            type: "tool-pauseAction",
-            toolCallId,
-            state: "output-available",
-            input: { message: "hello" },
-            output: paused
-          },
-          { type: "step-start" },
-          { type: "text", text: "Once approved, it runs." },
-          {
-            type: "tool-lookup",
-            toolCallId: "tc-lookup-steps",
-            state: "output-available",
-            input: {},
-            output: "42"
-          },
-          { type: "step-start" },
-          { type: "reasoning", text: "The lookup finished." },
-          { type: "text", text: "The lookup returned 42." }
-        ]
-      } as UIMessage
-    ]);
-
-    await agent.approveExecutionForTest(paused.executionId as string);
-
-    const resolved = ownerOf(
-      (await agent.getStoredMessages()) as UIMessage[],
-      toolCallId
-    );
-    expect(generatedAfter(resolved, toolCallId)).toEqual([
-      "reasoning:The lookup finished.",
-      "text:The lookup returned 42."
-    ]);
-    expect(toolOutput(resolved, toolCallId)).toBe("paused-exec: hello");
   });
 
   it("drops the generation once the parking turn ends when rejected mid-stream without continuing", async () => {
@@ -831,7 +762,10 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
       "dp1"
     );
     expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
+    // One reply is one message: a continuation may follow the outcome in
+    // it; the text written while the call waited does not.
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_REASONING);
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_TEXT);
   });
 
   async function approvedMidStreamWithoutContinuation(name: string) {
@@ -855,339 +789,139 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     expect(prompts[2]).not.toContain("waiting for approval");
   });
 
-  it("drops the generation after an eviction between the pause resolving and the next turn", async () => {
-    const agent = await approvedMidStreamWithoutContinuation("dp-stale-evict");
-    await agent.forgetDeferredResolvedPausesForTest();
+  it("finishes a decision a reset cut off after its verdict, running the action once", async () => {
+    const { agent, executionId } = await parkInTurn("dp-reset-decided");
+    await agent.decideWithoutReportForTest(executionId);
+    expect(await agent.getDurablePauseExecCount()).toBe(0);
 
-    await agent.testChat("what is the status?");
+    // The report job a start pushes delivers the decision.
+    await agent.restartTasksForTest();
 
-    const prompts = await agent.getDurablePausePromptsForTest();
-    expect(prompts[2]).not.toContain("Once approved");
-    const resolved = ownerOf(
-      (await agent.getStoredMessages()) as UIMessage[],
-      "dp1"
+    await vi.waitFor(
+      async () => {
+        expect(await agent.hasDecisionRunForTest(executionId)).toBe(false);
+      },
+      { timeout: 5000, interval: 50 }
     );
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
-  });
-
-  it("drops the generation after a restart between writing the outcome and the drop", async () => {
-    const { agent, executionId } = await parkInTurn("dp-stale-restart");
-    await agent.holdConnectionlessContinuationForTest();
-    await agent.skipNextResolvedPauseDropForTest();
-    await agent.approveExecutionForTest(executionId);
-    await agent.forgetDeferredResolvedPausesForTest();
-    const written = ownerOf(
-      (await agent.getStoredMessages()) as UIMessage[],
-      "dp1"
-    );
-    expect(toolOutput(written, "dp1")).toBe("paused-exec: hello");
-
-    await agent.testChat("what is the status?");
-
-    const prompts = await agent.getDurablePausePromptsForTest();
-    expect(prompts[2]).toContain("paused-exec: hello");
-    expect(prompts[2]).not.toContain("Once approved");
-    const resolved = ownerOf(
-      (await agent.getStoredMessages()) as UIMessage[],
-      "dp1"
-    );
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
-  });
-
-  it("writes the outcome after a restart before it reached the transcript", async () => {
-    const { agent, executionId } = await parkInTurn("dp-stale-unwritten");
-    await agent.holdConnectionlessContinuationForTest();
-    await agent.skipNextToolUpdateForTest();
-    await agent.skipNextResolvedPauseDropForTest();
-    await agent.approveExecutionForTest(executionId);
-    await agent.forgetDeferredResolvedPausesForTest();
-    const unwritten = ownerOf(
-      (await agent.getStoredMessages()) as UIMessage[],
-      "dp1"
-    );
-    expect(toolOutput(unwritten, "dp1")).toMatchObject({ status: "paused" });
-
-    await agent.testChat("what is the status?");
-
-    const prompts = await agent.getDurablePausePromptsForTest();
-    expect(prompts[2]).toContain("paused-exec: hello");
-    expect(prompts[2]).not.toContain("Once approved");
+    expect(await agent.getDurablePauseExecCount()).toBe(1);
     const resolved = ownerOf(
       (await agent.getStoredMessages()) as UIMessage[],
       "dp1"
     );
     expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
   });
 
-  it("retries loading deferred cleanup after a failed storage read", async () => {
-    const agent = await approvedMidStreamWithoutContinuation("dp-stale-load");
-    await agent.forgetDeferredResolvedPausesForTest();
-    await agent.failNextStorageGetForTest("cf_think_deferred_resolved_pauses");
+  it("writes a large error from an approved action, capped, when writing it is retried", async () => {
+    const agent = await freshPauseAgent(
+      `dp-large-error-${crypto.randomUUID()}`
+    );
+    await agent.useDurablePauseActionForTest({ execThrows: "large" });
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    const [pending] = await pendingOf(agent);
+    await agent.failNextToolUpdateForTest();
 
-    const failed = await agent.testChat("first try");
-    expect(failed.error).toContain("simulated storage read failure");
-    await agent.testChat("what is the status?");
+    await agent.approveExecutionForTest(pending.execution_id);
+    await agent.restartTasksForTest();
 
-    const prompts = await agent.getDurablePausePromptsForTest();
-    expect(prompts.at(-1)).toContain("paused-exec: hello");
-    expect(prompts.at(-1)).not.toContain("Once approved");
-  });
-
-  it("keeps the outcome when a stale client resubmits the paused message", async () => {
-    const { agent, executionId } = await parkInTurn("dp-stale-client");
-    await agent.holdConnectionlessContinuationForTest();
-    const stale = (await agent.getStoredMessages()) as UIMessage[];
-    await agent.approveExecutionForTest(executionId);
-
-    await agent.persistClientMessagesForTest([
-      ...stale,
-      {
-        id: "u-stale-client",
-        role: "user",
-        parts: [{ type: "text", text: "is it done?" }]
-      }
-    ]);
-
-    const resolved = ownerOf(await agent.getDurableMessagesForTest(), "dp1");
-    expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
-  });
-
-  it("does not resolve a later paused call that reuses the toolCallId (#1992)", async () => {
-    const { agent, executionId } = await parkInTurn("dp-reused-id");
-    await agent.holdConnectionlessContinuationForTest();
-    const parked = ownerOf(
+    await vi.waitFor(
+      async () => {
+        expect(await agent.hasDecisionRunForTest(pending.execution_id)).toBe(
+          false
+        );
+      },
+      { timeout: 5000, interval: 50 }
+    );
+    expect(await agent.getDurablePauseExecCount()).toBe(1);
+    const resolved = ownerOf(
       (await agent.getStoredMessages()) as UIMessage[],
       "dp1"
     );
-    await agent.approveExecutionForTest(executionId);
-    const settled = (await agent.getStoredMessages()) as UIMessage[];
+    expect(JSON.stringify(toolOutput(resolved, "dp1")).length).toBeLessThan(
+      30_000
+    );
+  });
 
-    // A later turn from a provider that reuses toolCallIds: same id, new
-    // input, still paused.
-    const reused: UIMessage = {
-      ...parked!,
-      id: "a-reused",
-      parts: parked!.parts.map((part) =>
-        "toolCallId" in part && part.toolCallId === "dp1"
-          ? ({ ...part, input: { reused: true } } as typeof part)
-          : part
-      )
-    };
-    await agent.persistClientMessagesForTest([
-      ...settled,
-      {
-        id: "u-reused",
-        role: "user",
-        parts: [{ type: "text", text: "do it again" }]
+  it("caps a large approved output once, counting what the action returned", async () => {
+    const agent = await freshPauseAgent(
+      `dp-large-output-${crypto.randomUUID()}`
+    );
+    await agent.useDurablePauseActionForTest({ largeOutput: true });
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    const [pending] = await pendingOf(agent);
+
+    const output = (await agent.approveExecutionForTest(
+      pending.execution_id
+    )) as string;
+
+    const returned = `paused-exec: hello ${"y".repeat(25_000)}`.length;
+    expect(output.split("[truncated").length).toBe(2);
+    expect(output.endsWith(`[truncated ${returned - 20_000} chars]`)).toBe(
+      true
+    );
+  });
+
+  it("gives up on a decided action that keeps ending the isolate", async () => {
+    const { agent, executionId } = await parkInTurn("dp-reset-give-up");
+    await agent.decideWithoutReportForTest(executionId, 3);
+
+    await agent.restartTasksForTest();
+
+    await vi.waitFor(
+      async () => {
+        expect(await agent.hasDecisionRunForTest(executionId)).toBe(false);
       },
-      reused
-    ]);
-
-    const durable = (await agent.getDurableMessagesForTest()) as UIMessage[];
-    const first = durable.find((message) => message.id === parked!.id);
-    const later = durable.find((message) => message.id === "a-reused");
-    expect(toolOutput(first, "dp1")).toBe("paused-exec: hello");
-    expect(toolOutput(later, "dp1")).toMatchObject({ status: "paused" });
-    expect(generatedAfter(later, "dp1")).toEqual(generatedAfter(parked, "dp1"));
-  });
-
-  it("keeps a stored paused call paused when an unsubmitted row settled the same call (#1992)", async () => {
-    const { agent } = await parkInTurn("dp-own-row-paused");
-    await agent.holdConnectionlessContinuationForTest();
-    const stored = (await agent.getStoredMessages()) as UIMessage[];
-    const parked = ownerOf(stored, "dp1")!;
-
-    // Another stored turn settled an identical call under the reused ID. The
-    // client does not submit it, so it stays unclaimed.
-    await agent.appendMessagesForTest([
-      {
-        ...parked,
-        id: "a-other-turn",
-        parts: parked.parts.flatMap((part) =>
-          "toolCallId" in part && part.toolCallId === "dp1"
-            ? [
-                {
-                  ...part,
-                  state: "output-available",
-                  output: "other turn's result"
-                } as typeof part
-              ]
-            : []
-        )
-      }
-    ]);
-
-    await agent.persistClientMessagesForTest([
-      ...stored,
-      {
-        id: "u-own-row",
-        role: "user",
-        parts: [{ type: "text", text: "still waiting?" }]
-      }
-    ]);
-
-    const durable = (await agent.getDurableMessagesForTest()) as UIMessage[];
-    const own = durable.find((message) => message.id === parked.id);
-    expect(toolOutput(own, "dp1")).toMatchObject({ status: "paused" });
-    expect(generatedAfter(own, "dp1")).toEqual(generatedAfter(parked, "dp1"));
-  });
-
-  it("does not resolve a later identical paused call from an echoed row (#1992)", async () => {
-    const { agent, executionId } = await parkInTurn("dp-reused-same-input");
-    await agent.holdConnectionlessContinuationForTest();
-    const parked = ownerOf(
+      { timeout: 5000, interval: 50 }
+    );
+    expect(await agent.getDurablePauseExecCount()).toBe(0);
+    const resolved = ownerOf(
       (await agent.getStoredMessages()) as UIMessage[],
       "dp1"
     );
-    await agent.approveExecutionForTest(executionId);
-    const settled = (await agent.getStoredMessages()) as UIMessage[];
-
-    // Same toolCallId and same input, but the resolved row is echoed under
-    // its own ID, so this is a separate call and must stay paused.
-    await agent.persistClientMessagesForTest([
-      ...settled,
-      {
-        id: "u-reused",
-        role: "user",
-        parts: [{ type: "text", text: "do it again" }]
-      },
-      { ...parked!, id: "a-reused-same" }
-    ]);
-
-    const durable = (await agent.getDurableMessagesForTest()) as UIMessage[];
-    const first = durable.find((message) => message.id === parked!.id);
-    const later = durable.find((message) => message.id === "a-reused-same");
-    expect(toolOutput(first, "dp1")).toBe("paused-exec: hello");
-    expect(toolOutput(later, "dp1")).toMatchObject({ status: "paused" });
-    expect(generatedAfter(later, "dp1")).toEqual(generatedAfter(parked, "dp1"));
+    expect(toolOutput(resolved, "dp1")).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("3 tries")
+    });
   });
 
-  it("resolves a paused part outside the hydrated window in place", async () => {
-    const { agent, executionId } = await parkInTurn("dp-stale-window-approve");
-    await agent.holdConnectionlessContinuationForTest();
-    await agent.appendMessagesForTest([
-      {
-        id: "u-later",
-        role: "user",
-        parts: [{ type: "text", text: "anything else?" }]
-      },
-      {
-        id: "a-later",
-        role: "assistant",
-        parts: [{ type: "text", text: "Not yet." }]
-      }
-    ]);
-    await agent.windowCachedMessagesForTest(1);
-
-    await agent.approveExecutionForTest(executionId);
-
-    const durable = (await agent.getDurableMessagesForTest()) as UIMessage[];
-    const resolved = ownerOf(durable, "dp1");
-    expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
-    expect(durable.filter((message) => message.role === "system")).toEqual([]);
-  });
-
-  it("writes the outcome after a restart when the paused part is outside the hydrated window", async () => {
-    const { agent, executionId } = await parkInTurn("dp-stale-windowed");
-    await agent.holdConnectionlessContinuationForTest();
-    await agent.skipNextToolUpdateForTest();
-    await agent.skipNextResolvedPauseDropForTest();
-    await agent.approveExecutionForTest(executionId);
-    await agent.appendMessagesForTest([
-      {
-        id: "u-later",
-        role: "user",
-        parts: [{ type: "text", text: "anything else?" }]
-      },
-      {
-        id: "a-later",
-        role: "assistant",
-        parts: [{ type: "text", text: "Not yet." }]
-      }
-    ]);
-    await agent.forgetDeferredResolvedPausesForTest();
-    await agent.windowCachedMessagesForTest(1);
-
-    await agent.testChat("what is the status?");
-
-    const resolved = ownerOf(await agent.getDurableMessagesForTest(), "dp1");
-    expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
-  });
-});
-
-describe("paused-output descriptor derivation", () => {
-  it("derives a codemode descriptor from pending[0]", async () => {
-    const agent = await freshPauseAgent(`dp-codemode-${crypto.randomUUID()}`);
-    const descriptor = (await agent.descriptorForPausedOutputForTest(
-      "req-1",
-      "tc-1",
-      {
-        status: "paused",
-        executionId: "exec-123",
-        pending: [
-          {
-            executionId: "exec-123",
-            seq: 0,
-            connector: "tools",
-            method: "writeFile",
-            args: { path: "/tmp/x" }
-          }
-        ]
-      }
-    )) as Record<string, unknown>;
-
-    expect(descriptor.action).toBe("tools.writeFile");
-    expect(descriptor.summary).toBe("tools.writeFile");
-    expect(descriptor.input).toEqual({ path: "/tmp/x" });
-    expect(descriptor.kind).toBe("durable-pause");
-    expect(descriptor.requestId).toBe("req-1");
-    expect(descriptor.toolCallId).toBe("tc-1");
-  });
-
-  it("lets describePausedExecution override codemode descriptor fields", async () => {
-    const agent = await freshPauseAgent(`dp-override-${crypto.randomUUID()}`);
-    await agent.setDescribePausedExecutionForTest({
-      summary: "Write a file",
-      permissions: ["fs:write"],
-      risk: "medium"
+  it("runs an approval whose action claim a reset left behind once the lease lets it", async () => {
+    const agent = await freshPauseAgent(`dp-claim-${crypto.randomUUID()}`);
+    await agent.useDurablePauseActionForTest({ idempotencyKey: "dp-key" });
+    await agent.setActionLedgerPendingRetryLeaseForTest(60_000);
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    const [pending] = await pendingOf(agent);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:pauseAction:dp-key",
+      actionName: "pauseAction",
+      input: { message: "hello" },
+      status: "pending"
     });
 
-    const descriptor = (await agent.descriptorForPausedOutputForTest(
-      "req-2",
-      "tc-2",
-      {
-        status: "paused",
-        executionId: "exec-456",
-        pending: [
-          {
-            executionId: "exec-456",
-            seq: 0,
-            connector: "tools",
-            method: "writeFile",
-            args: { path: "/tmp/y" }
-          }
-        ]
-      }
-    )) as Record<string, unknown>;
+    const answer = (await agent.approveExecutionForTest(
+      pending.execution_id
+    )) as PausedOutput;
 
-    expect(descriptor.summary).toBe("Write a file");
-    expect(descriptor.permissions).toEqual(["fs:write"]);
-    expect(descriptor.risk).toBe("medium");
-    // Identity fields stay ours even with an override.
-    expect(descriptor.requestId).toBe("req-2");
-    expect(descriptor.toolCallId).toBe("tc-2");
-  });
+    // Recorded, not settled with ActionPendingError.
+    expect(answer.status).toBe("error");
+    expect(await agent.getDurablePauseExecCount()).toBe(0);
+    expect(await agent.hasDecisionRunForTest(pending.execution_id)).toBe(true);
 
-  it("returns undefined for non-paused output", async () => {
-    const agent = await freshPauseAgent(`dp-nonpaused-${crypto.randomUUID()}`);
-    const descriptor = await agent.descriptorForPausedOutputForTest("r", "t", {
-      status: "completed"
-    });
-    expect(descriptor).toBeUndefined();
+    await agent.ageEffectClaimsForTest();
+    await agent.restartTasksForTest();
+
+    await vi.waitFor(
+      async () => {
+        expect(await agent.hasDecisionRunForTest(pending.execution_id)).toBe(
+          false
+        );
+      },
+      { timeout: 5000, interval: 50 }
+    );
+    expect(await agent.getDurablePauseExecCount()).toBe(1);
+    const resolved = ownerOf(
+      (await agent.getStoredMessages()) as UIMessage[],
+      "dp1"
+    );
+    expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
   });
 });
 

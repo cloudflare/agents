@@ -6,7 +6,7 @@ forms, through the `AI` binding or
 
 ```ts
 // A string runs on env.AI.run.
-ai("@cf/zai-org/glm-4.7-flash"); // Workers AI
+ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"); // Workers AI
 ai("anthropic/claude-opus-4.8"); // the AI Gateway catalog
 ai("dynamic/support"); // a dynamic route on your gateway
 
@@ -35,14 +35,14 @@ request and parser, so every vendor feature its package supports works.
    created for you on first use.
 4. **Unified billing means no vendor key.** The gateway holds the credential:
    Cloudflare's, or a key you store on the gateway (BYOK).
-5. One factory: `createAI` — text, embeddings, images, speech, transcription
-   and reranking all come off it, and it is a full `ProviderV4`.
+5. One factory: `createAI` — text, embeddings, images, speech, transcription,
+   reranking and decisions all come off it, and it is a full `ProviderV4`.
 
 ## Quick start
 
-Requirements: `ai@^7` and `@ai-sdk/provider@^4` must both be resolvable — they
-are optional peers of `agents`, so install them alongside it. Add a vendor
-provider only if you want to pass that vendor's model objects:
+Requirements: `ai@^7` and `@ai-sdk/provider@^4.0.22` must both be
+resolvable — they are optional peers of `agents`, so install them alongside it.
+Add a vendor provider only if you want to pass that vendor's model objects:
 
 ```sh
 pnpm add ai @ai-sdk/provider
@@ -59,7 +59,7 @@ export default {
     const ai = createAI({ binding: env.AI, id: "default", cacheTtl: 60 });
 
     const workersAI = await generateText({
-      model: ai("@cf/zai-org/glm-4.7-flash"),
+      model: ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
       prompt: "Say hello in three words"
     });
 
@@ -73,12 +73,15 @@ export default {
 };
 ```
 
-Your `wrangler.jsonc` needs the binding:
+Your `cloudflare.config.ts` needs the binding:
 
-```jsonc
-{
-  "ai": { "binding": "AI" }
-}
+```typescript
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { AI: bindings.ai() }
+  }
+});
 ```
 
 Streaming, tools, and structured output are ordinary AI SDK calls, on every
@@ -144,7 +147,10 @@ await generateText({
 
 // Or install it globally: bare strings then resolve through this provider.
 globalThis.AI_SDK_DEFAULT_PROVIDER = createAI({ binding: env.AI });
-await generateText({ model: "@cf/zai-org/glm-4.7-flash", prompt: "Hi" });
+await generateText({
+  model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+  prompt: "Hi"
+});
 ```
 
 Every modality is on the registry too (`registry.imageModel`,
@@ -266,7 +272,9 @@ fallbacks), and the call goes through `env.AI.run` like a Workers AI model:
 const ai = createAI({ binding: env.AI, id: "prod" });
 
 await generateText({ model: ai("dynamic/support"), prompt: "Hi" });
-ai("@cf/zai-org/glm-4.7-flash", { fallback: ["dynamic/support"] });
+ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017", {
+  fallback: ["dynamic/support"]
+});
 ```
 
 The route belongs to a gateway, so set the gateway `id` it was created on. It
@@ -302,7 +310,7 @@ opt-in, the strict OpenAI behavior is unchanged.
 
 ## Other modalities
 
-Images, speech, transcription and reranking come off the same provider, the
+Images, speech, transcription, reranking and decisions come off the same provider, the
 same Workers AI catalog, and the same options. Each has a short name and the
 `ProviderV4` alias (`ai.image` / `ai.imageModel`, and so on).
 
@@ -332,35 +340,100 @@ const { rerankedDocuments } = await rerank({
 ```
 
 Bytes stay bytes and base64 stays base64: some models answer with a raw body
-(`image/png`, `audio/mpeg`, `audio/wav`) and some with JSON (`{ image }`,
-`{ audio }`), the content type decides, and nothing is converted on the way
-through. The media type comes off the bytes rather than the model name —
-`flux-1-schnell` answers with JPEG and MeloTTS with WAV.
+(`image/png`, `audio/mpeg`) and some with JSON (`{ image }`, `{ audio }`), the
+content type decides, and nothing is converted on the way through. The media
+type comes off the bytes rather than the model name — the flux models answer
+with JPEG where the others answer with PNG.
 
 Per-call knobs go under `providerOptions.cloudflare`, next to the gateway
 options:
 
-| Modality      | Call options used                                                                       | `providerOptions.cloudflare`                               |
-| ------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Image         | `prompt`, `n`, `size`, `seed`, `files`, `mask`                                          | `steps`, `guidance`, `negativePrompt`, `strength`          |
-| Speech        | `text`, `voice` → `speaker`, `outputFormat` → `encoding`, `language` → `lang` (MeloTTS) | —                                                          |
-| Transcription | `audio`, `mediaType`                                                                    | `language`, `task`, `initialPrompt`, `prefix`, `vadFilter` |
-| Reranking     | `query`, `documents`, `topN` → `top_k`                                                  | —                                                          |
+| Modality      | Call options used                                        | `providerOptions.cloudflare`                               |
+| ------------- | -------------------------------------------------------- | ---------------------------------------------------------- |
+| Image         | `prompt`, `n`, `size`, `seed`, `files`, `mask`           | `steps`, `guidance`, `negativePrompt`, `strength`          |
+| Speech        | `text`, `voice` → `speaker`, `outputFormat` → `encoding` | —                                                          |
+| Transcription | `audio`, `mediaType`                                     | `language`, `task`, `initialPrompt`, `prefix`, `vadFilter` |
+| Reranking     | `query`, `documents`, `topN` → `top_k`                   | —                                                          |
+| Decision      | `state`, `questions`                                     | —                                                          |
 
 Anything a model cannot take comes back in `warnings` rather than being sent:
 `aspectRatio` everywhere, `size`/`seed`/`guidance` on `flux-1-schnell` (which
 takes only a prompt and steps), `speed` and `instructions` on every speech
-model, `voice` on MeloTTS. Object documents are stringified for reranking, with
+model, and `language` on Aura, which takes its language from the model id
+(`@cf/deepgram/aura-2-es`). Object documents are stringified for reranking, with
 a `compatibility` warning.
 
 The run path generates one image per call, so `maxImagesPerCall` is 1 and
 `generateImage` fans a larger `n` out into parallel calls.
+
+The FLUX.2 models (`@cf/black-forest-labs/flux-2-klein-9b`, `flux-2-klein-4b`
+and `flux-2-dev`) take multipart form data rather than JSON, and the provider
+sends it as that, straight to Workers AI, so the gateway options do not apply
+and a `warnings` entry says so when any are set. They take `size`, `seed` and
+`guidance`, `steps` on `flux-2-dev` only (the klein models always run four),
+and up to four reference images from the prompt's `images`, which the prompt
+can refer to as image 0 to image 3:
+
+```ts
+const { image } = await generateImage({
+  model: ai.image("@cf/black-forest-labs/flux-2-klein-9b"),
+  prompt: { text: "Put the lizard from image 0 in the snow", images: [lizard] },
+  size: "1024x768"
+});
+```
 
 `@cf/deepgram/nova-3` takes its audio as a raw body (`audio: { body,
 contentType }`), and the provider sends it as one. Of the transcription options
 it takes `language`; the whisper-only ones come back in `warnings`.
 `@cf/deepgram/flux` takes websocket connections only, so it throws a
 `CloudflareAIError` before any request is made.
+
+### Decisions with Clef
+
+`ai.decision` (alias `ai.decisionModel`) answers typed questions about one
+shared state with Clef (`@cf/cloudflare/clef` or `@cf/cloudflare/clef-flash`),
+through the AI SDK's `experimental_decide`. It is experimental, as that API
+is, and may change in a minor release:
+
+```ts
+import { experimental_decide as decide } from "ai";
+
+const { answers } = await decide({
+  model: ai.decision("@cf/cloudflare/clef"),
+  state: "Checkout has been failing for every customer for the last hour.",
+  questions: {
+    urgent: { type: "boolean", instructions: "Is this urgent?" },
+    team: {
+      type: "choice",
+      instructions: "Which team should handle it?",
+      criteria: { billing: "Payments", technical: "Outages and errors" }
+    },
+    severity: {
+      type: "score",
+      instructions: "How severe is the customer impact?",
+      criteria: ["None", "Minor", "Major", "Critical"]
+    }
+  }
+});
+
+answers.urgent.probability; // P(yes), sent to Clef as a `noul` question
+```
+
+`ai.decision` needs `ai@7.0.133` or later, with `@ai-sdk/provider@4.0.22` or
+later. Earlier versions of `ai` pass the state through unconverted, which
+throws a `TypeError` here, or lack `experimental_decide` altogether.
+`experimental_evaluate`, its older name, calls the same model and needs the same
+versions.
+
+Clef answers `boolean`, `choice` and `score` questions, and needs
+`instructions` on every one: the AI SDK allows a question without them, but
+here it throws before any request. The state is text, JSON, or a list of parts:
+text and JSON parts become Clef's `state`, and up to four PNG, JPEG or WebP
+images go beside it. The AI SDK fetches an image given by URL first; from
+`ai@7.0.172` it does so only when you pass `experimental_download`. A part Clef
+cannot read throws before any request, rather than being dropped. Each answer's `confidence` (and, for a score, its `legend`) is in
+`providerMetadata.cloudflare.answers`. `maxOutputTokens` and `reasoning` come
+back in `warnings`.
 
 ## Options
 
@@ -412,7 +485,7 @@ field).
 
 `fallback` takes model objects only on language models. On the modality
 methods (`ai.embedding`, `ai.image`, `ai.speech`, `ai.transcription`,
-`ai.reranking`) a leg is a Workers AI id, because those run on the Workers AI
+`ai.reranking`, `ai.decision`) a leg is a Workers AI id, because those run on the Workers AI
 run path, which resolves a leg by id and nothing else.
 
 `reasoningEffort` maps onto `reasoning_effort` for every model, and the AI
@@ -447,7 +520,7 @@ of it. A leg is any model id, or any AI SDK language model:
 
 ```ts
 const model = ai(anthropic("claude-opus-4-8"), {
-  fallback: ["openai/gpt-5.5", "@cf/zai-org/glm-4.7-flash"]
+  fallback: ["openai/gpt-5.5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"]
 });
 ```
 
@@ -564,7 +637,10 @@ so `ai`'s built-in retry loop honours `isRetryable` without extra wiring.
 import { CloudflareAIError } from "agents/models/ai-sdk";
 
 try {
-  await generateText({ model: ai("@cf/zai-org/glm-4.7-flash"), prompt: "hi" });
+  await generateText({
+    model: ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
+    prompt: "hi"
+  });
 } catch (error) {
   if (error instanceof CloudflareAIError) {
     error.status; // 402

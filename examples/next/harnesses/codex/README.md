@@ -13,7 +13,7 @@ The example composes:
 - `WebSockets` to serve those events to the browser;
 - a `@cloudflare/computer` Workspace for durable files;
 - AI SDK `LanguageModelV4` for model calls;
-- `workers-ai-provider` for Kimi K2.7 Code through Workers AI and AI Gateway.
+- `workers-ai-provider` for DeepSeek V4.1 Flash through Workers AI and AI Gateway.
 
 The Wasm kernel is a cursor over one turn: which effect comes next and which
 tool calls are pending. Everything with size lives in the SDK's durable
@@ -31,7 +31,7 @@ or OpenAI response envelopes.
 const model = createWorkersAI({
   binding: this.env.AI,
   gateway: { id: "default" }
-})("@cf/moonshotai/kimi-k2.7-code");
+})("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
 
 readonly codex = new CodexHarness({
   model,
@@ -57,7 +57,7 @@ pnpm install
 ```
 
 Start the Vite app. It builds the Wasm kernel first. The Workers AI binding is
-remote, so Wrangler needs a Cloudflare account. If your login has access to
+remote, so `cf` needs a Cloudflare account (`npx cf auth login`). If your login has access to
 more than one account, set it explicitly:
 
 ```sh
@@ -98,7 +98,7 @@ same model to summarise. The budget and the compaction policy are
 Tasks, Streams, and SQLite paths run without Workers AI.
 
 ```sh
-pnpm run stress:dev            # wrangler dev on :8790, inspector on :9250
+pnpm run stress:dev            # cf dev --mode stress on :8790, inspector on :9250
 pnpm run stress                # or: pnpm run stress deep big-tools concurrent
 pnpm run heap snapshot         # V8 heap usage and top holders over CDP
 ```

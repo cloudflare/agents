@@ -1,4 +1,4 @@
-/// <reference types="@cloudflare/vitest-pool-workers/types" />
+/// <reference types="@cloudflare/vitest-plugin/types" />
 
 declare namespace Cloudflare {
   interface Env {
@@ -17,6 +17,11 @@ declare namespace Cloudflare {
     >;
     PI_BROWSER_TEST: DurableObjectNamespace<
       import("./worker").PiBrowserTestObject
+    >;
+    PI_WEB_TEST: DurableObjectNamespace<import("./worker").PiWebTestObject>;
+    PI_WIRE_TEST: DurableObjectNamespace<import("./worker").PiWireTestObject>;
+    PI_TRACING_TEST: DurableObjectNamespace<
+      import("./worker").PiTracingTestObject
     >;
     LOADER: WorkerLoader;
   }

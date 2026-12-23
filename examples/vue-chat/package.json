@@ -5,10 +5,10 @@
   "type": "module",
   "version": "0.0.0",
   "scripts": {
-    "start": "vite dev",
-    "deploy": "vite build && wrangler deploy",
+    "start": "cf dev",
+    "deploy": "cf deploy",
     "check": "vue-tsc --noEmit",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
     "@ai-sdk/vue": "4.0.0",
@@ -20,12 +20,12 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.62.3",
+    "@cloudflare/vite-plugin": "2.2.2",
     "@cloudflare/workers-types": "^5.20261014.1",
     "@vitejs/plugin-vue": "^6.0.0",
+    "cf": "1.3.0",
     "typescript": "^6.0.3",
-    "vite": "^8.1.6",
-    "vue-tsc": "^3.3.0",
-    "wrangler": "^4.145.0"
+    "vite": "^8.1.7",
+    "vue-tsc": "^3.3.0"
   }
 }

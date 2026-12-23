@@ -4,14 +4,14 @@
  * The customer reports "large rollbacks" on deploys: a whole message's worth of
  * already-completed (non-idempotent) tool calls re-running after a deploy lands
  * mid-turn. The kill/restart e2e tests can't reproduce this — only a real
- * `wrangler deploy`, which ships a new script version and resets the in-flight
+ * `cf deploy`, which ships a new script version and resets the in-flight
  * Durable Object, exposes it.
  *
  * This driver, over plain HTTP (no browser, no WebSocket):
  *   1. starts a durable tool-using turn via the agent's `submitMessages`
  *      (`POST /drive/start`) against a REAL model (Workers AI or Anthropic),
  *      asking it to call a non-idempotent `recordStep` tool once per index;
- *   2. fires repeated real `wrangler deploy`s while that turn is in flight;
+ *   2. fires repeated real `cf deploy`s while that turn is in flight;
  *   3. polls `GET /drive/status` until the durable submission is terminal;
  *   4. reads the tool ledger — one row per tool EXECUTION — and reports any
  *      DUPLICATE index (a completed step that re-ran = a rollback).

@@ -15,7 +15,7 @@ import {
   userContext
 } from "./helpers";
 
-const MODEL = openaiModel("gpt-5-mini");
+const MODEL = openaiModel("gpt-5.4-mini");
 
 describe("pi-ai: OpenAI Responses over the universal gateway", () => {
   it("sends a Responses body to the openai provider", async () => {
@@ -36,7 +36,7 @@ describe("pi-ai: OpenAI Responses over the universal gateway", () => {
     expect(call?.provider).toBe("openai");
     expect(call?.endpoint).toBe("v1/responses");
     expect(Object.keys(call?.headers ?? {})).not.toContain("authorization");
-    expect(field(call?.query, "model")).toBe("gpt-5-mini");
+    expect(field(call?.query, "model")).toBe("gpt-5.4-mini");
     expect(field(call?.query, "stream")).toBe(true);
     expect(field(call?.query, "store")).toBe(false);
     expect(field(call?.query, "max_output_tokens")).toBe(16);
@@ -74,7 +74,7 @@ describe("pi-ai: OpenAI Responses over the universal gateway", () => {
     });
     expect(message.stopReason).toBe("stop");
     expect(message.usage.output).toBe(5);
-    expect(message.model).toBe("gpt-5-mini");
+    expect(message.model).toBe("gpt-5.4-mini");
     expect(message.provider).toBe("openai");
     expect(
       message.diagnostics?.find((d) => d.type === "cloudflare")?.details
@@ -132,7 +132,7 @@ describe("pi-ai: OpenAI Responses over the universal gateway", () => {
               },
               { text: "Hello.", type: "text" }
             ],
-            model: "gpt-5-mini",
+            model: "gpt-5.4-mini",
             provider: "openai",
             role: "assistant",
             stopReason: "stop",
@@ -165,6 +165,61 @@ describe("pi-ai: OpenAI Responses over the universal gateway", () => {
     });
   });
 
+  it("records the replayed reasoning OpenAI withheld from the model", async () => {
+    // From GPT-6.2 on, OpenAI drops replayed reasoning that follows an edit
+    // of earlier input (after compaction, say) and reports it on the final
+    // response. pi-ai's stream processor records it; the gateway path must
+    // carry it through next to the `cloudflare` diagnostic.
+    const events = responsesTextStream().map((event) => {
+      const parsed = JSON.parse(event) as {
+        type: string;
+        response?: Record<string, unknown>;
+      };
+      if (parsed.type !== "response.completed") return event;
+      parsed.response = {
+        ...parsed.response,
+        input_transformations: [
+          {
+            action: "removed",
+            id: "rs_1",
+            reason: "prefix_mismatch",
+            type: "reasoning"
+          },
+          {
+            action: "removed",
+            id: "rs_0",
+            reason: "turn_boundary",
+            type: "reasoning"
+          }
+        ]
+      };
+      return JSON.stringify(parsed);
+    });
+    const binding = fakeBinding(() => sseResponse(gatewayPadded(events)));
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(ai(MODEL), userContext("hi"))
+    );
+    expect(message.stopReason).toBe("stop");
+    expect(
+      message.diagnostics?.find(
+        (d) => d.type === "openai_input_transformations"
+      )?.details
+    ).toEqual({
+      transformations: [
+        {
+          action: "removed",
+          id: "rs_1",
+          reason: "prefix_mismatch",
+          type: "reasoning"
+        }
+      ]
+    });
+    expect(message.diagnostics?.some((d) => d.type === "cloudflare")).toBe(
+      true
+    );
+  });
+
   it("surfaces the gateway's own error envelope", async () => {
     const binding = fakeBinding(() =>
       jsonResponse(
@@ -191,7 +246,7 @@ describe("pi-ai: the reasoning level is the model's to decide", () => {
       sseResponse(gatewayPadded(responsesTextStream()))
     );
     const ai = createAI({ binding: asAi(binding) });
-    // pi-ai's registry gives `gpt-5.4` `xhigh` and `gpt-5-mini` `minimal`, so
+    // pi-ai's registry gives `gpt-5.4` `xhigh` and only `gpt-5.6-sol` `max`, so
     // each survives on its own model — because the registry says so, not
     // because of any effort table of ours.
     await collectEvents(
@@ -200,12 +255,12 @@ describe("pi-ai: the reasoning level is the model's to decide", () => {
       })
     );
     await collectEvents(
-      ai.streamSimple(ai("openai/gpt-5-mini"), userContext("hi"), {
-        reasoning: "minimal"
+      ai.streamSimple(ai("openai/gpt-5.6-sol"), userContext("hi"), {
+        reasoning: "max"
       })
     );
     expect(field(binding.calls[0]?.input, "reasoning.effort")).toBe("xhigh");
-    expect(field(binding.calls[1]?.input, "reasoning.effort")).toBe("minimal");
+    expect(field(binding.calls[1]?.input, "reasoning.effort")).toBe("max");
   });
 
   it("forwards an explicitly named level unchanged", async () => {
@@ -248,8 +303,10 @@ describe("pi-ai: the reasoning level is the model's to decide", () => {
       sseResponse(gatewayPadded(responsesTextStream()))
     );
     const ai = createAI({ binding: asAi(binding) });
-    await collectEvents(ai.stream(ai(MODEL), userContext("hi")));
-    // `gpt-5-mini` declares `thinkingLevelMap: { off: null }`, i.e. it cannot
+    await collectEvents(
+      ai.stream(ai(openaiModel("gpt-5.4-pro")), userContext("hi"))
+    );
+    // `gpt-5.4-pro` declares `thinkingLevelMap: { off: null }`, i.e. it cannot
     // be asked for no reasoning at all.
     const query = binding.native[0]?.query;
     expect(field(query, "reasoning")).toBeUndefined();

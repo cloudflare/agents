@@ -1,5 +1,5 @@
 import path from "node:path";
-import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { stripNodeModulesSourceMapReferences } from "../../../../../scripts/vitest/strip-node-modules-source-map-references";
 import { defineConfig } from "vitest/config";
 
@@ -9,14 +9,12 @@ export default defineConfig({
   plugins: [
     stripNodeModulesSourceMapReferences(),
     cloudflareTest({
-      wrangler: {
-        configPath: path.join(testsDir, "wrangler.jsonc")
-      }
+      config: path.join(testsDir, "cloudflare.config.ts")
     })
   ],
   test: {
     name: "voice-workers",
-    retry: 3,
+    retry: 0,
     include: [path.join(testsDir, "**/*.test.ts")],
     exclude: [
       // SFU integration tests need real API credentials via process.env.

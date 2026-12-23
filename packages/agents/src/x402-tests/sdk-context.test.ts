@@ -53,7 +53,7 @@ vi.mock("@x402/evm/exact/server", () => ({
   registerExactEvmScheme: vi.fn()
 }));
 
-import { withX402, type X402Config } from "../mcp/client/x402";
+import { withX402, withX402Client, type X402Config } from "../mcp/client/x402";
 
 const config: X402Config = {
   network: "base-sepolia",
@@ -333,5 +333,66 @@ describe("withX402 on an SDK v1 McpServer", () => {
     })) as ToolResult;
 
     expectPaidAndSettled(result);
+  });
+});
+
+describe("UTF-8 client/server payment round trip", () => {
+  it("preserves a non-Latin-1 description through paidTool verification and settlement", async () => {
+    const description = "Weather — in °C ☀ 天気";
+    const accepted = {
+      ...requirement,
+      asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      payTo: "0x1111111111111111111111111111111111111111",
+      extra: { name: "USDC", version: "2" }
+    };
+    mockResourceServer.buildPaymentRequirements.mockResolvedValue([accepted]);
+    mockResourceServer.findMatchingRequirements.mockReturnValue(accepted);
+    const server = new V2McpServer({ name: "utf8-server", version: "1.0.0" });
+    const tool = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "Paid" }]
+    }));
+    withX402(server, config).paidTool(
+      "weather",
+      description,
+      0.01,
+      {},
+      {},
+      tool
+    );
+    const client = new V2Client({ name: "utf8-client", version: "1.0.0" });
+    const [serverSide, clientSide] = V2InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    try {
+      const signTypedData = vi.fn().mockResolvedValue(`0x${"11".repeat(65)}`);
+      const wrapped = withX402Client(client, {
+        account: {
+          address: "0x2222222222222222222222222222222222222222",
+          signTypedData
+        }
+      });
+      const result = await wrapped.callTool(null, { name: "weather" });
+      expect(result.isError).toBeFalsy();
+      expect(result.content).toEqual([{ type: "text", text: "Paid" }]);
+      expect(result._meta?.["x402/payment-response"]).toMatchObject({
+        success: true
+      });
+      expect(tool).toHaveBeenCalledOnce();
+      expect(signTypedData).toHaveBeenCalledOnce();
+      const decoded = expect.objectContaining({
+        resource: expect.objectContaining({ description }),
+        accepted
+      });
+      expect(mockResourceServer.verifyPayment).toHaveBeenCalledExactlyOnceWith(
+        decoded,
+        accepted
+      );
+      expect(mockResourceServer.settlePayment).toHaveBeenCalledExactlyOnceWith(
+        decoded,
+        accepted
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });

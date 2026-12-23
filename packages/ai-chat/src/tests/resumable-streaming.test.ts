@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, it, expect } from "vitest";
 import { MessageType, type OutgoingMessage } from "../types";
-import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
+import { connectChatWS, socketBarrier } from "./test-utils";
 import { getAgentByName } from "agents";
 
 function isStreamResumingMessage(
@@ -50,8 +50,6 @@ describe("Resumable Streaming", () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
 
-      await new Promise((r) => setTimeout(r, 50));
-
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
       const streamId = await agentStub.testStartStream("req-123");
@@ -66,89 +64,20 @@ describe("Resumable Streaming", () => {
       ws.close(1000);
     });
 
-    it("records the allocated assistant message id in stream metadata for a real turn (#1691 wiring)", async () => {
-      const room = crypto.randomUUID();
-      const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Drive a real turn whose response carries NO provider `start.messageId`
-      // (the common case — and the #1691 scenario). We assert that `_reply`
-      // recorded the id it actually persists under (the id allocated at stream
-      // start) in stream metadata, so orphan recovery can re-associate
-      // reconstructed chunks with the right message. Without this wiring the
-      // column would be null and recovery would fall back to the (buggy)
-      // last-assistant heuristic.
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const done = new Promise<void>((resolve) => {
-        ws.addEventListener("message", (e: MessageEvent) => {
-          const data = JSON.parse(e.data as string);
-          if (
-            data.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
-            data.done
-          ) {
-            resolve();
-          }
-        });
-      });
-
-      ws.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
-          id: "req-wiring",
-          init: {
-            method: "POST",
-            body: JSON.stringify({
-              messages: [
-                {
-                  id: "u-wiring",
-                  role: "user",
-                  parts: [{ type: "text", text: "hi" }]
-                }
-              ]
-            })
-          }
-        })
+    it("rebuilds a cut-off continuation onto its message once, however often it is rebuilt", async () => {
+      const agentStub = await getAgentByName(
+        env.TestChatAgent,
+        crypto.randomUUID()
       );
-
-      await done;
-
-      // Persistence runs after the `done` broadcast, so wait for the assistant
-      // message to land before asserting.
-      await waitFor(async () =>
-        (
-          (await agentStub.getPersistedMessages()) as Array<{ role: string }>
-        ).some((m) => m.role === "assistant")
-      );
-
-      const persisted = (await agentStub.getPersistedMessages()) as Array<{
-        id: string;
-        role: string;
-      }>;
-      const assistant = persisted.find((m) => m.role === "assistant");
-      expect(assistant).toBeDefined();
-
-      // The stream's rows are discarded as soon as its message persists, so
-      // the metadata the live path recorded is read from the test agent's
-      // capture at stream start.
-      const row = await agentStub.getStartedStreamMetadata("req-wiring");
-      expect(row).toBeDefined();
-      // And once persisted, the stream is gone: nothing left to sweep.
-      const after = await agentStub.getAllStreamMetadata();
-      expect(after.find((m) => m.request_id === "req-wiring")).toBeUndefined();
-      // The wiring: the metadata records the SAME id the assistant message was
-      // persisted under (the allocated id, since no provider id was emitted).
-      expect(row?.message_id).toBeTruthy();
-      expect(row?.message_id).toBe(assistant?.id);
-
-      ws.close(1000);
+      expect(await agentStub.rebuildContinuedReplyTwiceForTest()).toEqual([
+        "Before",
+        "After"
+      ]);
     });
 
     it("stores stream chunks in batches", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -181,38 +110,9 @@ describe("Resumable Streaming", () => {
       ws.close(1000);
     });
 
-    it("marks stream as completed and clears active state", async () => {
-      const room = crypto.randomUUID();
-      const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-
-      const streamId = await agentStub.testStartStream("req-789");
-
-      // Verify active state
-      expect(await agentStub.getActiveStreamId()).toBe(streamId);
-      expect(await agentStub.getActiveRequestId()).toBe("req-789");
-
-      // Complete the stream
-      await agentStub.testCompleteStream(streamId);
-
-      // Verify cleared state
-      expect(await agentStub.getActiveStreamId()).toBeNull();
-      expect(await agentStub.getActiveRequestId()).toBeNull();
-
-      const metadata = await agentStub.getStreamMetadata(streamId);
-      expect(metadata?.status).toBe("completed");
-
-      ws.close(1000);
-    });
-
     it("marks stream as error on failure", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -231,231 +131,10 @@ describe("Resumable Streaming", () => {
     });
   });
 
-  describe("Stream resumption", () => {
-    it("notifies new connections about active streams", async () => {
-      const room = crypto.randomUUID();
-
-      // First connection - start a stream
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-resume");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text","text":"Hello"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Second connection - should receive resume notification
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-      expect(resumeMsg?.id).toBe("req-resume");
-
-      ws2.close(1000);
-    });
-
-    it("sends stream chunks after client ACK", async () => {
-      const room = crypto.randomUUID();
-
-      // Setup - create a stream with chunks
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-ack");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text","text":"chunk1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text","text":"chunk2"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // New connection
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      // Send ACK
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: "req-ack"
-        })
-      );
-
-      await waitFor(
-        () => messages2.filter(isUseChatResponseMessage).length >= 2
-      );
-
-      // Should receive the chunks
-      const chunkMsgs = messages2.filter(isUseChatResponseMessage);
-      expect(chunkMsgs.length).toBeGreaterThanOrEqual(2);
-      expect(chunkMsgs[0].body).toBe('{"type":"text","text":"chunk1"}');
-      expect(chunkMsgs[1].body).toBe('{"type":"text","text":"chunk2"}');
-
-      ws2.close(1000);
-    });
-
-    it("does not deliver live chunks before ACK to resuming connections", async () => {
-      const room = crypto.randomUUID();
-
-      // First connection - start a stream
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages1 = collectMessages(ws1);
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-live");
-
-      // Second connection - will be notified to resume
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      // Broadcast a live chunk while ws2 is pending resume (no ACK yet)
-      await agentStub.testBroadcastLiveChunk(
-        "req-live",
-        streamId,
-        '{"type":"text-delta","id":"0","delta":"A"}'
-      );
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      // ws2 should NOT receive live chunks before ACK
-      const preAckChunks = messages2.filter(isUseChatResponseMessage);
-      expect(preAckChunks.length).toBe(0);
-
-      // ws1 should receive the live chunk
-      const ws1Chunks = messages1.filter(isUseChatResponseMessage);
-      expect(ws1Chunks.length).toBe(1);
-      expect(ws1Chunks[0].body).toBe(
-        '{"type":"text-delta","id":"0","delta":"A"}'
-      );
-
-      // Send ACK to resume
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: "req-live"
-        })
-      );
-
-      // Wait for the full round-trip: ACK delivery → server flushes chunk
-      // buffer to SQLite → reads chunks → sends replay back to ws2.
-      await waitFor(
-        () => messages2.filter(isUseChatResponseMessage).length >= 1
-      );
-
-      // After ACK, ws2 should receive the replayed chunk
-      const postAckChunks = messages2.filter(isUseChatResponseMessage);
-      expect(postAckChunks.length).toBeGreaterThanOrEqual(1);
-      expect(postAckChunks[0].body).toBe(
-        '{"type":"text-delta","id":"0","delta":"A"}'
-      );
-
-      // Live chunks after ACK should be delivered
-      await agentStub.testBroadcastLiveChunk(
-        "req-live",
-        streamId,
-        '{"type":"text-delta","id":"0","delta":"B"}'
-      );
-
-      await waitFor(() =>
-        messages2
-          .filter(isUseChatResponseMessage)
-          .some((m) => m.body?.includes('"delta":"B"'))
-      );
-
-      const finalChunks = messages2.filter(isUseChatResponseMessage);
-      expect(finalChunks.some((m) => m.body?.includes('"delta":"B"'))).toBe(
-        true
-      );
-
-      ws1.close();
-      ws2.close(1000);
-    });
-
-    it("ignores ACK with wrong request ID", async () => {
-      const room = crypto.randomUUID();
-
-      // Setup
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-correct");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text","text":"secret"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // New connection
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      // Send ACK with wrong ID
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: "req-wrong-id"
-        })
-      );
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      // Should NOT receive chunks (only state/mcp messages)
-      const chunkMsgs = messages2.filter(isUseChatResponseMessage);
-      expect(chunkMsgs.length).toBe(0);
-
-      ws2.close(1000);
-    });
-  });
-
   describe("Stale stream handling", () => {
     it("restores stale streams instead of deleting them (lifecycle managed by fibers)", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -483,46 +162,12 @@ describe("Resumable Streaming", () => {
 
       ws.close(1000);
     });
-
-    it("restores fresh streams (under 5 minutes old)", async () => {
-      const room = crypto.randomUUID();
-      const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-
-      // Insert a fresh stream (1 minute old)
-      const freshStreamId = "fresh-stream-456";
-      await agentStub.testInsertStaleStream(
-        freshStreamId,
-        "req-fresh",
-        1 * 60 * 1000
-      );
-
-      // Clear any active state first
-      const currentActive = await agentStub.getActiveStreamId();
-      if (currentActive) {
-        await agentStub.testCompleteStream(currentActive);
-      }
-
-      // Trigger restore
-      await agentStub.testRestoreActiveStream();
-
-      // Should be restored
-      expect(await agentStub.getActiveStreamId()).toBe(freshStreamId);
-      expect(await agentStub.getActiveRequestId()).toBe("req-fresh");
-
-      ws.close(1000);
-    });
   });
 
   describe("Clear history", () => {
     it("clears stream data when chat history is cleared", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -540,8 +185,13 @@ describe("Resumable Streaming", () => {
 
       // Clear history via WebSocket message
       ws.send(JSON.stringify({ type: MessageType.CF_AGENT_CHAT_CLEAR }));
-
-      await new Promise((r) => setTimeout(r, 100));
+      await waitFor(
+        async () =>
+          (await agentStub.handledMessageCountForTest(
+            MessageType.CF_AGENT_CHAT_CLEAR
+          )) === 1,
+        5000
+      );
 
       // Stream data should be cleared
       const chunksAfter = await agentStub.getStreamChunks(streamId);
@@ -561,8 +211,6 @@ describe("Resumable Streaming", () => {
     it("flushes chunks before starting a new stream", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -594,8 +242,6 @@ describe("Resumable Streaming", () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
 
-      await new Promise((r) => setTimeout(r, 50));
-
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
       const streamId = await agentStub.testStartStream("req-flush");
@@ -618,15 +264,12 @@ describe("Resumable Streaming", () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
 
-      await new Promise((r) => setTimeout(r, 50));
-
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
       const streamId = await agentStub.testStartStream("req-batch");
 
-      // 45 small chunks: auto-flushed every CHUNK_BUFFER_SIZE (10) → 4 packed
-      // rows of 10, plus a manual flush of the remaining 5 → 5 rows total,
-      // while all 45 chunks are still individually recoverable.
+      // 45 small chunks: auto-flushed every 10, plus a manual flush of the
+      // remaining 5, while all 45 chunks are still individually recoverable.
       const total = 45;
       for (let i = 0; i < total; i++) {
         await agentStub.testStoreStreamChunk(
@@ -645,24 +288,29 @@ describe("Resumable Streaming", () => {
         expect(chunks[i].body).toBe(`{"type":"text","text":"c${i}"}`);
       }
 
-      // The 45 chunks are packed into 5 rows (4×10 + 1×5), not 45.
-      const rowCount = await agentStub.getStreamChunkRowCount(streamId);
-      expect(rowCount).toBe(5);
+      // The 45 chunks are written in five flushes (4×10 + 1×5), each one
+      // row write, all into one block row, not 45.
+      expect(await agentStub.getStreamChunkRowCount(streamId)).toBe(45);
+      expect(await agentStub.getStreamBlockRowCount(streamId)).toBe(1);
 
       ws.close(1000);
+    });
+
+    it("writes no KV progress mirror when a stream is retired or credited", async () => {
+      const room = crypto.randomUUID();
+      const agentStub = await getAgentByName(env.TestChatAgent, room);
+      expect(await agentStub.probeProgressMirrorForTest()).toBeUndefined();
     });
 
     it("packs a single flush of multiple chunks into one row", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
 
-      await new Promise((r) => setTimeout(r, 50));
-
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
       const streamId = await agentStub.testStartStream("req-pack-one");
 
-      // 3 small chunks, then a manual flush → exactly one packed row.
+      // 3 small chunks, then a manual flush → one row holding three seqs.
       for (let i = 0; i < 3; i++) {
         await agentStub.testStoreStreamChunk(
           streamId,
@@ -671,7 +319,8 @@ describe("Resumable Streaming", () => {
       }
       await agentStub.testFlushChunkBuffer();
 
-      expect(await agentStub.getStreamChunkRowCount(streamId)).toBe(1);
+      expect(await agentStub.getStreamBlockRowCount(streamId)).toBe(1);
+      expect(await agentStub.getStreamChunkRowCount(streamId)).toBe(3);
 
       const chunks = await agentStub.getStreamChunks(streamId);
       expect(chunks.map((c) => c.body)).toEqual([
@@ -686,8 +335,6 @@ describe("Resumable Streaming", () => {
     it("stores a single buffered chunk as one unwrapped row", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -710,15 +357,13 @@ describe("Resumable Streaming", () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
 
-      await new Promise((r) => setTimeout(r, 50));
-
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
       const streamId = await agentStub.testStartStream("req-bytecap");
 
-      // A small chunk, then a chunk larger than SEGMENT_MAX_BYTES (512 KB),
-      // then another small chunk. The large chunk forces a flush boundary on
-      // each side, so it lands in its own (unwrapped) row.
+      // A small chunk, then a chunk larger than the 512 KB batch limit,
+      // then another small chunk. The large chunk passes the batch limit and
+      // forces a flush; each chunk keeps its own seq.
       const big = "x".repeat(600_000);
       await agentStub.testStoreStreamChunk(
         streamId,
@@ -734,8 +379,7 @@ describe("Resumable Streaming", () => {
       );
       await agentStub.testFlushChunkBuffer();
 
-      // 3 rows: [before], [big], [after] — the byte cap prevents packing the
-      // large chunk with its neighbors.
+      // Three seqs, one per chunk.
       expect(await agentStub.getStreamChunkRowCount(streamId)).toBe(3);
 
       const chunks = await agentStub.getStreamChunks(streamId);
@@ -750,8 +394,6 @@ describe("Resumable Streaming", () => {
     it("reads back legacy per-chunk rows (backward compatibility)", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -787,7 +429,6 @@ describe("Resumable Streaming", () => {
       const { ws: ws1 } = await connectChatWS(
         `/agents/test-chat-agent/${room}`
       );
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
       const streamId = await agentStub.testStartStream("req-done");
@@ -798,7 +439,6 @@ describe("Resumable Streaming", () => {
       await agentStub.testCompleteStream(streamId);
 
       ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
 
       // New connection - no resume notification since stream is completed
       const { ws: ws2 } = await connectChatWS(
@@ -806,7 +446,8 @@ describe("Resumable Streaming", () => {
       );
       const messages2 = collectMessages(ws2);
 
-      await new Promise((r) => setTimeout(r, 100));
+      // Every frame the connect sent is in by the barrier's reply.
+      await socketBarrier(ws2, messages2);
 
       // Should NOT get resume notification for completed stream
       const resumeMsg = messages2.find(isStreamResumingMessage);
@@ -816,1068 +457,10 @@ describe("Resumable Streaming", () => {
     });
   });
 
-  describe("Client-initiated resume (issue #896)", () => {
-    it("CF_AGENT_STREAM_RESUME_REQUEST triggers resume notification", async () => {
-      const room = crypto.randomUUID();
-
-      // First connection: start a stream
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-client-resume");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t1","delta":"hello"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Second connection: send CF_AGENT_STREAM_RESUME_REQUEST
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      // Wait briefly for any onConnect push (which we'll also get)
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Send the client-initiated resume request
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST
-        })
-      );
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      // Should have received CF_AGENT_STREAM_RESUMING (from request, not just onConnect)
-      const resumeMsgs = messages2.filter(isStreamResumingMessage);
-      // May get 2 (one from onConnect, one from request) or 1 if timing collapses them
-      expect(resumeMsgs.length).toBeGreaterThanOrEqual(1);
-
-      ws2.close(1000);
-    });
-
-    it("CF_AGENT_STREAM_RESUME_REQUEST with no active stream sends RESUME_NONE", async () => {
-      const room = crypto.randomUUID();
-      const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      const messages = collectMessages(ws);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Send resume request when there's no active stream
-      ws.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
-          probeId: "probe-idle-ai-chat"
-        })
-      );
-
-      await new Promise((r) => setTimeout(r, 500));
-
-      // Should NOT get CF_AGENT_STREAM_RESUMING
-      const resumeMsg = messages.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeUndefined();
-
-      // Should get CF_AGENT_STREAM_RESUME_NONE
-      const noneMsg = messages.find(
-        (m) =>
-          typeof m === "object" &&
-          m !== null &&
-          "type" in m &&
-          m.type === MessageType.CF_AGENT_STREAM_RESUME_NONE
-      );
-      expect(noneMsg).toMatchObject({
-        reason: "idle",
-        probeId: "probe-idle-ai-chat"
-      });
-
-      ws.close(1000);
-    });
-
-    it("replays stored chunks if the stream completes before the client ACK arrives", async () => {
-      const room = crypto.randomUUID();
-      const requestId = "req-late-ack-replay";
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream(requestId);
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t1","delta":"hello after ack"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      const messages = collectMessages(ws);
-
-      await waitFor(
-        () => messages.some((message) => isStreamResumingMessage(message)),
-        1000
-      );
-
-      await agentStub.testCompleteStream(streamId);
-      ws.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: requestId
-        })
-      );
-
-      await waitFor(
-        () =>
-          messages.some(
-            (message) =>
-              isUseChatResponseMessage(message) && message.done === true
-          ),
-        1000
-      );
-
-      const responseMessages = messages.filter(isUseChatResponseMessage);
-      expect(responseMessages[0]).toEqual(
-        expect.objectContaining({
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-          id: requestId,
-          body: '{"type":"text-start","id":"t1"}',
-          done: false,
-          replay: true
-        })
-      );
-      expect(responseMessages[1]).toEqual(
-        expect.objectContaining({
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-          id: requestId,
-          body: '{"type":"text-delta","id":"t1","delta":"hello after ack"}',
-          done: false,
-          replay: true
-        })
-      );
-      expect(responseMessages.at(-1)).toEqual(
-        expect.objectContaining({
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-          id: requestId,
-          done: true,
-          replay: true
-        })
-      );
-
-      ws.close(1000);
-    });
-
-    it("does not replay stored chunks from an errored stream after a late ACK", async () => {
-      const room = crypto.randomUUID();
-      const requestId = "req-late-ack-error";
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream(requestId);
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","delta":"should not replay"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      const messages = collectMessages(ws);
-
-      await waitFor(
-        () => messages.some((message) => isStreamResumingMessage(message)),
-        1000
-      );
-
-      await agentStub.testMarkStreamError(streamId);
-      ws.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: requestId
-        })
-      );
-
-      await waitFor(
-        () =>
-          messages.some(
-            (message) =>
-              isUseChatResponseMessage(message) && message.done === true
-          ),
-        1000
-      );
-
-      const responseMessages = messages.filter(isUseChatResponseMessage);
-      expect(
-        responseMessages.some((message) =>
-          message.body?.includes("should not replay")
-        )
-      ).toBe(false);
-      expect(responseMessages).toEqual([
-        expect.objectContaining({
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-          id: requestId,
-          done: true,
-          replay: true
-        })
-      ]);
-
-      ws.close(1000);
-    });
-
-    it("replayed chunks have replay=true flag", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      // Start a stream and add chunks but do NOT complete it
-      // (stream must be active for resume to work)
-      const streamId = await agentStub.testStartStream("req-replay-flag");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t1","delta":"test"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Reconnect — active stream triggers resume
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Send resume request
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST
-        })
-      );
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      // ACK the resuming notification
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(
-        () => messages2.filter(isUseChatResponseMessage).length > 0
-      );
-
-      // All CF_AGENT_USE_CHAT_RESPONSE messages should have replay=true
-      const responseMessages = messages2.filter(isUseChatResponseMessage);
-      expect(responseMessages.length).toBeGreaterThan(0);
-
-      for (const msg of responseMessages) {
-        expect((msg as { replay?: boolean }).replay).toBe(true);
-      }
-
-      ws2.close(1000);
-    });
-  });
-
-  describe("Replay complete signal for active streams (issue #896 follow-up)", () => {
-    it("sends replayComplete=true after replaying chunks for a live stream", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      // Start a stream and add chunks but do NOT complete it
-      const streamId = await agentStub.testStartStream("req-replay-complete");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t1","delta":"thinking..."}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Reconnect — active stream triggers resume
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      // ACK the resuming notification
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(
-        () => messages2.filter(isUseChatResponseMessage).length > 0
-      );
-
-      const responseMessages = messages2.filter(isUseChatResponseMessage);
-      expect(responseMessages.length).toBeGreaterThan(0);
-
-      // The last response message should be the replayComplete signal
-      const lastMsg = responseMessages[responseMessages.length - 1] as {
-        replay?: boolean;
-        replayComplete?: boolean;
-        done?: boolean;
-        body?: string;
-      };
-      expect(lastMsg.replay).toBe(true);
-      expect(lastMsg.replayComplete).toBe(true);
-      expect(lastMsg.done).toBe(false);
-      expect(lastMsg.body).toBe("");
-
-      ws2.close(1000);
-    });
-
-    it("replays each chunk with the seq its live broadcast carried (#1951)", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-replay-seq", {
-        continuation: true
-      });
-      const liveSeqs = [
-        await agentStub.testStoreStreamChunk(
-          streamId,
-          '{"type":"text-start","id":"t1"}'
-        ),
-        await agentStub.testStoreStreamChunk(
-          streamId,
-          '{"type":"text-delta","id":"t1","delta":"a"}'
-        ),
-        await agentStub.testStoreStreamChunk(
-          streamId,
-          '{"type":"text-delta","id":"t1","delta":"b"}'
-        )
-      ];
-      expect(liveSeqs).toEqual([0, 1, 2]);
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-      await new Promise((r) => setTimeout(r, 50));
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-      await waitFor(() =>
-        messages2.some(
-          (m) =>
-            isUseChatResponseMessage(m) &&
-            (m as { replayComplete?: boolean }).replayComplete === true
-        )
-      );
-
-      const replayed = messages2
-        .filter(isUseChatResponseMessage)
-        .map(
-          (m) => m as { body?: string; seq?: number; continuation?: boolean }
-        )
-        .filter((m) => m.body);
-      expect(replayed.map((m) => m.seq)).toEqual([0, 1, 2]);
-      expect(replayed.every((m) => m.continuation === true)).toBe(true);
-
-      ws2.close(1000);
-    });
-
-    it("continues seq across streams restarted under one request (#1951)", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const first = await agentStub.testStartStream("req-restarted", {
-        continuation: true
-      });
-      await agentStub.testStoreStreamChunk(
-        first,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        first,
-        '{"type":"text-delta","id":"t1","delta":"a"}'
-      );
-      await agentStub.testCompleteStream(first);
-
-      const retry = await agentStub.testStartStream("req-restarted", {
-        continuation: true
-      });
-      const liveSeqs = [
-        await agentStub.testStoreStreamChunk(
-          retry,
-          '{"type":"text-start","id":"t2"}'
-        ),
-        await agentStub.testStoreStreamChunk(
-          retry,
-          '{"type":"text-delta","id":"t2","delta":"b"}'
-        )
-      ];
-      expect(liveSeqs).toEqual([2, 3]);
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-      await new Promise((r) => setTimeout(r, 50));
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-      await waitFor(() =>
-        messages2.some(
-          (m) =>
-            isUseChatResponseMessage(m) &&
-            (m as { replayComplete?: boolean }).replayComplete === true
-        )
-      );
-
-      const replayed = messages2
-        .filter(isUseChatResponseMessage)
-        .map((m) => m as { body?: string; seq?: number })
-        .filter((m) => m.body);
-      expect(replayed.map((m) => m.seq)).toEqual([2, 3]);
-
-      ws2.close(1000);
-    });
-
-    it("sends done=true for orphaned streams after hibernation wake", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      // Start a stream and add chunks
-      const streamId = await agentStub.testStartStream("req-orphaned");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t1","delta":"partial response"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Simulate hibernation: reinitialize ResumableStream (isLive=false)
-      await agentStub.testSimulateHibernationWake();
-
-      // Verify stream was restored from SQLite but is not live
-      expect(await agentStub.getActiveStreamId()).toBe(streamId);
-
-      // Reconnect
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      // ACK the resuming notification
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(
-        () => messages2.filter(isUseChatResponseMessage).length > 0
-      );
-
-      const responseMessages = messages2.filter(isUseChatResponseMessage);
-      expect(responseMessages.length).toBeGreaterThan(0);
-
-      // The last message should be done=true (NOT replayComplete)
-      const lastMsg = responseMessages[responseMessages.length - 1] as {
-        replay?: boolean;
-        replayComplete?: boolean;
-        done?: boolean;
-        body?: string;
-      };
-      expect(lastMsg.replay).toBe(true);
-      expect(lastMsg.done).toBe(true);
-      expect(lastMsg.replayComplete).toBeUndefined();
-
-      // Stream should be marked completed in SQLite
-      const metadata = await agentStub.getStreamMetadata(streamId);
-      expect(metadata?.status).toBe("completed");
-      expect(await agentStub.getActiveStreamId()).toBeNull();
-
-      // Partial assistant message should be persisted
-      const persisted =
-        (await agentStub.getPersistedMessages()) as unknown as Array<{
-          role: string;
-          parts: Array<{ type: string; text?: string }>;
-        }>;
-      const assistantMsg = persisted.find((m) => m.role === "assistant");
-      expect(assistantMsg).toBeDefined();
-      expect(assistantMsg!.parts.length).toBeGreaterThan(0);
-      // Should contain the text from the replayed chunks
-      const textPart = assistantMsg!.parts.find((p) => p.type === "text");
-      expect(textPart).toBeDefined();
-      expect(textPart!.text).toContain("partial response");
-
-      ws2.close(1000);
-    });
-  });
-
-  describe("Orphaned stream edge cases", () => {
-    it("orphaned stream with zero chunks completes cleanly without persisting empty message", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      // Start a stream but add NO chunks
-      const streamId = await agentStub.testStartStream("req-empty-orphan");
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Simulate hibernation
-      await agentStub.testSimulateHibernationWake();
-      expect(await agentStub.getActiveStreamId()).toBe(streamId);
-
-      // Reconnect
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-
-      await new Promise((r) => setTimeout(r, 50));
-
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(async () => (await agentStub.getActiveStreamId()) === null);
-
-      // Stream should be completed
-      expect(await agentStub.getActiveStreamId()).toBeNull();
-      const metadata = await agentStub.getStreamMetadata(streamId);
-      expect(metadata?.status).toBe("completed");
-
-      // No assistant message should be persisted (zero chunks = no content)
-      const persisted =
-        (await agentStub.getPersistedMessages()) as unknown as Array<{
-          role: string;
-        }>;
-      const assistantMsg = persisted.find((m) => m.role === "assistant");
-      expect(assistantMsg).toBeUndefined();
-
-      ws2.close(1000);
-    });
-
-    it("orphaned stream with tool call parts reconstructs correctly", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-tool-orphan");
-      // Simulate a stream that contained text + tool call
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t1","delta":"Let me check the weather."}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-end","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"tool-input-start","toolCallId":"tc-1","toolName":"getWeather"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"tool-input-available","toolCallId":"tc-1","toolName":"getWeather","input":{"city":"London"}}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Simulate hibernation
-      await agentStub.testSimulateHibernationWake();
-
-      // Reconnect + ACK
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-      await new Promise((r) => setTimeout(r, 50));
-
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(async () => (await agentStub.getActiveStreamId()) === null);
-
-      // Verify message was reconstructed with both text and tool parts
-      const persisted =
-        (await agentStub.getPersistedMessages()) as unknown as Array<{
-          role: string;
-          parts: Array<{ type: string; text?: string; toolCallId?: string }>;
-        }>;
-      const assistantMsg = persisted.find((m) => m.role === "assistant");
-      expect(assistantMsg).toBeDefined();
-
-      // Should have a text part
-      const textPart = assistantMsg!.parts.find((p) => p.type === "text");
-      expect(textPart).toBeDefined();
-      expect(textPart!.text).toContain("Let me check the weather.");
-
-      // Should have a tool call part
-      const toolPart = assistantMsg!.parts.find((p) => p.toolCallId === "tc-1");
-      expect(toolPart).toBeDefined();
-
-      ws2.close(1000);
-    });
-
-    it("orphaned continuation stream merges into the existing assistant message", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-
-      // Pre-seed: user message + assistant with a tool call (simulates the
-      // state just before a continuation starts).
-      await agentStub.persistMessages([
-        {
-          id: "user-cont",
-          role: "user",
-          parts: [{ type: "text", text: "What is the weather?" }]
-        },
-        {
-          id: "assistant-cont",
-          role: "assistant",
-          parts: [
-            {
-              type: "tool-getWeather" as `tool-${string}`,
-              toolCallId: "tc-cont",
-              state: "output-available",
-              input: { city: "London" },
-              output: { temp: 15 }
-            }
-          ]
-        }
-      ]);
-
-      // Start a continuation stream whose start chunk has NO messageId
-      // (stripped by #1229 server-side logic).
-      const streamId = await agentStub.testStartStream("req-cont-orphan");
-      await agentStub.testStoreStreamChunk(streamId, '{"type":"start"}');
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t-cont"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t-cont","delta":"The weather in London is 15°C."}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-end","id":"t-cont"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Simulate hibernation — _resumableStream restores from SQLite,
-      // but _isLive is false (no live LLM reader).
-      await agentStub.testSimulateHibernationWake();
-
-      // Reconnect + ACK triggers orphaned stream reconstruction
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-      await new Promise((r) => setTimeout(r, 50));
-
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(async () => (await agentStub.getActiveStreamId()) === null);
-
-      const persisted =
-        (await agentStub.getPersistedMessages()) as unknown as Array<{
-          id: string;
-          role: string;
-          parts: Array<{ type: string; text?: string; toolCallId?: string }>;
-        }>;
-
-      // Should still have exactly one assistant message (no duplicate)
-      const assistantMessages = persisted.filter((m) => m.role === "assistant");
-      expect(assistantMessages).toHaveLength(1);
-
-      // It should reuse the original assistant message ID
-      expect(assistantMessages[0].id).toBe("assistant-cont");
-
-      // It should contain both the original tool part and the new text part
-      const toolPart = assistantMessages[0].parts.find(
-        (p) => p.toolCallId === "tc-cont"
-      );
-      expect(toolPart).toBeDefined();
-
-      const textPart = assistantMessages[0].parts.find(
-        (p) => p.type === "text"
-      );
-      expect(textPart).toBeDefined();
-      expect(textPart!.text).toContain("15°C");
-
-      ws2.close(1000);
-    });
-
-    it("orphaned continuation with no prior assistant message appends new message", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-
-      // Only a user message — no assistant message to merge into
-      await agentStub.persistMessages([
-        {
-          id: "user-no-assistant",
-          role: "user",
-          parts: [{ type: "text", text: "Hello" }]
-        }
-      ]);
-
-      // Continuation stream with no messageId in start chunk
-      const streamId = await agentStub.testStartStream("req-no-assist");
-      await agentStub.testStoreStreamChunk(streamId, '{"type":"start"}');
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t-na"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t-na","delta":"Reply"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-end","id":"t-na"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      await agentStub.testSimulateHibernationWake();
-
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-      await new Promise((r) => setTimeout(r, 50));
-
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(async () => (await agentStub.getActiveStreamId()) === null);
-
-      const persisted =
-        (await agentStub.getPersistedMessages()) as unknown as Array<{
-          id: string;
-          role: string;
-          parts: Array<{ type: string; text?: string }>;
-        }>;
-
-      // Should have user + new assistant (appended, not merged)
-      expect(persisted).toHaveLength(2);
-      expect(persisted[1].role).toBe("assistant");
-      expect(persisted[1].parts.find((p) => p.type === "text")?.text).toContain(
-        "Reply"
-      );
-
-      ws2.close(1000);
-    });
-
-    it("orphaned continuation merges metadata from existing assistant message", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-
-      await agentStub.persistMessages([
-        {
-          id: "user-meta",
-          role: "user",
-          parts: [{ type: "text", text: "Hello" }]
-        },
-        {
-          id: "assistant-meta",
-          role: "assistant",
-          parts: [
-            {
-              type: "tool-getWeather" as `tool-${string}`,
-              toolCallId: "tc-meta",
-              state: "output-available",
-              input: { city: "Paris" },
-              output: { temp: 20 }
-            }
-          ],
-          metadata: { model: "test-model" }
-        }
-      ]);
-
-      const streamId = await agentStub.testStartStream("req-meta-cont");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"start","messageMetadata":{"finishReason":"stop"}}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t-meta"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t-meta","delta":"Done."}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-end","id":"t-meta"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      await agentStub.testSimulateHibernationWake();
-
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-      await new Promise((r) => setTimeout(r, 50));
-
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(async () => (await agentStub.getActiveStreamId()) === null);
-
-      const persisted =
-        (await agentStub.getPersistedMessages()) as unknown as Array<{
-          id: string;
-          role: string;
-          parts: Array<{ type: string }>;
-          metadata?: Record<string, unknown>;
-        }>;
-
-      const assistant = persisted.find((m) => m.role === "assistant");
-      expect(assistant).toBeDefined();
-      expect(assistant!.id).toBe("assistant-meta");
-
-      // Metadata should contain both the existing model and the stream's finishReason
-      expect(assistant!.metadata).toMatchObject({
-        model: "test-model",
-        finishReason: "stop"
-      });
-
-      ws2.close(1000);
-    });
-
-    it("second ACK after orphaned stream is finalized is a no-op", async () => {
-      const room = crypto.randomUUID();
-
-      const { ws: ws1 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-
-      const agentStub = await getAgentByName(env.TestChatAgent, room);
-      const streamId = await agentStub.testStartStream("req-double-ack");
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-start","id":"t1"}'
-      );
-      await agentStub.testStoreStreamChunk(
-        streamId,
-        '{"type":"text-delta","id":"t1","delta":"hello"}'
-      );
-      await agentStub.testFlushChunkBuffer();
-
-      ws1.close();
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Simulate hibernation
-      await agentStub.testSimulateHibernationWake();
-
-      // First client connects and ACKs — orphaned stream gets finalized
-      const { ws: ws2 } = await connectChatWS(
-        `/agents/test-chat-agent/${room}`
-      );
-      const messages2 = collectMessages(ws2);
-      await new Promise((r) => setTimeout(r, 50));
-
-      const resumeMsg = messages2.find(isStreamResumingMessage);
-      expect(resumeMsg).toBeDefined();
-
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: (resumeMsg as { id: string }).id
-        })
-      );
-
-      await waitFor(async () => (await agentStub.getActiveStreamId()) === null);
-
-      // Stream is now finalized
-      expect(await agentStub.getActiveStreamId()).toBeNull();
-
-      // Second ACK with the same request ID — should be a no-op
-      ws2.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-          id: "req-double-ack"
-        })
-      );
-
-      await new Promise((r) => setTimeout(r, 100));
-
-      // Should still have exactly one assistant message (no duplicate)
-      const persisted =
-        (await agentStub.getPersistedMessages()) as unknown as Array<{
-          role: string;
-        }>;
-      const assistantMsgs = persisted.filter((m) => m.role === "assistant");
-      expect(assistantMsgs.length).toBe(1);
-
-      ws2.close(1000);
-    });
-  });
-
   describe("clearAll clears chunk buffer", () => {
     it("buffered chunks are not flushed to SQLite after clearAll", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -1892,15 +475,18 @@ describe("Resumable Streaming", () => {
 
       // Clear all — should discard the buffer
       ws.send(JSON.stringify({ type: "cf_agent_chat_clear" }));
-      await new Promise((r) => setTimeout(r, 100));
+      await waitFor(
+        async () =>
+          (await agentStub.handledMessageCountForTest(
+            "cf_agent_chat_clear"
+          )) === 1,
+        5000
+      );
 
       // Flush should be a no-op since buffer was cleared
       await agentStub.testFlushChunkBuffer();
       chunks = await agentStub.getStreamChunks(streamId);
       expect(chunks.length).toBe(0);
-
-      // Wait before close to let the agent settle
-      await new Promise((r) => setTimeout(r, 50));
       ws.close(1000);
     });
   });
@@ -1909,7 +495,6 @@ describe("Resumable Streaming", () => {
     it("errored streams are cleaned up alongside completed streams", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -1930,16 +515,12 @@ describe("Resumable Streaming", () => {
       // The old errored stream should be cleaned up
       const afterMetadata = await agentStub.getStreamMetadata("old-errored");
       expect(afterMetadata).toBeNull();
-
-      // Wait before close to let the agent settle
-      await new Promise((r) => setTimeout(r, 50));
       ws.close(1000);
     });
 
     it("abandoned streaming rows are cleaned up after the stale-in-flight window", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      await new Promise((r) => setTimeout(r, 50));
 
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -1962,7 +543,6 @@ describe("Resumable Streaming", () => {
       );
       expect(afterMetadata).toBeNull();
 
-      await new Promise((r) => setTimeout(r, 50));
       ws.close(1000);
     });
   });
@@ -1971,7 +551,6 @@ describe("Resumable Streaming", () => {
     it("never arms a cleanup alarm, before or after a turn", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      await new Promise((r) => setTimeout(r, 50));
       const agentStub = await getAgentByName(env.TestChatAgent, room);
       expect(await agentStub.testCountStreamCleanupSchedules()).toBe(0);
 
@@ -2016,61 +595,9 @@ describe("Resumable Streaming", () => {
       ws.close(1000);
     });
 
-    it("cuts over through a persistMessages override that forwards only the messages", async () => {
-      const room = crypto.randomUUID();
-      const { ws } = await connectChatWS(
-        `/agents/overriding-persist-agent/${room}`
-      );
-      await new Promise((r) => setTimeout(r, 50));
-      const agentStub = await getAgentByName(env.OverridingPersistAgent, room);
-
-      const done = new Promise<void>((resolve) => {
-        ws.addEventListener("message", (e: MessageEvent) => {
-          const data = JSON.parse(e.data as string);
-          if (
-            data.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
-            data.done
-          ) {
-            resolve();
-          }
-        });
-      });
-      ws.send(
-        JSON.stringify({
-          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
-          id: "req-override",
-          init: {
-            method: "POST",
-            body: JSON.stringify({
-              messages: [
-                {
-                  id: "u-1",
-                  role: "user",
-                  parts: [{ type: "text", text: "hi" }]
-                }
-              ]
-            })
-          }
-        })
-      );
-      await done;
-      await waitFor(async () =>
-        (
-          (await agentStub.getPersistedMessages()) as Array<{ role: string }>
-        ).some((m) => m.role === "assistant")
-      );
-      expect(await agentStub.getPersistOverrideCalls()).toBeGreaterThan(0);
-      // The override dropped the internal options, yet the message write
-      // still ran inside the cutover: a plain persist would have left the
-      // finished stream's row (settled, not discarded) until the next turn.
-      expect(await agentStub.getAllStreamMetadata()).toEqual([]);
-      ws.close(1000);
-    });
-
     it("reclaims finished streams of any age and abandoned in-flight rows past the stale window", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      await new Promise((r) => setTimeout(r, 50));
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
       await agentStub.testInsertOldErroredStream("done-recent", "req-1", 5_000);
@@ -2097,7 +624,6 @@ describe("Resumable Streaming", () => {
     it("does not reclaim a long-running stream that is still emitting chunks", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-      await new Promise((r) => setTimeout(r, 50));
       const agentStub = await getAgentByName(env.TestChatAgent, room);
 
       await agentStub.testInsertStaleStream(

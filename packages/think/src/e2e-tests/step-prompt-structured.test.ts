@@ -1,5 +1,5 @@
 /**
- * Cross-provider E2E for issue #1685.
+ * E2E for issue #1685.
  *
  * `ThinkWorkflow.step.prompt({ output })` must return a schema-shaped object on
  * every provider Think supports. Before the fix, Think streamed the structured
@@ -9,12 +9,9 @@
  * terminates by calling a synthetic `final_answer` tool — plain tool-calling
  * that streams on every provider.
  *
- * Workers AI always runs (real `AI` binding). The OpenAI / Anthropic legs run
- * only when the matching API key is exported in the environment; otherwise they
- * skip so CI without keys still exercises the provider that originally broke.
- *
- * Provide keys via the shell, e.g.:
- *   OPENAI_API_KEY=sk-... ANTHROPIC_API_KEY=sk-ant-... pnpm run test:e2e
+ * It runs on the one test model (`scripts/test-model.ts`), on Workers AI, the
+ * provider that originally broke. Other providers are covered by verify's
+ * deployed checks, not here: CI holds no provider key.
  */
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -67,14 +64,6 @@ function startWrangler(): ChildProcess {
     "--inspector-port",
     "0"
   ];
-  // Forward provider keys only when present so the worker can construct the
-  // OpenAI / Anthropic models. Workers AI needs no key.
-  if (process.env.OPENAI_API_KEY) {
-    args.push("--var", `OPENAI_API_KEY:${process.env.OPENAI_API_KEY}`);
-  }
-  if (process.env.ANTHROPIC_API_KEY) {
-    args.push("--var", `ANTHROPIC_API_KEY:${process.env.ANTHROPIC_API_KEY}`);
-  }
 
   const child = spawn("npx", args, {
     cwd: __dirname,
@@ -155,11 +144,9 @@ async function callAgent(
 }
 
 async function runStructuredPrompt(
-  provider: "workers-ai" | "openai" | "anthropic",
   mode: "greeting" | "tool" = "greeting"
 ): Promise<StructuredResult> {
-  const room = `e2e-structured-${provider}-${mode}-${Date.now()}`;
-  await callAgent(room, "setTestProvider", [provider]);
+  const room = `e2e-structured-${mode}-${Date.now()}`;
   const prompt = mode === "tool" ? TOOL_PROMPT : GREETING_PROMPT;
   return (await callAgent(room, "runStructuredPrompt", [
     prompt,
@@ -190,8 +177,8 @@ describe("think e2e — step.prompt structured output (#1685)", () => {
     }
   });
 
-  it("workers-ai: step.prompt returns a schema-shaped object", async () => {
-    const result = await runStructuredPrompt("workers-ai");
+  it("step.prompt returns a schema-shaped object", async () => {
+    const result = await runStructuredPrompt();
     expect(result.error).toBeFalsy();
     expect(result.status).toBe("complete");
     expect(result.output).toBeTruthy();
@@ -200,56 +187,14 @@ describe("think e2e — step.prompt structured output (#1685)", () => {
     expect((greeting as string).length).toBeGreaterThan(0);
   });
 
-  it.skipIf(!process.env.OPENAI_API_KEY)(
-    "openai: step.prompt returns a schema-shaped object",
-    async () => {
-      const result = await runStructuredPrompt("openai");
-      expect(result.error).toBeFalsy();
-      expect(result.status).toBe("complete");
-      expect(typeof result.output?.greeting).toBe("string");
-    }
-  );
-
-  it.skipIf(!process.env.ANTHROPIC_API_KEY)(
-    "anthropic: step.prompt returns a schema-shaped object",
-    async () => {
-      const result = await runStructuredPrompt("anthropic");
-      expect(result.error).toBeFalsy();
-      expect(result.status).toBe("complete");
-      expect(typeof result.output?.greeting).toBe("string");
-    }
-  );
-
   // Multi-step agentic path: the model must call real (workspace) tools before
   // producing the structured answer via the final-answer tool.
-  it("workers-ai: step.prompt runs a tool-using turn then returns structured output", async () => {
-    const result = await runStructuredPrompt("workers-ai", "tool");
+  it("step.prompt runs a tool-using turn then returns structured output", async () => {
+    const result = await runStructuredPrompt("tool");
     expect(result.error).toBeFalsy();
     expect(result.status).toBe("complete");
     const word = result.output?.word;
     expect(typeof word).toBe("string");
     expect((word as string).toLowerCase()).toContain("banana");
   });
-
-  it.skipIf(!process.env.OPENAI_API_KEY)(
-    "openai: step.prompt runs a tool-using turn then returns structured output",
-    async () => {
-      const result = await runStructuredPrompt("openai", "tool");
-      expect(result.error).toBeFalsy();
-      expect(result.status).toBe("complete");
-      const word = result.output?.word;
-      expect((word as string).toLowerCase()).toContain("banana");
-    }
-  );
-
-  it.skipIf(!process.env.ANTHROPIC_API_KEY)(
-    "anthropic: step.prompt runs a tool-using turn then returns structured output",
-    async () => {
-      const result = await runStructuredPrompt("anthropic", "tool");
-      expect(result.error).toBeFalsy();
-      expect(result.status).toBe("complete");
-      const word = result.output?.word;
-      expect((word as string).toLowerCase()).toContain("banana");
-    }
-  );
 });

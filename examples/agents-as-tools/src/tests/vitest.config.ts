@@ -1,5 +1,5 @@
 import path from "node:path";
-import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import agents from "agents/vite";
 import { stripNodeModulesSourceMapReferences } from "../../../../scripts/vitest/strip-node-modules-source-map-references";
 import { defineConfig } from "vitest/config";
@@ -11,14 +11,12 @@ export default defineConfig({
     stripNodeModulesSourceMapReferences(),
     agents(),
     cloudflareTest({
-      wrangler: {
-        configPath: path.join(testsDir, "wrangler.jsonc")
-      }
+      config: path.join(testsDir, "cloudflare.config.ts")
     })
   ],
   test: {
     name: "agents-as-tools-example",
-    retry: 3,
+    retry: 0,
     include: [path.join(testsDir, "**/*.test.ts")],
     setupFiles: [path.join(testsDir, "setup.ts")],
     testTimeout: 15_000,
@@ -27,7 +25,7 @@ export default defineConfig({
         ssr: {
           // ajv ships its schema files via `require('./*.json')` which
           // vitest can't resolve without an explicit hint. Same fix
-          // packages/ai-chat and examples/assistant tests use.
+          // packages/ai-chat tests use.
           include: ["ajv"]
         }
       }

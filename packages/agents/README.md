@@ -452,7 +452,7 @@ export class ChatAgent extends AIChatAgent<Env> {
   async onChatMessage() {
     const workersai = createWorkersAI({ binding: this.env.AI });
     const result = streamText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
       messages: await convertToModelMessages(this.messages)
     });
 
@@ -538,16 +538,36 @@ const result = await generateText({
 
 ## Configuration
 
-Add your agent to `wrangler.jsonc`:
+Add your agent to `cloudflare.config.ts`:
 
-```jsonc
-{
-  "durable_objects": {
-    "bindings": [{ "name": "MyAgent", "class_name": "MyAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MyAgent"] }]
-}
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-agent",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+// Bindings to this Worker's own classes reference `worker`, not its name, so
+// that they are typed.
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
+
+Projects still on `wrangler.jsonc` can convert with `npx cf migrate`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).
 
 Route requests to your agent:
 

@@ -10,9 +10,9 @@ This page covers what the SDK adds on top of the API. For the binding, the provi
 
 You need:
 
-- An `AI` binding: `"ai": { "binding": "AI" }` in `wrangler.jsonc`.
-- workerd 1.20260924.1 or later, which is where `env.AI.websearch()` arrived. It ships with wrangler 4.141.0 and `@cloudflare/vite-plugin` 1.60.2.
-- AI Gateway credits or a provider key on the gateway, in the account the Worker runs in. That account pays for every search. The `AI` binding always calls Cloudflare, so under `wrangler dev` searches run against, and bill, the account you are logged in to.
+- An `AI` binding: `AI: bindings.ai()` in `cloudflare.config.ts`.
+- workerd 1.20260924.1 or later, which is where `env.AI.websearch()` arrived. Every dev server `cf` runs has it: `@cloudflare/vite-plugin` 2.0, and `wrangler` 4.163.0 or later.
+- AI Gateway credits or a provider key on the gateway, in the account the Worker runs in. That account pays for every search. The `AI` binding always calls Cloudflare, so under `cf dev` searches run against, and bill, the account you are logged in to.
 
 Then add the tool to your harness. Every adapter takes the same options; the TanStack AI adapter also takes `name`, because TanStack AI tools carry their name in the definition.
 
@@ -39,7 +39,7 @@ const result = streamText({
 });
 ```
 
-If you convert UI messages yourself, pass the same tools to `convertToModelMessages(messages, { tools })`. Without them, the AI SDK sends earlier search results back to the model as the full JSON response instead of the trimmed text. `AiSdkHarness` does this for you.
+If you convert UI messages yourself, pass the same tools to `convertToModelMessages(messages, { tools })`. Without them, the AI SDK sends earlier search results back to the model as the full JSON response instead of the trimmed text. Think does this for you.
 
 TanStack AI:
 
@@ -89,6 +89,16 @@ The host gets the full API response, without trimming, as `WebSearchToolOutput`:
 The API has no pagination. The tool description tells the model to search again with a rephrased query when it wants more or different results.
 
 Results are for discovery. To let the model read the pages it finds, add the [`web_fetch` tool](./fetch-the-web.md) beside `web_search`; the `web_search` description tells the model to fetch result URLs with `web_fetch` when it is available.
+
+## In pi's code mode
+
+With pi-durable's code mode installed beside the tool (setup in [Browse the Web](./browse-the-web.md#in-pis-code-mode)), a script calls `tools.web_search({ query, limit })` and gets the results as an object, not the model's text:
+
+```ts
+{ query, items: [{ title, url, description?, lastModifiedDate? }] }
+```
+
+Descriptions are trimmed as they are for the model. A failed search rejects with the model's text. The model's own result is the same text as before. The script's result lists each call it made by its `{ query }` (its `subject`). [Fetch the Web](./fetch-the-web.md#in-pis-code-mode) shows a script that searches, then reads the results.
 
 ## Failures
 

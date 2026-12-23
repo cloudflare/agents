@@ -118,7 +118,7 @@ a terminal error state and `step.prompt()` throws.
 - **The model must support streaming tool calls.** Think streams every turn, so
   `step.prompt()` works only with models that reliably emit a forced tool call
   while streaming. Strong tool-callers (for example OpenAI `gpt-4o-mini`,
-  Anthropic `claude-haiku-4-5`, and Workers AI `@cf/moonshotai/kimi-k2.7-code`) are
+  Anthropic `claude-haiku-4-5`, and Workers AI `@cf/deepseek-ai/deepseek-v4.1-flash-1017`) are
   verified to work. Some models honor a forced `toolChoice` only on
   non-streaming requests and will reply in plain text and stop while streaming —
   for example Workers AI `@cf/meta/llama-3.3-70b-instruct-fp8-fast`. With those
@@ -136,8 +136,9 @@ Object RPC open.
 2. Think runs the submitted turn through the normal submission queue.
 3. When the submission reaches `completed`, `error`, `aborted`, or `skipped`,
    Think records a pending workflow notification.
-4. Think drains the notification outbox with `sendWorkflowEvent()` and Durable
-   Object alarms until delivery succeeds.
+4. Think sends the notification with `sendWorkflowEvent()` at once. A failed
+   send is retried from Durable Object alarms with backoff until it succeeds,
+   for up to twelve hours.
 5. `step.waitForEvent("<name>:wait", ...)` resumes the Workflow.
 6. `step.prompt()` validates the structured output or throws a typed error.
 
@@ -189,7 +190,7 @@ Use `getScheduledTasks()` for recurring prompt submissions or deterministic
 scheduled handlers:
 
 ```typescript
-getScheduledTasks() {
+getScheduledTasks(): ThinkScheduledTasks {
   return {
     dailySummary: {
       schedule: "every day at 09:00",

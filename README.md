@@ -83,19 +83,33 @@ function Counter() {
 
 State changes sync to all connected clients automatically. Call methods like they're local functions.
 
-The agent is a Durable Object, so it needs a binding and a SQLite migration in `wrangler.jsonc`:
+The agent is a Durable Object, so it needs a SQLite-backed export and a binding in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "name": "counter",
-  "main": "server.ts",
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
-  "durable_objects": {
-    "bindings": [{ "name": "CounterAgent", "class_name": "CounterAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CounterAgent"] }]
-}
+```ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "counter",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    CounterAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      CounterAgent: bindings.durableObject({
+        worker,
+        exportName: "CounterAgent"
+      })
+    }
+  }
+});
 ```
 
 ## Features
@@ -131,7 +145,6 @@ The agent is a Durable Object, so it needs a binding and a SQLite migration in `
 | [`@cloudflare/ai-chat`](packages/ai-chat)               | Higher-level AI chat — persistent messages, resumable streaming, tool execution               |
 | [`@cloudflare/think`](packages/think)                   | Opinionated chat agent base — agentic loop, stream resumption, client tools, workspace tools  |
 | [`@cloudflare/codemode`](packages/codemode)             | LLMs write executable code that calls your tools, instead of one tool call at a time          |
-| [`@cloudflare/shell`](packages/shell)                   | Deprecated: use [`@cloudflare/computer`](https://github.com/cloudflare/computer) workspaces   |
 | [`@cloudflare/voice`](packages/voice)                   | Deprecated compatibility wrapper for the `agents/voice` exports                               |
 | [`@cloudflare/worker-bundler`](packages/worker-bundler) | Build and bundle Workers at runtime, for use with the Worker Loader binding                   |
 | [`hono-agents`](packages/hono-agents)                   | Hono middleware for adding agents to Hono apps                                                |
@@ -143,7 +156,7 @@ The agent is a Durable Object, so it needs a binding and a SQLite migration in `
 The [`examples/`](examples) directory has 30+ self-contained demos. A non-exhaustive tour:
 
 - **Showcase** — [`playground/`](examples/playground) is the kitchen-sink app: state, callable methods, scheduling, chat, tools, MCP, workflows, email, voice — all in one UI
-- **Chat & assistants** — [`assistant/`](examples/assistant), [`agents-as-tools/`](examples/agents-as-tools), [`agent-skills/`](examples/agent-skills), [`workspace-chat/`](examples/workspace-chat), [`resumable-stream-chat/`](examples/resumable-stream-chat), [`structured-input/`](examples/structured-input), [`dynamic-tools/`](examples/dynamic-tools), [`multi-ai-chat/`](examples/multi-ai-chat), [`context-overflow-recovery/`](examples/context-overflow-recovery)
+- **Chat & assistants** — [`agents-as-tools/`](examples/agents-as-tools), [`computer-skills/`](examples/computer-skills), [`r2-skills/`](examples/r2-skills), [`workspace-chat/`](examples/workspace-chat), [`resumable-stream-chat/`](examples/resumable-stream-chat), [`structured-input/`](examples/structured-input), [`dynamic-tools/`](examples/dynamic-tools), [`multi-ai-chat/`](examples/multi-ai-chat), [`context-overflow-recovery/`](examples/context-overflow-recovery)
 - **MCP** — [`mcp/`](examples/mcp), [`mcp-client/`](examples/mcp-client), [`mcp-server/`](examples/mcp-server), [`mcp-worker/`](examples/mcp-worker), [`mcp-worker-authenticated/`](examples/mcp-worker-authenticated), [`mcp-elicitation-mrtr/`](examples/mcp-elicitation-mrtr), [`mcp-elicitation/`](examples/mcp-elicitation), [`mcp-rpc-transport/`](examples/mcp-rpc-transport), [`webmcp/`](examples/webmcp), [`webmcp-react/`](examples/webmcp-react)
 - **Code Mode & sandboxes** — [`codemode/`](examples/codemode), [`codemode-mcp/`](examples/codemode-mcp), [`codemode-mcp-openapi/`](examples/codemode-mcp-openapi), [`dynamic-workers/`](examples/dynamic-workers), [`dynamic-workers-playground/`](examples/dynamic-workers-playground), [`worker-bundler-playground/`](examples/worker-bundler-playground)
 - **Voice** — [`voice-agent/`](examples/voice-agent) is the unified voice pipeline example with Workers AI, AssemblyAI, Telnyx, and ElevenLabs STT; [`voice-input/`](examples/voice-input) covers dictation; [`telnyx-voice-agent/`](examples/telnyx-voice-agent) covers phone transport; [`elevenlabs-starter/`](examples/elevenlabs-starter) covers broader ElevenLabs media APIs
@@ -151,7 +164,7 @@ The [`examples/`](examples) directory has 30+ self-contained demos. A non-exhaus
 - **Auth, payments, comms** — [`auth-agent/`](examples/auth-agent), [`cross-domain/`](examples/cross-domain), [`x402/`](examples/x402), [`x402-mcp/`](examples/x402-mcp), [`email-agent/`](examples/email-agent), [`github-webhook/`](examples/github-webhook), [`push-notifications/`](examples/push-notifications)
 - **Game & misc** — [`tictactoe/`](examples/tictactoe), [`ai-chat/`](examples/ai-chat)
 
-Examples using the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/) live in [`openai-sdk/`](openai-sdk). Work-in-progress experiments live in [`experimental/`](experimental) (no stability guarantees).
+Examples using the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/) live in [`openai-sdk/`](openai-sdk).
 
 Run any example locally:
 
@@ -166,7 +179,6 @@ npm start
 - [`docs/`](docs) directory in this repo (synced upstream)
 - [Anthropic Patterns guide](guides/anthropic-patterns) — sequential, routing, parallel, orchestrator, evaluator
 - [Human-in-the-Loop guide](guides/human-in-the-loop) — approval workflows with pause/resume
-- [`design/`](design) — architecture and design decision records (chat API, sub-agents, agent tools, workspace, voice, browser tools, retries, and more)
 
 ## Repository Structure
 
@@ -176,17 +188,14 @@ npm start
 | [`packages/ai-chat/`](packages/ai-chat)               | AI chat layer                                            |
 | [`packages/think/`](packages/think)                   | Opinionated chat agent base                              |
 | [`packages/codemode/`](packages/codemode)             | Code Mode                                                |
-| [`packages/shell/`](packages/shell)                   | Deprecated sandboxed execution + filesystem              |
 | [`packages/voice/`](packages/voice)                   | Deprecated Voice compatibility wrapper                   |
 | [`packages/worker-bundler/`](packages/worker-bundler) | Runtime Workers bundler                                  |
 | [`packages/hono-agents/`](packages/hono-agents)       | Hono integration                                         |
 | [`examples/`](examples)                               | Self-contained demo apps                                 |
-| [`experimental/`](experimental)                       | Work-in-progress experiments (not published)             |
 | [`openai-sdk/`](openai-sdk)                           | Examples using the OpenAI Agents SDK                     |
 | [`guides/`](guides)                                   | In-depth pattern tutorials                               |
 | [`docs/`](docs)                                       | Markdown docs synced to developers.cloudflare.com        |
 | [`site/`](site)                                       | Deployed websites (agents.cloudflare.com, AI playground) |
-| [`design/`](design)                                   | Architecture and design decision records                 |
 | [`scripts/`](scripts)                                 | Repo-wide tooling                                        |
 
 ## Development
@@ -197,7 +206,7 @@ Node 24+ required. pnpm workspaces with [Nx](https://nx.dev) for task orchestrat
 pnpm install                 # install all workspaces
 pnpm run build               # build all packages (Nx, cached, dependency-ordered)
 pnpm run check               # sherif + export checks + oxfmt + oxlint + typecheck
-pnpm run test                # vitest + vitest-pool-workers (Workers runtime)
+pnpm run test                # vitest + @cloudflare/vitest-plugin (Workers runtime)
 pnpm run test:react          # Playwright-based React hook tests
 pnpm exec nx affected -t build # build only what changed
 pnpm exec nx affected -t test  # test only what changed
@@ -209,7 +218,7 @@ Changes to `packages/` need a changeset:
 pnpm exec changeset
 ```
 
-See [`AGENTS.md`](AGENTS.md) for deeper contributor guidance.
+See [`AGENTS.md`](AGENTS.md) for the rules coding agents follow here.
 
 ## Contributing
 

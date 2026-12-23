@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { UIMessage as ChatMessage } from "ai";
 import { connectChatWS } from "./test-utils";
 import { getAgentByName } from "agents";
@@ -8,7 +8,6 @@ describe("Message Sanitization", () => {
   it("strips OpenAI itemId from persisted messages", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -58,7 +57,6 @@ describe("Message Sanitization", () => {
   it("strips reasoningEncryptedContent from persisted messages", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -97,7 +95,6 @@ describe("Message Sanitization", () => {
   it("removes empty reasoning parts from persisted messages", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -136,7 +133,6 @@ describe("Message Sanitization", () => {
   it("preserves Anthropic redacted_thinking blocks with empty text", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -200,7 +196,6 @@ describe("Message Sanitization", () => {
   it("removes empty OpenAI reasoning placeholders after stripping metadata", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -246,7 +241,6 @@ describe("Message Sanitization", () => {
   it("strips callProviderMetadata from tool parts", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -287,7 +281,6 @@ describe("Message Sanitization", () => {
   it("preserves messages without OpenAI metadata unchanged", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -326,7 +319,6 @@ describe("Message Sanitization", () => {
   it("truncates large strings in provider-executed tool input and output", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -394,7 +386,6 @@ describe("Message Sanitization", () => {
   it("truncation is idempotent — re-persisting does not change the message", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -430,7 +421,6 @@ describe("Message Sanitization", () => {
   it("does not truncate tool payloads when providerExecuted is absent", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -455,7 +445,6 @@ describe("Message Sanitization", () => {
     const toolPart = persisted[0].parts[0] as Record<string, unknown>;
 
     // User-defined tool output should NOT be truncated by the provider stripping
-    // (it may still be compacted by _enforceRowSizeLimit at 1.8MB, but not here)
     expect(toolPart.output).toBe(longOutput);
 
     ws.close(1000);
@@ -464,7 +453,6 @@ describe("Message Sanitization", () => {
   it("preserves Anthropic web_search encryptedContent for multi-turn replay", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -518,7 +506,6 @@ describe("Message Sanitization", () => {
   it("preserves opaque encrypted fields while truncating other provider payload strings", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -564,7 +551,6 @@ describe("Message Sanitization", () => {
   it("preserves web_fetch payloads and nested encryptedIndex fields", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -642,7 +628,6 @@ describe("Message Sanitization", () => {
   it("calls user-overridable sanitizeMessageForPersistence hook", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.CustomSanitizeAgent, room);
 
@@ -681,10 +666,55 @@ describe("Message Sanitization", () => {
     ws.close(1000);
   });
 
+  it("runs the hook on a tool result a tab sends, before it is stored or sent to tabs", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);
+    const updates: Array<{ message?: ChatMessage }> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(event.data as string) as {
+        type?: string;
+        message?: ChatMessage;
+      };
+      if (frame.type === "cf_agent_message_updated") updates.push(frame);
+    });
+    const agentStub = await getAgentByName(env.CustomSanitizeAgent, room);
+    await agentStub.persistMessages([
+      {
+        id: "msg-call",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-myTool",
+            toolCallId: "call_answer",
+            state: "input-available",
+            input: { query: "test" }
+          }
+        ] as ChatMessage["parts"]
+      }
+    ]);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_tool_result",
+        toolCallId: "call_answer",
+        toolName: "myTool",
+        output: { content: "sensitive data", metadata: "keep" },
+        autoContinue: false
+      })
+    );
+    // The tabs are sent the answered message, redacted.
+    await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0));
+    const persisted = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    const output = (persisted[0].parts[0] as { output?: { content?: string } })
+      .output;
+    expect(output?.content).toBe("[custom-redacted]");
+    expect(JSON.stringify(updates)).not.toContain("sensitive data");
+    expect(JSON.stringify(updates)).toContain("[custom-redacted]");
+    ws.close(1000);
+  });
+
   it("user hook runs after built-in sanitization", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.CustomSanitizeAgent, room);
 

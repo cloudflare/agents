@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { stableHash } from "../action-ledger";
+import { describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
+import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
 
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
@@ -151,15 +153,15 @@ describe("Think — beforeTurn hook", () => {
     const agent = await freshAgent("gateway-cf");
     const gateway = { id: "clutch", metadata: { role: "support", siteId: 7 } };
     const { models, calls } = await agent.resolveModelGatewayForTest(
-      "@cf/meta/llama-3.1-8b-instruct",
+      "@cf/qwen/qwen3.8-27b",
       gateway
     );
 
-    expect(models).toEqual(["@cf/meta/llama-3.1-8b-instruct"]);
+    expect(models).toEqual(["@cf/qwen/qwen3.8-27b"]);
     expect(calls).toEqual([
       {
         kind: "run",
-        model: "@cf/meta/llama-3.1-8b-instruct",
+        model: "@cf/qwen/qwen3.8-27b",
         gateway
       }
     ]);
@@ -185,11 +187,11 @@ describe("Think — beforeTurn hook", () => {
   it("keeps the default gateway when getGateway returns undefined", async () => {
     const agent = await freshAgent("gateway-default");
     const cf = await agent.resolveModelGatewayForTest(
-      "@cf/meta/llama-3.1-8b-instruct",
+      "@cf/qwen/qwen3.8-27b",
       null
     );
     expect(cf.calls).toEqual([
-      { kind: "run", model: "@cf/meta/llama-3.1-8b-instruct", gateway: null }
+      { kind: "run", model: "@cf/qwen/qwen3.8-27b", gateway: null }
     ]);
 
     const catalog = await (
@@ -237,10 +239,17 @@ describe("Think — beforeTurn hook", () => {
   it("explains a missing AI binding for a valid string model id", async () => {
     const agent = await freshAgent("resolve-missing-binding");
     const message = await agent.resolveModelErrorForTest(
-      "@cf/meta/llama-3.1-8b-instruct"
+      "@cf/qwen/qwen3.8-27b"
     );
     expect(message).toContain('Workers AI binding named "AI"');
     expect(message).toContain("getAIBinding()");
+  });
+
+  it("resolves the model getModel() returns when called with no argument", async () => {
+    const agent = await freshAgent("resolve-default");
+    const [bare, given] = await agent.resolveModelDefaultsToGetModelForTest();
+    expect(bare).toBe(given);
+    expect(bare).toEqual(expect.any(String));
   });
 
   it("returns a LanguageModel object unchanged", async () => {
@@ -254,12 +263,10 @@ describe("Think — beforeTurn hook", () => {
       const agent = await freshAgent(`resolve-hook-${hook}`);
       const { models, calls } = await agent.runTurnWithStringModelForTest(
         hook,
-        "@cf/meta/llama-3.1-8b-instruct"
+        "@cf/qwen/qwen3.8-27b"
       );
-      expect(models).toContain("@cf/meta/llama-3.1-8b-instruct");
-      expect(calls.map((call) => call.model)).toContain(
-        "@cf/meta/llama-3.1-8b-instruct"
-      );
+      expect(models).toContain("@cf/qwen/qwen3.8-27b");
+      expect(calls.map((call) => call.model)).toContain("@cf/qwen/qwen3.8-27b");
     }
   );
 
@@ -378,6 +385,127 @@ describe("Think — beforeStep hook", () => {
     expect(log[0].text).toBe("Async override applied");
   });
 
+  it("sends a step's structured system message", async () => {
+    const agent = await freshToolAgent("hook-bs-system");
+    await agent.setStepSystemForTest("Answer in JSON");
+    await agent.testChat("call echo");
+    const [first] = await agent.getToolPrompts();
+    expect(first).toContain("Answer in JSON");
+  });
+
+  it("sends a rewritten turn's tool result when the tool changed the context", async () => {
+    const agent = await getAgentByName(
+      env.ThinkRewriteContextTestAgent,
+      `hook-bt-rewrite-ctx-${crypto.randomUUID()}`
+    );
+    await agent.rewriteTurnMessagesForTest();
+    await agent.testChat("the original ask");
+    const prompts = await agent.getToolPrompts();
+    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    // The call after the tool has its result, not only the rewritten ask.
+    expect(prompts[1]).toContain("the rewritten ask");
+    expect(prompts[1]).toContain("echo-written:");
+  });
+
+  it("keeps reasoning stored earlier when a continuation that hides reasoning fails", async () => {
+    const agent = await getAgentByName(
+      env.ThinkRewriteContextTestAgent,
+      `hook-hidden-reasoning-cont-${crypto.randomUUID()}`
+    );
+    await agent.useReasoningModelForTest();
+    await agent.testChat("think, then echo");
+    expect(JSON.stringify(await agent.getMessages())).toContain(
+      "signed-thought"
+    );
+    await agent.stopSendingReasoningForTest();
+    await agent.failAfterReasoningForTest();
+    await agent.continueForTest();
+    expect(JSON.stringify(await agent.getMessages())).toContain(
+      "signed-thought"
+    );
+  });
+
+  it("stores no unsent reasoning for a turn that fails after it", async () => {
+    const agent = await getAgentByName(
+      env.ThinkRewriteContextTestAgent,
+      `hook-hidden-reasoning-fail-${crypto.randomUUID()}`
+    );
+    await agent.hideReasoningForTest();
+    await agent.failAfterReasoningForTest();
+    await agent.testChat("think, then echo, then fail");
+    const messages = (await agent.getMessages()) as UIMessage[];
+    // The reply up to the failure is kept, the tool's result in it...
+    const reply = messages.find((m) => m.role === "assistant");
+    expect(JSON.stringify(reply?.parts)).toContain("echo-written:");
+    // ...without the reasoning the turn never sent.
+    expect(JSON.stringify(messages)).not.toContain("signed-thought");
+  });
+
+  it("keeps unsent reasoning for the turn's next model call", async () => {
+    const agent = await getAgentByName(
+      env.ThinkRewriteContextTestAgent,
+      `hook-hidden-reasoning-${crypto.randomUUID()}`
+    );
+    await agent.hideReasoningForTest();
+    const result = await agent.testChat("think, then echo");
+    expect(result.done).toBe(true);
+    // The client stream has none of it...
+    expect(JSON.stringify(result.events)).not.toContain("signed-thought");
+    // ...but the call after the tool sends it back, as a provider's signed
+    // reasoning must be.
+    const prompts = await agent.getReasoningPrompts();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("signed-thought");
+    // With the provider's signature on it.
+    expect(prompts[1]).toContain("sig-r1");
+  });
+
+  it("sends a continued rewritten turn's earlier tool call once", async () => {
+    const agent = await getAgentByName(
+      env.ThinkRewriteContextTestAgent,
+      `hook-bt-rewrite-cont-${crypto.randomUUID()}`
+    );
+    await agent.lookupOnContinueForTest();
+    await agent.testChat("the first ask");
+    await agent.rewriteKeepingHistoryForTest();
+    await agent.continueForTest();
+    const prompts = await agent.getLookupPrompts();
+    // echo, its answer; then the continuation's lookup call, and the call
+    // after lookup.
+    expect(prompts).toHaveLength(4);
+    const count = (prompt: string) => prompt.split('"tc-echo-1"').length - 1;
+    // The echo call and its result, once each.
+    expect(count(prompts[2])).toBe(2);
+    expect(count(prompts[3])).toBe(2);
+  });
+
+  it("keeps the messages beforeTurn rewrote for every model call of the turn", async () => {
+    const agent = await freshToolAgent("hook-bt-rewrite");
+    await agent.rewriteTurnMessagesForTest();
+    await agent.testChat("the original ask");
+    const prompts = await agent.getToolPrompts();
+    // The tool call, then the answer after its result.
+    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    for (const prompt of prompts) {
+      expect(prompt).toContain("the rewritten ask");
+      expect(prompt).not.toContain("the original ask");
+    }
+    // The second call has the tool's result too.
+    expect(prompts[1]).toContain("echo");
+  });
+
+  it("ends a step that ran a tool before the next step's beforeStep", async () => {
+    const agent = await freshToolAgent("hook-bs-order");
+    await agent.testChat("Run a tool");
+    // Step 0 called a tool; it ends (with its call) before step 1 starts.
+    expect(await agent.getStepHookOrderForTest()).toEqual([
+      "before:0",
+      "end:1",
+      "before:1",
+      "end:0"
+    ]);
+  });
+
   it("fires once per step across a tool-call loop with growing previous-step state", async () => {
     // Regression: beforeStep must fire for every model step in the
     // agentic loop, and `ctx.steps` / `ctx.stepNumber` must reflect the
@@ -440,6 +568,103 @@ describe("Think — onStepEnd hook", () => {
     const toolStep = log.find((s) => s.toolCallCount > 0);
     expect(toolStep).toBeDefined();
     expect(toolStep!.toolResultCount).toBeGreaterThan(0);
+  });
+});
+
+// ── What the hooks are handed (docs/think/lifecycle-hooks.md) ───
+
+describe("Think — the hooks' contexts are the AI SDK's records", () => {
+  type Shapes = {
+    hookShapesForTest(): Promise<{
+      before: Array<{
+        type: unknown;
+        stepNumber: unknown;
+        messageRoles: string[];
+        abortSignal: boolean;
+      }>;
+      after: Array<{
+        stepNumber: unknown;
+        messageRoles: string[];
+        error: string | null;
+      }>;
+      steps: Array<{
+        sources: boolean;
+        files: boolean;
+        warnings: boolean;
+        providerMetadata: boolean;
+        responseId: boolean;
+      }>;
+    }>;
+    echoThrowsForTest(what?: "error" | "object"): Promise<void>;
+    echoTwiceForTest(): Promise<void>;
+  };
+
+  it("beforeToolCall and afterToolCall get the call's step, the messages at tool execution time and the turn's abort signal", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-tool");
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.before[0]).toEqual({
+      type: "tool-call",
+      stepNumber: 0,
+      // The request of the step that made the call.
+      messageRoles: ["user"],
+      abortSignal: true
+    });
+    expect(shapes.after[0]).toMatchObject({
+      stepNumber: 0,
+      messageRoles: ["user"],
+      error: null
+    });
+  });
+
+  it("a call in a later step gets the turn's earlier steps in its messages, as in 0.24", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-second-step");
+    await (agent as unknown as Shapes).echoTwiceForTest();
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    // Step two's request: the user message, then step one's call and result.
+    const sent = ["user", "assistant", "tool"];
+    expect(shapes.before.map((before) => before.messageRoles)).toEqual([
+      ["user"],
+      sent
+    ]);
+    expect(shapes.after.map((after) => after.messageRoles)).toEqual([
+      ["user"],
+      sent
+    ]);
+  });
+
+  it("afterToolCall's error is what execute threw, not its text", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-error");
+    await (agent as unknown as Shapes).echoThrowsForTest();
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.after[0].error).toBe("TypeError: echo broke");
+  });
+
+  it("afterToolCall's error is the value execute threw when it is not an Error", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-thrown-object");
+    await (agent as unknown as Shapes).echoThrowsForTest("object");
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.after[0].error).toBe('object: {"code":"OUT_OF_STOCK"}');
+  });
+
+  it("onStepEnd gets the whole step record: sources, files, warnings, provider metadata, the response", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-step");
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.steps.length).toBeGreaterThan(0);
+    for (const step of shapes.steps) {
+      // `for (const source of ctx.sources)` is the docs' own example.
+      expect(step).toEqual({
+        sources: true,
+        files: true,
+        warnings: true,
+        providerMetadata: true,
+        responseId: true
+      });
+    }
   });
 });
 
@@ -629,52 +854,261 @@ describe("Think — actions compile into guarded tools", () => {
     });
   });
 
-  it("records and replays settled action ledger rows", async () => {
+  // The ledger through turns, as an app reaches it: each turn, on a cleared
+  // conversation, has the model call the echo action once (call `tc1`).
+  async function ledgerTurn(
+    agent: Awaited<ReturnType<typeof freshToolAgent>>
+  ): Promise<unknown> {
+    await agent.clearMessages();
+    const before = (await agent.getAfterToolCallLog()).length;
+    await agent.testChat("call echo action");
+    const after = await agent.getAfterToolCallLog();
+    expect(after.length).toBe(before + 1);
+    const last = after[after.length - 1]?.outputJson;
+    return last === undefined ? undefined : JSON.parse(last);
+  }
+
+  it("replays a settled action on a later turn without running it again", async () => {
     const agent = await freshToolAgent(
-      `action-ledger-replay-${crypto.randomUUID()}`
+      `action-ledger-turn-replay-${crypto.randomUUID()}`
     );
     await agent.useEchoActionForTest("ledger-key");
-    await agent.setActionIdempotencyKey("replay-key");
+    await agent.setActionIdempotencyKey("turn-replay");
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-replay", status: "settled" }
+    ]);
+  });
 
-    await expect(agent.executeEchoActionToolForTest()).resolves.toBe(
-      "action echo: hello"
+  it("replays a void action as void on a later turn", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-void-${crypto.randomUUID()}`
     );
+    await agent.useEchoActionForTest("ledger-void");
+    expect(await ledgerTurn(agent)).toBeUndefined();
+    expect(await ledgerTurn(agent)).toBeUndefined();
     expect((await agent.getActionProbe()).count).toBe(1);
     expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
       {
-        key: "action:echo:replay-key",
-        action_name: "echo",
-        status: "settled"
+        status: "settled",
+        result_json: JSON.stringify({ valuePresent: false })
       }
     ]);
+  });
 
-    await expect(agent.executeEchoActionToolForTest()).resolves.toBe(
-      "action echo: hello"
+  it("replays a capped output on a later turn as it was first answered", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-oversize-${crypto.randomUUID()}`
     );
+    await agent.useEchoActionForTest("ledger-oversize-output");
+    await agent.setActionIdempotencyKey("turn-oversize");
+    const first = (await ledgerTurn(agent)) as string;
+    expect(first.length).toBeLessThan(25_000);
+    expect(first).toContain("[truncated");
+    expect(await ledgerTurn(agent)).toBe(first);
     expect((await agent.getActionProbe()).count).toBe(1);
   });
 
-  it("returns a programming error for action ledger key/input conflicts", async () => {
+  it("answers a key conflict on a turn whose input differs from the settled row", async () => {
     const agent = await freshToolAgent(
-      `action-ledger-conflict-${crypto.randomUUID()}`
+      `action-ledger-turn-conflict-${crypto.randomUUID()}`
     );
     await agent.useEchoActionForTest("ledger-key");
-    await agent.setActionIdempotencyKey("conflict-key");
-
-    await expect(agent.executeEchoActionToolForTest()).resolves.toBe(
-      "action echo: hello"
-    );
-    await expect(
-      agent.executeEchoActionToolForTest("different")
-    ).resolves.toEqual({
+    await agent.setActionIdempotencyKey("turn-conflict");
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-conflict",
+      status: "settled",
+      input: { message: "different" },
+      output: "action echo: different"
+    });
+    expect(await ledgerTurn(agent)).toEqual({
       error: {
         name: "ActionKeyConflict",
         message:
-          'Idempotency key "action:echo:conflict-key" for action "echo" was reused with different input. This is a programming error; do not retry.'
+          'Idempotency key "action:echo:turn-conflict" for action "echo" was reused with different input. This is a programming error; do not retry.'
       }
     });
+    expect((await agent.getActionProbe()).count).toBe(0);
+  });
 
+  it("reclaims a stale pending row on a turn once its lease has passed, and runs it once", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-reclaim-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-key");
+    await agent.setActionIdempotencyKey("turn-reclaim");
+    await agent.setActionLedgerPendingRetryLeaseForTest(50);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-reclaim",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
     expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-reclaim", status: "settled" }
+    ]);
+  });
+
+  it("leaves a stale pending row alone on a turn when the lease is off or the key is a fallback", async () => {
+    const off = await freshToolAgent(
+      `action-ledger-turn-lease-off-${crypto.randomUUID()}`
+    );
+    await off.useEchoActionForTest("ledger-key");
+    await off.setActionIdempotencyKey("turn-lease-off");
+    await off.setActionLedgerPendingRetryLeaseForTest(false);
+    await off.insertActionLedgerRowForTest({
+      key: "action:echo:turn-lease-off",
+      status: "pending",
+      updatedAt: Date.now() - 60_000
+    });
+    expect(await ledgerTurn(off)).toMatchObject({
+      error: { name: "ActionPendingError" }
+    });
+    expect((await off.getActionProbe()).count).toBe(0);
+
+    // No idempotency key: the row is keyed by the call, never reclaimed.
+    const fallback = await freshToolAgent(
+      `action-ledger-turn-fallback-${crypto.randomUUID()}`
+    );
+    await fallback.useEchoActionForTest("default");
+    await fallback.setActionLedgerPendingRetryLeaseForTest(50);
+    await fallback.insertActionLedgerRowForTest({
+      key: "tool:tc1",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    expect(await ledgerTurn(fallback)).toMatchObject({
+      error: { name: "ActionPendingError" }
+    });
+    expect((await fallback.getActionProbe()).count).toBe(0);
+  });
+
+  it("runs a failed action again on a later turn, from a fresh or a reclaimed row", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-throw-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-throw");
+    await agent.setActionIdempotencyKey("turn-throw");
+    await agent.setActionLedgerPendingRetryLeaseForTest(50);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-throw",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    const failed = {
+      error: { name: "Error", message: "ledger action failed" }
+    };
+    expect(await ledgerTurn(agent)).toEqual(failed);
+    expect(await ledgerTurn(agent)).toEqual(failed);
+    expect((await agent.getActionProbe()).count).toBe(2);
+    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
+  });
+
+  it("keeps no row for an action whose result cannot be stored, on a turn", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-symbol-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-symbol-output");
+    await agent.setActionIdempotencyKey("turn-symbol");
+    await agent.testChat("call echo action");
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
+  });
+
+  it("runs a ledgered action with the connection of the tab whose turn called it", async () => {
+    const room = `action-ledger-turn-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.useEchoActionForTest("ledger-key");
+    await agent.setActionIdempotencyKey("turn-connection");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo action");
+    await done;
+    const { ran, open } = await agent.actionConnectionForTest();
+    expect(open).toHaveLength(1);
+    expect(ran).toBe(open[0]);
+    await closeWS(ws);
+  });
+
+  it("runs a keyed action once when a turn's step calls it twice", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-twice-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-twice");
+    await agent.setActionDelayForTest(50);
+    await agent.setEchoCallsForTest(2);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    expect(outputs).toEqual(["action echo: hello", "action echo: hello"]);
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-twice", status: "settled" }
+    ]);
+  });
+
+  it("answers a key conflict to a turn's second call with another input while the first still runs", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-running-conflict-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-running-conflict");
+    await agent.setActionDelayForTest(50);
+    await agent.setEchoInputsForTest(["hello", "different"]);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    // One step, both calls at once: the first runs, the second is answered
+    // the conflict, not the first one's value.
+    expect(outputs).toContainEqual("action echo: hello");
+    expect(outputs).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ name: "ActionKeyConflict" })
+      })
+    );
+    expect(outputs).toHaveLength(2);
+    expect((await agent.getActionProbe()).count).toBe(1);
+  });
+
+  it("runs a stale pending row once when a turn's step reclaims it twice at once", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-reclaim-twice-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-reclaim-twice");
+    await agent.setActionDelayForTest(50);
+    await agent.setActionLedgerPendingRetryLeaseForTest(50);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-reclaim-twice",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    await agent.setEchoCallsForTest(2);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    expect(outputs).toEqual(["action echo: hello", "action echo: hello"]);
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-reclaim-twice", status: "settled" }
+    ]);
+  });
+
+  it("hashes action input by value: key order is ignored, dates are told apart", () => {
+    expect(stableHash({ a: 1, b: { c: 2, d: 3 } })).toBe(
+      stableHash({ b: { d: 3, c: 2 }, a: 1 })
+    );
+    expect(stableHash({ at: new Date(1) })).not.toBe(
+      stableHash({ at: new Date(2) })
+    );
   });
 
   it("does not execute when the action ledger has an unknown pending row", async () => {
@@ -701,223 +1135,58 @@ describe("Think — actions compile into guarded tools", () => {
     });
   });
 
-  it("reclaims a stale explicit-key pending row and settles it", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-reclaim-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-key");
-    await agent.setActionIdempotencyKey("pending-key");
-    await agent.setActionLedgerPendingRetryLeaseForTest(50);
-    const stale = Date.now() - 1_000;
-    await agent.insertActionLedgerRowForTest({
-      key: "action:echo:pending-key",
-      status: "pending",
-      updatedAt: stale
+  it("sweeps expired ledger rows at start: an expired key runs again, a fresh row stays", async () => {
+    const name = `action-ledger-start-sweep-${crypto.randomUUID()}`;
+    const agent = () => freshToolAgent(name);
+    await (
+      await agent()
+    ).keepLedgerActionAcrossResetsForTest({
+      key: "sweep-key",
+      // Far wider than the test takes, so the fresh row is not old yet.
+      retention: { settledMs: 30_000, pendingMs: 30_000, maxSweepRows: 10 }
     });
-
-    await expect(agent.executeEchoActionToolForTest()).resolves.toBe(
-      "action echo: hello"
-    );
-
-    expect((await agent.getActionProbe()).count).toBe(1);
-    const rows = await agent.listActionLedgerRowsForTest();
-    expect(rows).toMatchObject([
-      { key: "action:echo:pending-key", status: "settled" }
-    ]);
-    // Reclaim refreshes the lease timestamp before settling.
-    expect(rows[0]!.updated_at).toBeGreaterThan(stale);
-  });
-
-  it("does not reclaim a stale fallback-key pending row", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-fallback-${crypto.randomUUID()}`
-    );
-    // "default" mode declares no idempotencyKey, so the ledger key falls back
-    // to `tool:${toolCallId}` — never eligible for stale reclaim.
-    await agent.useEchoActionForTest("default");
-    await agent.setActionLedgerPendingRetryLeaseForTest(50);
-    await agent.insertActionLedgerRowForTest({
-      key: "tool:tc-direct",
-      status: "pending",
-      updatedAt: Date.now() - 1_000
-    });
-
-    await expect(agent.executeEchoActionToolForTest()).resolves.toEqual({
-      error: {
-        name: "ActionPendingError",
-        message:
-          "A prior attempt of this action is in an unknown state; not re-executed. Manual reconciliation may be required."
-      }
-    });
-    expect((await agent.getActionProbe()).count).toBe(0);
-  });
-
-  it("does not reclaim a stale explicit pending row when the lease is disabled", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-lease-off-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-key");
-    await agent.setActionIdempotencyKey("pending-key");
-    await agent.setActionLedgerPendingRetryLeaseForTest(false);
-    await agent.insertActionLedgerRowForTest({
-      key: "action:echo:pending-key",
-      status: "pending",
-      updatedAt: Date.now() - 1_000
-    });
-
-    await expect(agent.executeEchoActionToolForTest()).resolves.toEqual({
-      error: {
-        name: "ActionPendingError",
-        message:
-          "A prior attempt of this action is in an unknown state; not re-executed. Manual reconciliation may be required."
-      }
-    });
-    expect((await agent.getActionProbe()).count).toBe(0);
-  });
-
-  it("releases the row when a reclaimed execution throws", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-reclaim-throw-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-throw");
-    await agent.setActionIdempotencyKey("throw-key");
-    await agent.setActionLedgerPendingRetryLeaseForTest(50);
-    await agent.insertActionLedgerRowForTest({
-      key: "action:echo:throw-key",
-      status: "pending",
-      updatedAt: Date.now() - 1_000
-    });
-
-    await expect(agent.executeEchoActionToolForTest()).resolves.toEqual({
-      error: { name: "Error", message: "ledger action failed" }
-    });
-    expect((await agent.getActionProbe()).count).toBe(1);
-    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
-
-    // The released row lets a later attempt run again.
-    await expect(agent.executeEchoActionToolForTest()).resolves.toEqual({
-      error: { name: "Error", message: "ledger action failed" }
-    });
-    expect((await agent.getActionProbe()).count).toBe(2);
-    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
-  });
-
-  it("executes once when a stale reclaim races itself in one isolate", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-reclaim-coalesce-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-slow");
-    await agent.setActionIdempotencyKey("coalesce-key");
-    await agent.setActionDelayForTest(50);
-    await agent.setActionLedgerPendingRetryLeaseForTest(50);
-    await agent.insertActionLedgerRowForTest({
-      key: "action:echo:coalesce-key",
-      status: "pending",
-      updatedAt: Date.now() - 1_000
-    });
-
-    await expect(agent.executeEchoActionToolParallelForTest()).resolves.toEqual(
-      ["action echo: hello", "action echo: hello"]
-    );
-
-    expect((await agent.getActionProbe()).count).toBe(1);
-    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
-      { key: "action:echo:coalesce-key", status: "settled" }
-    ]);
-  });
-
-  it("releases action ledger keys after execution failure", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-release-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-throw");
-    await agent.setActionIdempotencyKey("throw-key");
-
-    await expect(agent.executeEchoActionToolForTest()).resolves.toEqual({
-      error: { name: "Error", message: "ledger action failed" }
-    });
-    await expect(agent.executeEchoActionToolForTest()).resolves.toEqual({
-      error: { name: "Error", message: "ledger action failed" }
-    });
-
-    expect((await agent.getActionProbe()).count).toBe(2);
-    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
-  });
-
-  it("coalesces same-isolate duplicate action ledger executions", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-coalesce-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-slow");
-    await agent.setActionIdempotencyKey("coalesce-key");
-    await agent.setActionDelayForTest(50);
-
-    await expect(agent.executeEchoActionToolParallelForTest()).resolves.toEqual(
-      ["action echo: hello", "action echo: hello"]
-    );
-
-    expect((await agent.getActionProbe()).count).toBe(1);
-    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
-      {
-        key: "action:echo:coalesce-key",
-        status: "settled"
-      }
-    ]);
-  });
-
-  it("releases action ledger rows when result serialization fails", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-serialize-failure-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-symbol-output");
-    await agent.setActionIdempotencyKey("symbol-key");
-
-    const output = await agent.executeEchoActionToolForTest();
-
-    expect(output).toEqual({ type: "symbol" });
-    expect((await agent.getActionProbe()).count).toBe(1);
-    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
-  });
-
-  it("sweeps expired action ledger rows without deleting fresh rows", async () => {
-    const agent = await freshToolAgent(
-      `action-ledger-sweep-${crypto.randomUUID()}`
-    );
-    await agent.useEchoActionForTest("ledger-key");
-    await agent.setActionLedgerRetentionForTest({
-      settledMs: 10,
-      pendingMs: 10,
-      maxSweepRows: 10
-    });
-    const old = Date.now() - 1_000;
-    await agent.insertActionLedgerRowForTest({
-      key: "action:echo:old-settled",
+    const old = Date.now() - 60_000;
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
+      key: "action:echo:sweep-key",
       status: "settled",
-      output: "old",
+      output: "swept away",
       updatedAt: old
     });
-    await agent.insertActionLedgerRowForTest({
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
       key: "action:echo:old-pending",
       status: "pending",
       updatedAt: old
     });
-    await agent.insertActionLedgerRowForTest({
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
       key: "action:echo:fresh-settled",
       status: "settled",
       output: "fresh"
     });
-
-    await expect(agent.sweepActionLedgerForTest()).resolves.toEqual({
-      settled: 1,
-      pending: 1
-    });
-
-    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
-      {
-        key: "action:echo:fresh-settled",
-        status: "settled"
+    const swept: Array<{ settled: number; pending: number }> = [];
+    const unsubscribe = subscribe("message", (event) => {
+      if (event.type === "action:ledger:swept" && event.name === name) {
+        swept.push(event.payload as { settled: number; pending: number });
       }
-    ]);
+    });
+    try {
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      // The next start sweeps the two expired rows, and keeps the fresh one.
+      expect(await (await agent()).listActionLedgerRowsForTest()).toMatchObject(
+        [{ key: "action:echo:fresh-settled", status: "settled" }]
+      );
+      expect(swept).toContainEqual({ settled: 1, pending: 1 });
+      // The swept key's guarantee ended: a turn runs the action again.
+      expect(await ledgerTurn(await agent())).toBe("action echo: hello");
+      expect((await (await agent()).getActionProbe()).count).toBe(1);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("emits an approval request with a stable action descriptor", async () => {
@@ -1427,28 +1696,38 @@ describe("Think — ToolCallDecision honored by wrapped execute", () => {
     expect(JSON.parse(after[0].outputJson)).toBe("echo: hello");
   });
 
-  it("addMessages from inside a tool execute runs mid-turn and persists", async () => {
-    // Validates the premise the mid-turn broadcast gate relies on: a real tool
-    // `execute` runs with `_insideInferenceLoop === true`, so `addMessages`
-    // suppresses its broadcast there. Also confirms the write is durable the
-    // moment it returns (not deferred to the next turn).
-    const agent = await freshToolAgent("dec-add-messages");
+  it("stores a message a tool adds with addMessages by the time the call returns", async () => {
+    const agent = await freshToolAgent("dec-add-messages-public");
     await agent.setEchoExecuteMode("add-messages");
-    await agent.testChat("call echo");
+    const result = await agent.testChat("call echo");
+    expect(result.done).toBe(true);
 
-    const probe = await agent.getMidTurnAddProbe();
-    expect(probe.insideLoop).toBe(true);
-    expect(probe.persisted).toBe(true);
+    // Durable the moment addMessages returns, inside the tool's execute.
+    expect((await agent.getMidTurnAddProbe()).persisted).toBe(true);
+    const texts = ((await agent.getStoredMessages()) as UIMessage[]).flatMap(
+      (message) =>
+        message.parts.flatMap((part) =>
+          part.type === "text" ? [part.text] : []
+        )
+    );
+    expect(texts).toContain("injected during execute");
   });
 
   it("replays an aged tool output through a validating toModelOutput (#2014)", async () => {
-    const agent = await freshToolAgent("validated-output-aged");
+    // A fresh object each run: a retry must not inherit the last attempt's
+    // transcript, which moved the truncation cutoff.
+    const agent = await freshToolAgent(
+      `validated-output-aged-${crypto.randomUUID()}`
+    );
     await agent.setEchoExecuteMode("validated-output");
     const first = await agent.testChat("call echo");
     expect(first.error).toBeUndefined();
     expect(await agent.getEchoExecuteCount()).toBe(1);
 
-    for (let i = 0; i < 4; i++) {
+    // Read-time truncation cuts at multiples of `truncationStep` (8), keeping
+    // 4 to 11 recent messages at full fidelity. Six follow-ups put 15
+    // messages in the last prompt, so the cutoff (8) is past the tool result.
+    for (let i = 0; i < 6; i++) {
       const result = await agent.testChat(`follow-up ${i}`);
       expect(result.error).toBeUndefined();
       expect(result.done).toBe(true);
@@ -1547,6 +1826,36 @@ describe("Think — streaming tool preservation", () => {
     expect(await agent.getEchoExecuteCount()).toBe(1);
   });
 
+  it("sends a tab each preliminary output of a streaming tool, then its result", async () => {
+    const room = `stream-tab-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-generator");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo");
+    const outputs = (await done)
+      .filter(
+        (frame) =>
+          frame.type === MSG_CHAT_RESPONSE &&
+          typeof frame.body === "string" &&
+          frame.body.length > 0
+      )
+      .map(
+        (frame) => JSON.parse(frame.body as string) as Record<string, unknown>
+      )
+      .filter((chunk) => chunk.type === "tool-output-available")
+      .map((chunk) => [chunk.output, chunk.preliminary === true]);
+    // In the order the tool gave them: what it reported while it ran, then
+    // what it returned.
+    expect(outputs.slice(0, 2)).toEqual([
+      ["echo-prelim-1: hello", true],
+      ["echo-prelim-2: hello", true]
+    ]);
+    expect(outputs.at(-1)).toEqual(["echo: hello", false]);
+    ws.close();
+  });
+
   it("emits no synthetic preliminary chunk for a scalar execute", async () => {
     // The scalar wrapper must not turn an ordinary tool into a streaming one.
     const agent = await freshToolAgent("stream-scalar");
@@ -1559,6 +1868,157 @@ describe("Think — streaming tool preservation", () => {
       .filter((c) => !c.preliminary)
       .map((c) => JSON.parse(c.outputJson));
     expect(final).toEqual(["echo: hello"]);
+  });
+
+  it("streams a generator tool's preliminary outputs in a tab's turn, its first step with the tab's connection", async () => {
+    const room = `stream-tab-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-generator");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo");
+    await done;
+    const chunks = await agent.getToolResultChunkLog();
+    expect(chunks.some((chunk) => chunk.preliminary)).toBe(true);
+    const { ran, open } = await agent.echoConnectionForTest();
+    expect(open).toHaveLength(1);
+    expect(ran).toBe(open[0]);
+    await closeWS(ws);
+  });
+
+  // WHOCONN-6: a tab's turn must not hand a tool the connection of a tab
+  // that has closed.
+  it("runs a tool with no connection when the tab that asked closed before the tool ran", async () => {
+    const room = `gone-tab-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-generator");
+    await agent.holdTurnForTest();
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    sendChatRequest(ws, "call echo");
+    await vi.waitFor(
+      async () => expect(await agent.turnHeldForTest()).toBe(true),
+      {
+        timeout: 10_000,
+        interval: 20
+      }
+    );
+    // The tab goes while its turn is being set up, before the tool runs.
+    await closeWS(ws);
+    await vi.waitFor(
+      async () =>
+        expect((await agent.echoConnectionForTest()).open).toEqual([]),
+      { timeout: 10_000, interval: 20 }
+    );
+    await agent.releaseTurnForTest();
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await agent.getToolResultChunkLog()).some(
+            (chunk) => !chunk.preliminary
+          )
+        ).toBe(true),
+      { timeout: 10_000, interval: 20 }
+    );
+    expect((await agent.echoConnectionForTest()).ran).toBeUndefined();
+  });
+
+  // A tool runs for the socket that asked, not another that uses the same
+  // `_pk` (it is client-supplied), and a readonly viewer's tool stays
+  // readonly after the viewer closes.
+  describe("a tool's connection", () => {
+    async function askerTurn(options: {
+      role: "viewer" | "member";
+      otherPk?: string;
+      askerLeaves: boolean;
+    }) {
+      const room = `asker-tool-${crypto.randomUUID()}`;
+      const agent = await freshToolAgent(room);
+      await agent.setEchoExecuteMode("async-generator");
+      await agent.setEchoWritesStateForTest();
+      await agent.holdTurnForTest();
+      const asker = await connectWS(
+        "ThinkToolsTestAgent",
+        `${room}?_pk=shared-tab&role=${options.role}`
+      );
+      const other =
+        options.otherPk === undefined
+          ? undefined
+          : await connectWS(
+              "ThinkToolsTestAgent",
+              `${room}?_pk=${options.otherPk}&role=member`
+            );
+      sendChatRequest(asker, "call echo");
+      await vi.waitFor(
+        async () => expect(await agent.turnHeldForTest()).toBe(true),
+        { timeout: 10_000, interval: 20 }
+      );
+      if (options.askerLeaves) {
+        await closeWS(asker);
+        await vi.waitFor(
+          async () =>
+            expect((await agent.echoConnectionForTest()).open).toHaveLength(
+              other ? 1 : 0
+            ),
+          { timeout: 10_000, interval: 20 }
+        );
+      }
+      await agent.releaseTurnForTest();
+      await vi.waitFor(
+        async () => expect(await agent.echoCallerForTest()).toBeDefined(),
+        { timeout: 10_000, interval: 20 }
+      );
+      const caller = await agent.echoCallerForTest();
+      if (!options.askerLeaves) await closeWS(asker);
+      if (other) await closeWS(other);
+      return caller;
+    }
+
+    it("stays readonly once the readonly viewer that asked has closed", async () => {
+      expect(await askerTurn({ role: "viewer", askerLeaves: true })).toEqual({
+        connection: null,
+        setState: "blocked: Connection is readonly"
+      });
+    });
+
+    it.each([
+      ["while both are open", false],
+      ["after the viewer has closed", true]
+    ])(
+      "is never a writable socket that shares the viewer's _pk, %s",
+      async (_when, askerLeaves) => {
+        expect(
+          await askerTurn({
+            role: "viewer",
+            otherPk: "shared-tab",
+            askerLeaves
+          })
+        ).toEqual({
+          connection: askerLeaves ? null : "readonly",
+          setState: "blocked: Connection is readonly"
+        });
+      }
+    );
+
+    it("can still write state once a writable member that asked has closed", async () => {
+      expect(await askerTurn({ role: "member", askerLeaves: true })).toEqual({
+        connection: null,
+        setState: "ok"
+      });
+    });
+  });
+
+  it("runs a promised generator's body with the tab's connection in a tab's turn", async () => {
+    const room = `promised-iterable-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-iterable");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo");
+    await done;
+    const { ran, open } = await agent.echoConnectionForTest();
+    expect(open).toHaveLength(1);
+    expect(ran).toBe(open[0]);
+    await closeWS(ws);
   });
 
   it("collapses a Promise<AsyncIterable> (non-canonical) execute", async () => {
@@ -1741,11 +2201,68 @@ describe("Think — extension observation hooks", () => {
     const snapshot = await agent.readBeforeTurnSnapshot();
     expect(snapshot?.modelId).toBe("mock-tool-model-ext-hooks");
   });
+
+  it("gives a sandboxed extension's hook the agent's hookTimeout, then carries on without it", async () => {
+    const agent = await getAgentByName(
+      env.ThinkExtensionBeforeTurnModelAgent,
+      `ext-hook-timeout-${crypto.randomUUID()}`
+    );
+    // The hook takes 6 s; the built-in timeout is 5 s. With the agent's
+    // 50 ms the turn is over long before either.
+    const result = await agent.testChatUnderHookTimeoutForTest(50);
+
+    expect(result.error).toBeUndefined();
+    expect(result.done).toBe(true);
+    expect(result.tookMs).toBeLessThan(3000);
+  });
 });
 
 // ── onChunk ─────────────────────────────────────────────────────
 
 describe("Think — onChunk hook", () => {
+  it("gets a call whose input doesn't parse as the AI SDK's invalid tool-call", async () => {
+    const agent = await freshToolAgent(
+      `hook-chunk-invalid-${crypto.randomUUID()}`
+    );
+    await agent.useInvalidToolInputForTest();
+    await agent.testChat("Call echo");
+    const parts = JSON.parse(await agent.getChunkPartLog()) as Array<
+      Record<string, unknown>
+    >;
+    expect(parts.map((part) => part.type)).not.toContain("tool-input-error");
+    expect(parts).toContainEqual(
+      expect.objectContaining({
+        type: "tool-call",
+        toolName: "echo",
+        invalid: true
+      })
+    );
+  });
+
+  it("gets a tool's call and result as the AI SDK's stream parts, named", async () => {
+    const agent = await freshToolAgent(
+      `hook-chunk-parts-${crypto.randomUUID()}`
+    );
+    const result = await agent.testChat("Call echo");
+    expect(result.done).toBe(true);
+
+    const parts = JSON.parse(await agent.getChunkPartLog()) as Array<
+      Record<string, unknown>
+    >;
+    const types = parts.map((part) => part.type);
+    expect(types).toContain("tool-call");
+    expect(types).toContain("tool-result");
+    // The UI stream's names never reach onChunk.
+    expect(types).not.toContain("tool-input-available");
+    expect(types).not.toContain("tool-output-available");
+    const call = parts.find((part) => part.type === "tool-call");
+    const done = parts.find((part) => part.type === "tool-result");
+    expect(call).toMatchObject({ toolName: "echo" });
+    expect(call?.input).toBeDefined();
+    expect(done).toMatchObject({ toolName: "echo", input: call?.input });
+    expect(done?.output).toBeDefined();
+  });
+
   it("fires for streaming chunks", async () => {
     const agent = await freshAgent("hook-chunk-1");
     await agent.testChat("Hello");
@@ -1762,6 +2279,43 @@ describe("Think — maxSteps property", () => {
     const agent = await freshToolAgent("hook-maxsteps");
     const result = await agent.testChat("Test");
     expect(result.done).toBe(true);
+  });
+
+  it("checks stopWhen after the step's tools returned", async () => {
+    const agent = await freshToolAgent(
+      `hook-stop-result-${crypto.randomUUID()}`
+    );
+    await agent.stopOnEchoResultForTest();
+    const result = await agent.testChat("Call echo");
+    expect(result.done).toBe(true);
+    // The echo step's result met it: no model call after the tool.
+    expect(await agent.getBeforeStepLog()).toHaveLength(1);
+    expect(await agent.getAfterToolCallLog()).toHaveLength(1);
+  });
+
+  it("gives stopWhen each step's token usage", async () => {
+    const agent = await freshToolAgent(
+      `hook-stop-usage-${crypto.randomUUID()}`
+    );
+    await agent.stopOnTokenBudgetForTest(1);
+    const result = await agent.testChat("Call echo");
+    expect(result.done).toBe(true);
+    expect(result.error).toBeUndefined();
+    expect(await agent.getBeforeStepLog()).toHaveLength(1);
+  });
+
+  it("checks stopWhen after a step whose only tool call doesn't parse", async () => {
+    const agent = await freshToolAgent(
+      `hook-stop-invalid-${crypto.randomUUID()}`
+    );
+    await agent.useInvalidToolInputForTest();
+    await agent.stopOnTokenBudgetForTest(1);
+    const result = await agent.testChat("Call echo");
+    expect(result.done).toBe(true);
+    // The first step met the budget: no model call after it, though no
+    // server tool ran.
+    expect(await agent.getBeforeStepLog()).toHaveLength(1);
+    expect(await agent.getAfterToolCallLog()).toHaveLength(0);
   });
 
   it("composes TurnConfig stopWhen with the maxSteps bound", async () => {
@@ -1962,17 +2516,60 @@ describe("Think — host bridge methods", () => {
     expect(info.messageCount).toBeGreaterThanOrEqual(2);
   });
 
-  it("_insideInferenceLoop is false outside a turn", async () => {
-    const agent = await freshAgent("host-loop-flag");
-    const inside = await agent.isInsideInferenceLoop();
-    expect(inside).toBe(false);
-  });
-
-  it("_insideInferenceLoop is false after a completed turn", async () => {
-    const agent = await freshAgent("host-loop-after");
-    await agent.testChat("Hello");
-    const inside = await agent.isInsideInferenceLoop();
-    expect(inside).toBe(false);
+  it("sends a client the transcript addMessages changes outside a turn, before and after one", async () => {
+    // Outside a turn, `addMessages` broadcasts the transcript.
+    const room = `host-loop-broadcast-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    const ws = await connectWS("ThinkTestAgent", room);
+    try {
+      const transcript = (id: string) => {
+        const seen = new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error(`no transcript with ${id}`)),
+            5000
+          );
+          const handler = (e: MessageEvent) => {
+            const msg = JSON.parse(e.data as string) as {
+              type?: string;
+              messages?: Array<{ id: string }>;
+            };
+            if (
+              msg.type === "cf_agent_chat_messages" &&
+              msg.messages?.some((message) => message.id === id)
+            ) {
+              clearTimeout(timer);
+              ws.removeEventListener("message", handler);
+              resolve();
+            }
+          };
+          ws.addEventListener("message", handler);
+        });
+        // Awaited below; a failed write before it must not leave the
+        // timer's rejection unhandled.
+        seen.catch(() => {});
+        return seen;
+      };
+      const note = (id: string): UIMessage => ({
+        id,
+        role: "user",
+        parts: [{ type: "text", text: id }]
+      });
+      const before = transcript("before-a-turn");
+      expect(
+        await agent.addMessagesExpectingError([note("before-a-turn")])
+      ).toBeNull();
+      await before;
+      const turn = await agent.testChat("Hello");
+      expect(turn.done).toBe(true);
+      expect(turn.error).toBeUndefined();
+      const after = transcript("after-a-turn");
+      expect(
+        await agent.addMessagesExpectingError([note("after-a-turn")])
+      ).toBeNull();
+      await after;
+    } finally {
+      await closeWS(ws);
+    }
   });
 
   it("_hostSetContext writes to a context block", async () => {
@@ -2044,6 +2641,26 @@ describe("Think — host bridge methods", () => {
 // ── beforeTurn TurnConfig overrides ─────────────────────────────
 
 describe("Think — beforeTurn config overrides", () => {
+  it("offers and executes tools returned only by beforeTurn", async () => {
+    const agent = await freshAgent("bt-additive-tools");
+    const result = await agent.testBeforeTurnToolsForTest();
+    expect(result.runs).toBe(1);
+    expect(result.offered.length).toBeGreaterThanOrEqual(2);
+    expect(result.offered.every((names) => names.includes("echo"))).toBe(true);
+    expect(result.offered[0]).toContain("read");
+    // Its calls pass through the tool hooks like any server tool's.
+    expect(result.hooks).toEqual(["before:echo", "after:echo"]);
+  });
+
+  it("shows a beforeTurn tool's result with its formatter in a rewritten prompt", async () => {
+    const agent = await freshAgent("bt-tool-formatter");
+    const results = await agent.testBeforeTurnToolFormatterForTest();
+    expect(results).toHaveLength(2);
+    expect(results[1]).toEqual([
+      JSON.stringify({ type: "text", value: "formatted hello" })
+    ]);
+  });
+
   it("maxSteps override is applied per-turn", async () => {
     const agent = await freshAgent("bt-maxsteps");
     await agent.setTurnConfigOverride({ maxSteps: 1 });
@@ -2074,6 +2691,52 @@ describe("Think — beforeTurn config overrides", () => {
     await agent.setTurnConfigOverride({ activeTools: ["read"] });
     const result = await agent.testChat("Restricted tools");
     expect(result.done).toBe(true);
+  });
+
+  it("ends a turn at its timeout when the model never answers", async () => {
+    const agent = await freshAgent("bt-timeout");
+    // The model's call ends only when its signal aborts.
+    await agent.hangModelWithTurnTimeoutForTest({ totalMs: 200 });
+
+    const result = await agent.testChat("Too slow");
+
+    // The turn is over, and no reply is stored for it.
+    expect(result.done).toBe(true);
+    expect(
+      ((await agent.getStoredMessages()) as UIMessage[]).map(
+        (message) => message.role
+      )
+    ).toEqual(["user"]);
+  }, 12_000);
+
+  it("merges a step's provider options onto the turn's for that model call", async () => {
+    const agent = await freshAgent("bs-provider-options");
+    await agent.setTurnConfigOverride({
+      providerOptions: { test: { mode: "turn", keep: 1 } }
+    });
+    await agent.setStepProviderOptionsForTest({ test: { mode: "step" } });
+
+    await agent.testChat("Step options");
+
+    expect(await agent.getLastModelCallSettings()).toMatchObject({
+      providerOptions: { test: { mode: "step", keep: 1 } }
+    });
+  });
+
+  it("maxRetries: 0 from beforeTurn calls an overloaded model once and does not retry", async () => {
+    const agent = await freshAgent("bt-max-retries-none");
+    expect(await agent.testChatWithRetryableFailuresForTest(1, 0)).toEqual({
+      calls: 1,
+      done: false
+    });
+  });
+
+  it("maxRetries: 1 from beforeTurn retries an overloaded model once, and the reply completes", async () => {
+    const agent = await freshAgent("bt-max-retries-one");
+    expect(await agent.testChatWithRetryableFailuresForTest(1, 1)).toEqual({
+      calls: 2,
+      done: true
+    });
   });
 
   it("accepts stable AI SDK call settings from TurnConfig", async () => {
@@ -2134,6 +2797,25 @@ describe("Think — beforeTurn config overrides", () => {
     expect(JSON.parse(result.outputJson ?? "null")).toEqual({ answer: "42" });
   });
 
+  it("returns structured output a schema transform made a bigint", async () => {
+    const agent = await freshAgent(`bt-output-bigint-${crypto.randomUUID()}`);
+    await agent.setResponse(JSON.stringify({ answer: "42" }));
+    await agent.setTurnConfigOutputBigInt();
+    expect(await agent.runTurnOutputAnswerForTest("What is the answer?")).toBe(
+      "bigint 42"
+    );
+  });
+
+  it("errors a structured turn whose step limit ends it after a tool call", async () => {
+    const agent = await freshToolAgent(
+      `bt-output-steps-${crypto.randomUUID()}`
+    );
+    await agent.setOneStepOutputForTest();
+    // The one model call calls a tool: no answer, so no output, and an error.
+    const result = await agent.runTurnStatusForTest("use the echo tool");
+    expect(result).toMatchObject({ status: "error", hasOutput: false });
+  });
+
   it("errors a wait-mode turn whose structured output does not parse (#2263)", async () => {
     const agent = await freshAgent(`bt-output-bad-${crypto.randomUUID()}`);
     await agent.setResponse("not json");
@@ -2191,6 +2873,16 @@ describe("Think — beforeTurn config overrides", () => {
     expect(invalid.outputJson).toBeUndefined();
   });
 
+  it("gives an overridden continueLastTurn the channel runTurn's continuation names", async () => {
+    const agent = await getAgentByName(
+      env.ThinkContinueOverrideTestAgent,
+      `bt-override-channel-${crypto.randomUUID()}`
+    );
+    await agent.runTurnWaitForTest("What is the answer?");
+    await agent.runTurnContinuationOnChannelForTest("voice");
+    expect(await agent.continueChannelsForTest()).toEqual(["voice"]);
+  });
+
   it("keeps the status an overridden continueLastTurn returns", async () => {
     const agent = await getAgentByName(
       env.ThinkContinueOverrideTestAgent,
@@ -2206,6 +2898,8 @@ describe("Think — beforeTurn config overrides", () => {
 
     expect(result.status).toBe("error");
     expect(JSON.parse(result.outputJson ?? "null")).toEqual({ answer: "42" });
+    // A turn the override reports failed carries no reply, as on Think.
+    expect(result.messageText).toBeUndefined();
   });
 
   it("keeps structured output for overlapping overridden continuations", async () => {
@@ -2348,5 +3042,103 @@ describe("Think — beforeTurn config overrides", () => {
     const types = websocketChunkTypes(messages);
     expect(types).not.toContain("reasoning-delta");
     expect(types).toContain("text-delta");
+  });
+});
+
+describe("a tool-call id reused across replies", () => {
+  // Two replies that both ask to approve `call_1`; a tab answers over its
+  // WebSocket, by the approval's id or with none.
+  async function reusedRequests(room: string) {
+    const agent = await freshAgent(room);
+    const request = (approvalId: string) =>
+      ({
+        type: "tool-calculate",
+        toolCallId: "call_1",
+        state: "approval-requested",
+        input: {},
+        approval: { id: approvalId }
+      }) as unknown as UIMessage["parts"][number];
+    const text = (t: string) =>
+      [{ type: "text", text: t }] as UIMessage["parts"];
+    await agent.persistTestMessage({
+      id: "u1",
+      role: "user",
+      parts: text("one")
+    });
+    await agent.persistTestMessage({
+      id: "a1",
+      role: "assistant",
+      parts: [request("approval_a")]
+    });
+    await agent.persistTestMessage({
+      id: "u2",
+      role: "user",
+      parts: text("two")
+    });
+    await agent.persistTestMessage({
+      id: "a2",
+      role: "assistant",
+      parts: [request("approval_b")]
+    });
+    const state = async (id: string) =>
+      (
+        ((await agent.getStoredMessages()) as UIMessage[]).find(
+          (m) => m.id === id
+        )?.parts[0] as { state?: string } | undefined
+      )?.state;
+    return { state };
+  }
+
+  it("answers the latest request a tab's decision names, by id or with none, and leaves the older one", async () => {
+    for (const approvalId of ["approval_b", undefined]) {
+      const room = `reused-ws-${crypto.randomUUID()}`;
+      const { state } = await reusedRequests(room);
+      const ws = await connectWS("ThinkTestAgent", room);
+      const decide = () =>
+        ws.send(
+          JSON.stringify({
+            type: MSG_TOOL_APPROVAL,
+            toolCallId: "call_1",
+            approved: false,
+            ...(approvalId !== undefined && { approvalId })
+          })
+        );
+      decide();
+      // An id-less decision sent again finds no request left on the latest
+      // reply and doesn't fall back onto the older one. Both arrive before
+      // the reads below, which the object runs after them.
+      if (approvalId === undefined) decide();
+      await vi.waitFor(async () =>
+        expect(await state("a2")).toBe("output-denied")
+      );
+      expect(await state("a1")).toBe("approval-requested");
+      ws.close();
+    }
+  });
+});
+
+describe("Think: the order its start runs an app's overrides in", () => {
+  it("is think@0.24.0's: skills, then the transcript, then extensions, channels and messengers, then onStart", async () => {
+    const name = `start-order-${crypto.randomUUID()}`;
+    const first = await freshExtensionHookAgent(name);
+    expect((await first.testChat("hello")).done).toBe(true);
+    const stored = ((await first.getStoredMessages()) as unknown[]).length;
+    expect(stored).toBeGreaterThan(0);
+    await (first as unknown as { resetIsolateForTest(): Promise<void> })
+      .resetIsolateForTest()
+      .catch(() => {});
+
+    const restarted = (await freshExtensionHookAgent(name)) as unknown as {
+      startStepsForTest(): Promise<Array<{ step: string; messages: number }>>;
+    };
+    // `getSkills()` runs before the transcript is read; every later override
+    // sees the conversation in `this.messages`.
+    expect(await restarted.startStepsForTest()).toEqual([
+      { step: "getSkills", messages: 0 },
+      { step: "getExtensions", messages: stored },
+      { step: "configureChannels", messages: stored },
+      { step: "getMessengers", messages: stored },
+      { step: "onStart", messages: stored }
+    ]);
   });
 });

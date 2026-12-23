@@ -2,7 +2,7 @@
 
 > This example intentionally demonstrates the retained **Legacy / SDK v1** stateful path. For new Stateless servers, use the [`mcp-elicitation-mrtr`](../mcp-elicitation-mrtr/) **Stateless Elicitation** example.
 
-The MCP endpoint is `/mcp` (for example, `http://localhost:8787/mcp` under `wrangler dev`). A Durable Object owns each MCP session, `WorkerTransport` persists its initialization state, and `DurableObjectEventStore` supports SSE reconnection.
+The MCP endpoint is `/mcp` (for example, `http://localhost:8787/mcp` under `cf dev`). A Durable Object owns each MCP session, `WorkerTransport` persists its initialization state, and `DurableObjectEventStore` supports SSE reconnection.
 
 Two tools demonstrate pushed 2025 `elicitation/create` requests:
 

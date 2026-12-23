@@ -102,17 +102,26 @@ function VoiceUI() {
 }
 ```
 
-### Wrangler Config
+### cloudflare.config.ts
 
-```jsonc
-// wrangler.jsonc
-{
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "name": "MyAgent", "class_name": "MyAgent" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MyAgent"] }]
-}
+```typescript
+// cloudflare.config.ts
+const worker = defineWorker({
+  // ...
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai(),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 ## How It Works
@@ -199,7 +208,7 @@ async onTurn(transcript: string, context: VoiceTurnContext) {
   const workersai = createWorkersAI({ binding: this.env.AI });
 
   const result = streamText({
-    model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+    model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
     system: "You are a helpful voice assistant. Keep responses concise.",
     messages: [
       ...context.messages.map(m => ({
@@ -740,6 +749,6 @@ History survives Durable Object restarts and client reconnections. Voice agents 
 
 ## Related
 
-- [Agent Class](https://github.com/cloudflare/agents/blob/main/docs/agents/agent-class.md) — understanding the base Agent class
-- [Chat Agents](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md) — text-based AI chat agents
-- [State Management](https://github.com/cloudflare/agents/blob/main/docs/agents/state.md) — managing agent state
+- [Agent Class](./agent-class.md) — understanding the base Agent class
+- [Chat Agents](./chat-agents.md) — text-based AI chat agents
+- [State Management](./state.md) — managing agent state

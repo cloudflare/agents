@@ -1,3 +1,17 @@
+import {
+  createLegacyFiberTables,
+  OPEN_FIBER_RUNS_SQL,
+  storeAgentAsReleased
+} from "./legacy-fibers";
+import { importLegacyFibers } from "../../fiber-runs";
+import {
+  alarmIsDue,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedSubAgentStorage from "../helpers/release-dumps/plain-subagent.json";
 import { Agent, callable, getCurrentAgent } from "../../index.ts";
 import type {
   Connection,
@@ -9,16 +23,289 @@ import type {
 } from "../../index.ts";
 import { RpcTarget } from "cloudflare:workers";
 import { MessageType } from "../../types.ts";
-import type { Tasks } from "../../tasks/tasks.ts";
+import { agentPathKey } from "../../dynamic-agents/identity.ts";
+import { declareSchedules } from "../../schedules/scheduler.ts";
+import { armFacetWake } from "../../lifecycle/durable-object-lifecycle.ts";
+import { Tasks } from "../../tasks/tasks.ts";
+import { Streams } from "../../streams/streams.ts";
+import { EventLogSubAgent } from "./event-log-sub-agent.ts";
+import type { TaskStep } from "../../tasks/types.ts";
+import type { AgentPathStep } from "../../sub-routing.ts";
+import { registerDeliverySink, sendDelivery } from "../../internal/delivery.ts";
 
 const STALE_FRAME_PROBE = "stale-frame-probe";
 
 // ── SubAgent: Counter ───────────────────────────────────────────────
 // A SubAgent with its own SQLite counter table.
 
+/** Hand-overs into a CounterSubAgent that fail before they reach it. */
+let failingAdopts = 0;
+/** Held open while a failing hand-over is in flight, until released. */
+let failingAdoptGate:
+  | {
+      entered: boolean;
+      thrown: boolean;
+      release: () => void;
+      released: Promise<void>;
+    }
+  | undefined;
+
+/** Writes of a facet's identity keys, by the facet's name. */
+const identityWrites = new Map<string, number>();
+const IDENTITY_KEYS = new Set([
+  "cf_agents_is_facet",
+  "cf_agents_facet_name",
+  "cf_agents_parent_path"
+]);
+
 export class CounterSubAgent extends Agent {
+  /** The facet wipes its own storage, as an app's reset might. */
+  async wipeStorageForTest(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+
+  async storedFacetNameForTest(): Promise<string | undefined> {
+    return this.ctx.storage.get<string>("cf_agents_facet_name");
+  }
+
+  /** How often this facet's name was written to its storage. */
+  identityWritesForTest(): number {
+    return identityWrites.get(this.name) ?? 0;
+  }
+
+  override async _cf_routeLifecycle(
+    target: Parameters<Agent["_cf_routeLifecycle"]>[0],
+    envelope: Parameters<Agent["_cf_routeLifecycle"]>[1]
+  ): Promise<unknown> {
+    if (
+      failingAdopts > 0 &&
+      (envelope.payload as { type?: string }).type === "adopt"
+    ) {
+      failingAdopts -= 1;
+      const gate = failingAdoptGate;
+      if (gate) {
+        gate.entered = true;
+        await gate.released;
+        gate.thrown = true;
+      }
+      throw Object.assign(new Error("simulated hand-over failure"), {
+        retryable: true
+      });
+    }
+    return super._cf_routeLifecycle(target, envelope);
+  }
+
+  async storedRootJurisdictionForTest(): Promise<string | undefined> {
+    return this.ctx.storage.get<string>("cf_agents_root_jurisdiction");
+  }
+
+  async treeScheduleRows(): Promise<TreeScheduleRow[]> {
+    return treeScheduleRows(this, false);
+  }
+
+  async treeBackdateSchedule(id: string): Promise<void> {
+    await treeBackdateSchedule(this, id);
+  }
+
   private _heldKeepAliveDisposers: Array<() => void> = [];
   private _constructorName = this.name;
+  /** What `remember` saw, and the checkpoint rows while it ran. */
+  readonly rememberSeen: Array<{ local: unknown; rows: number }> = [];
+
+  override readonly taskDefinitions = {
+    /** Never ends, so a reset leaves it running. */
+    hang: async () => new Promise<never>(() => {}),
+    /** Writes a checkpoint entry, then records `local` and the rows. */
+    remember: async (_input: undefined, step: TaskStep) => {
+      step.checkpoint.set("note", "kept");
+      this.rememberSeen.push({
+        local: step.local,
+        rows: this.checkpointRowCount()
+      });
+      return step.checkpoint.get<string>("note") ?? null;
+    }
+  };
+
+  checkpointRowCount(): number {
+    return this.sql<{ n: number }>`
+      SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE checkpoint IS NOT NULL
+    `[0].n;
+  }
+
+  /** A second, named Tasks beside the Agent's own. */
+  readonly imports = new Tasks({
+    name: "imports",
+    definitions: {
+      echo: async (input: { x: string }) => `imports:${input.x}`
+    }
+  });
+
+  /** Attempts the `flaky` delivery sink saw; it fails the first. */
+  readonly deliveryAttempts: number[] = [];
+
+  /** A default Streams and a named one beside it. */
+  readonly streams = new Streams();
+  readonly audit = new Streams({ name: "audit" });
+
+  constructor(...args: ConstructorParameters<typeof Agent>) {
+    super(...args);
+    this.lifecycle.use(this.imports).use(this.streams).use(this.audit);
+    const put = this.ctx.storage.put.bind(this.ctx.storage) as (
+      ...args: unknown[]
+    ) => Promise<void>;
+    (this.ctx.storage as unknown as { put: typeof put }).put = (...args) => {
+      if (typeof args[0] === "string" && IDENTITY_KEYS.has(args[0])) {
+        const name = String(args[0] === "cf_agents_facet_name" ? args[1] : "");
+        if (name) identityWrites.set(name, (identityWrites.get(name) ?? 0) + 1);
+      }
+      return put(...args);
+    };
+
+    registerDeliverySink<{ n: number }>(this.tasks, "flaky", {
+      deliver: () => {
+        this.deliveryAttempts.push(this.deliveryAttempts.length + 1);
+        if (this.deliveryAttempts.length === 1) throw new Error("sink down");
+      }
+    });
+  }
+
+  /** The same stream id in both Streams; what each reads back. */
+  async writeNamedStreamsForTest(): Promise<unknown[][]> {
+    const results: unknown[][] = [];
+    for (const [streams, text] of [
+      [this.streams, "default"],
+      [this.audit, "audit"]
+    ] as const) {
+      const writer = await streams.open("same", { tag: "t" });
+      writer.append(text);
+      writer.close();
+    }
+    for (const streams of [this.streams, this.audit]) {
+      const chunks: unknown[] = [];
+      for await (const chunk of streams.read("same")) chunks.push(chunk.chunk);
+      results.push(chunks);
+    }
+    return results;
+  }
+
+  /**
+   * Send a delivery whose sink fails once: the retry waits for the alarm,
+   * which a facet only gets through its root.
+   */
+  async deliverThroughFlakySinkForTest(): Promise<{
+    status: string | undefined;
+    attempts: number[];
+  }> {
+    await sendDelivery(this.tasks, "flaky", "d1", { n: 1 });
+    const record = await this.tasks.wait("d1", { timeoutMs: 10_000 });
+    return { status: record?.status, attempts: this.deliveryAttempts };
+  }
+
+  /**
+   * The same run id and lane in the Agent's Tasks and in the named one,
+   * both queued from the alarm (a facet's comes through its root).
+   */
+  async runNamedTasksForTest(): Promise<Array<unknown>> {
+    await this.tasks.run("remember", undefined, {
+      runId: "same",
+      lane: "facet-lane",
+      start: "alarm"
+    });
+    await this.imports.run(
+      "echo",
+      { x: "1" },
+      { runId: "same", lane: "facet-lane", start: "alarm" }
+    );
+    const records = [
+      await this.tasks.wait("same", { timeoutMs: 5_000 }),
+      await this.imports.wait("same", { timeoutMs: 5_000 })
+    ];
+    return records.map((record) =>
+      record?.status === "completed" ? record.result : record?.status
+    );
+  }
+
+  /**
+   * Queue two `remember` runs in one lane from the alarm (which a facet
+   * only gets through its root) and wait for both.
+   */
+  async runLaneForTest(): Promise<Array<string | undefined>> {
+    const first = await this.tasks.run("remember", undefined, {
+      lane: "facet-lane",
+      start: "alarm"
+    });
+    const second = await this.tasks.run("remember", undefined, {
+      lane: "facet-lane",
+      start: "alarm"
+    });
+    const records = [
+      await this.tasks.wait(first.runId, { timeoutMs: 5_000 }),
+      await this.tasks.wait(second.runId, { timeoutMs: 5_000 })
+    ];
+    return records.map((record) => record?.status);
+  }
+
+  /** Start a run that never ends, so a reset leaves it open. */
+  /** Start a run that never ends from the alarm, as a submission is. */
+  async startLongAlarmRunForTest(): Promise<void> {
+    await this.tasks.run("hang", undefined, { runId: "long", start: "alarm" });
+  }
+
+  async runStatusForTest(runId: string): Promise<string | undefined> {
+    return (await this.tasks.get(runId))?.status;
+  }
+
+  async startHangingRunForTest(): Promise<void> {
+    await this.tasks.run("hang", undefined, { runId: "hanging" });
+  }
+
+  /** Start as a call through a kept stub would, then report the run. */
+  async hangingRunAfterStartForTest(): Promise<string | undefined> {
+    await this.__unsafe_ensureInitialized();
+    return (await this.tasks.get("hanging"))?.status;
+  }
+
+  facetIdName(): string | undefined {
+    return this.ctx.id.name;
+  }
+
+  /**
+   * Run an attached framework run with a terminal report in this facet and
+   * return this facet's jobs as the report saw them.
+   */
+  async jobsDuringTerminalReportForTest(): Promise<string[]> {
+    let seen: string[] = [];
+    const name = "__cf_test_facet_report" as unknown as "remember";
+    this.tasks.register(name, async () => "done", {
+      attached: true,
+      onStatus: (record) => {
+        if (record.status !== "completed") return;
+        seen = this.ctx.storage.sql
+          .exec<{ id: string }>("SELECT id FROM cf_agents_jobs")
+          .toArray()
+          .map((row) => row.id);
+      }
+    });
+    await this.tasks.run(name, undefined as never, { start: "now" });
+    return seen;
+  }
+
+  /** Run `remember` in this facet with a `local`, and report what it saw. */
+  async runRememberForTest(): Promise<{
+    status: string | undefined;
+    seen: Array<{ local: unknown; rows: number }>;
+    rowsAfter: number;
+  }> {
+    const receipt = await this.tasks.run("remember", undefined, {
+      start: "now",
+      local: { from: "caller" }
+    });
+    return {
+      status: (await this.tasks.get(receipt.runId))?.status,
+      seen: this.rememberSeen,
+      rowsAfter: this.checkpointRowCount()
+    };
+  }
 
   onStart() {
     this.sql`
@@ -103,8 +390,12 @@ export class CounterSubAgent extends Agent {
     return rows.length > 0 ? rows[0].value : 0;
   }
 
-  onMessage(_connection: Connection, message: WSMessage) {
+  onMessage(connection: Connection, message: WSMessage) {
     if (message === STALE_FRAME_PROBE) this.increment(STALE_FRAME_PROBE);
+    // Inbound order probe: echo each frame as it is handled.
+    if (typeof message === "string" && message.startsWith("order:")) {
+      connection.send(`seen:${message}`);
+    }
   }
 
   ping(): string {
@@ -134,6 +425,39 @@ export class CounterSubAgent extends Agent {
 
   async queueCallback(value: string): Promise<string> {
     return this.queue("queuedCallback", { value });
+  }
+
+  /** Declare one schedule every 5 minutes that logs `value` when it runs. */
+  async declareLoggingSchedule(value: string): Promise<string[]> {
+    await declareSchedules(this.scheduler, {
+      tick: {
+        schedule: "every 5 minutes",
+        run: () => {
+          this.scheduledCallback(
+            { value },
+            { id: "declared:tick", callback: "tick" }
+          );
+        }
+      }
+    });
+    return this.sql<{ id: string }>`
+      SELECT id FROM cf_agents_jobs WHERE capability = 'scheduler'
+    `.map((row) => row.id);
+  }
+
+  /** Ids of the items in this sub-agent's own queue. */
+  queueRowIds(): string[] {
+    return this.sql<{ id: string }>`
+      SELECT id FROM cf_agents_jobs WHERE capability = 'queue' ORDER BY time
+    `.map((row) => row.id);
+  }
+
+  /** This sub-agent's own schedule rows, with their due times. */
+  scheduleTimes(): Array<{ id: string; time: number }> {
+    return this.sql<{ id: string; time: number }>`
+      SELECT id, time FROM cf_agents_jobs WHERE capability = 'scheduler'
+      ORDER BY time
+    `;
   }
 
   async scheduleDelayedCallback(
@@ -171,6 +495,89 @@ export class CounterSubAgent extends Agent {
 
   async cancelOwnSchedule(id: string): Promise<boolean> {
     return this.cancelSchedule(id);
+  }
+
+  /** Schedule a callback that throws on its first attempt. */
+  async scheduleFlakyCallback(value: string): Promise<string> {
+    const schedule = await this.schedule(
+      60,
+      "flakyCancelledCallback",
+      { value },
+      { retry: { maxAttempts: 2, baseDelayMs: 300, maxDelayMs: 300 } }
+    );
+    return schedule.id;
+  }
+
+  /**
+   * Queue an item whose first attempt pushes the same item again (same id,
+   * same payload) and then fails, so the push always lands before the
+   * retry's wait, however short the jittered wait.
+   */
+  async queueRequeuingCallback(id: string, value: string): Promise<string> {
+    return this.queue(
+      "requeuingQueuedCallback",
+      { value },
+      { id, retry: { maxAttempts: 2, baseDelayMs: 300, maxDelayMs: 300 } }
+    );
+  }
+
+  async requeuingQueuedCallback(
+    payload: { value: string },
+    item: { id: string; callback: string }
+  ) {
+    const [{ count }] = this.sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM schedule_log WHERE schedule_id = ${item.id}
+    `;
+    this.sql`
+      INSERT INTO schedule_log
+        (value, agent_name, current_agent_name, parent_class, schedule_id, callback)
+      VALUES
+        (${payload.value}, ${this.name}, null, ${this.parentPath.at(-1)?.className ?? ""}, ${item.id}, ${item.callback})
+    `;
+    if (count === 0) {
+      await this.queueRequeuingCallback(item.id, payload.value);
+      throw new Error("first attempt fails");
+    }
+  }
+
+  /** Logs every attempt; the first one for a schedule throws. */
+  flakyScheduledCallback(
+    payload: { value: string },
+    schedule: { id: string; callback: string }
+  ) {
+    const [{ count }] = this.sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM schedule_log WHERE schedule_id = ${schedule.id}
+    `;
+    this.sql`
+      INSERT INTO schedule_log
+        (value, agent_name, current_agent_name, parent_class, schedule_id, callback)
+      VALUES
+        (${payload.value}, ${this.name}, null, ${this.parentPath.at(-1)?.className ?? ""}, ${schedule.id}, ${schedule.callback})
+    `;
+    if (count === 0) throw new Error("first attempt fails");
+  }
+
+  /**
+   * Fails its first attempt after cancelling its own schedule, so the
+   * cancel lands before the retry's wait however short the jittered wait.
+   */
+  async flakyCancelledCallback(
+    payload: { value: string },
+    schedule: { id: string; callback: string }
+  ) {
+    const [{ count }] = this.sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM schedule_log WHERE schedule_id = ${schedule.id}
+    `;
+    this.sql`
+      INSERT INTO schedule_log
+        (value, agent_name, current_agent_name, parent_class, schedule_id, callback)
+      VALUES
+        (${payload.value}, ${this.name}, null, ${this.parentPath.at(-1)?.className ?? ""}, ${schedule.id}, ${schedule.callback})
+    `;
+    if (count === 0) {
+      await this.cancelSchedule(schedule.id);
+      throw new Error("first attempt fails");
+    }
   }
 
   async selfDestruct(): Promise<void> {
@@ -232,8 +639,7 @@ export class CounterSubAgent extends Agent {
 
   trySyncGetSchedule(id: string): string {
     try {
-      this.getSchedule(id);
-      return "";
+      return this.getSchedule(id)?.id ?? "";
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }
@@ -241,8 +647,9 @@ export class CounterSubAgent extends Agent {
 
   trySyncGetSchedules(): string {
     try {
-      this.getSchedules();
-      return "";
+      return this.getSchedules()
+        .map((s) => s.id)
+        .join(",");
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }
@@ -347,6 +754,45 @@ export class CounterSubAgent extends Agent {
     }
   }
 
+  /** Whether this sub-agent held its root's channel, and let go of it. */
+  async rootChannelReleasedForTest(): Promise<{
+    held: boolean;
+    released: boolean;
+  }> {
+    // SAFETY: the test reads the Agent's own sub-agent capability.
+    const own = (
+      this as unknown as {
+        _dynamicAgents: { holdsRootChannel(): boolean };
+      }
+    )._dynamicAgents;
+    const held = own.holdsRootChannel();
+    for (let waited = 0; waited < 10_000; waited += 100) {
+      if (!own.holdsRootChannel()) {
+        return { held, released: true };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return { held, released: false };
+  }
+
+  /** Whether this sub-agent still holds its root's channel once emptied. */
+  async holdsRootChannelAfterEmptyForTest(
+    rootClassName: string
+  ): Promise<{ before: boolean; after: boolean }> {
+    // SAFETY: the test reads the Agent's own sub-agent capability.
+    const own = (
+      this as unknown as {
+        _dynamicAgents: {
+          holdsRootChannel(): boolean;
+          emptyStorage(rootClassName: string): Promise<void>;
+        };
+      }
+    )._dynamicAgents;
+    const before = own.holdsRootChannel();
+    await own.emptyStorage(rootClassName);
+    return { before, after: own.holdsRootChannel() };
+  }
+
   async tryKeepAlive(): Promise<string> {
     try {
       const dispose = await this.keepAlive();
@@ -421,7 +867,8 @@ export class CounterSubAgent extends Agent {
   ): Promise<string> {
     this.sql`
       CREATE TRIGGER fail_run_fiber_cleanup
-      BEFORE DELETE ON cf_agents_runs
+      BEFORE DELETE ON cf_agents_task_runs
+      WHEN json_extract(OLD.input, '$.name') = 'cleanup-failure'
       BEGIN
         SELECT RAISE(FAIL, 'simulated fiber cleanup failure');
       END
@@ -463,6 +910,36 @@ export class CounterSubAgent extends Agent {
     return result.fiberId;
   }
 
+  /**
+   * Start two fibers together. The first one's wake write is the one the
+   * root rejects; the second is held until released.
+   */
+  async startTwoFibersFirstWakeFails(): Promise<string> {
+    const first = this.runFiber("first", async () => {}).then(
+      () => "ran",
+      (error: unknown) =>
+        error instanceof Error ? error.message : String(error)
+    );
+    let bodyStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      bodyStarted = resolve;
+    });
+    void this.runFiber("second-held", async () => {
+      // The body runs only after its wake is set up.
+      bodyStarted();
+      await new Promise<void>((resolve) => {
+        this._releaseHeldFiber = resolve;
+      });
+    }).catch((error: unknown) => {
+      // A start that fails before the body must fail the test, not hang it.
+      console.error(error);
+      bodyStarted();
+    });
+    const result = await first;
+    await started;
+    return result;
+  }
+
   async releaseHeldFiber(): Promise<void> {
     const release = this._releaseHeldFiber;
     this._releaseHeldFiber = undefined;
@@ -474,10 +951,32 @@ export class CounterSubAgent extends Agent {
     name: string,
     snapshot?: unknown
   ): Promise<void> {
+    createLegacyFiberTables(this.ctx.storage.sql);
     this.sql`
       INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
       VALUES (${id}, ${name}, ${snapshot ? JSON.stringify(snapshot) : null}, ${Date.now()})
     `;
+    // Carried into an interrupted fiber run, as a restarted facet does; its
+    // Task wake then reaches the root.
+    await importLegacyFibers(
+      this.tasks,
+      this.ctx.storage,
+      true,
+      async () => {}
+    );
+  }
+
+  /**
+   * Arm this facet's own fiber wake the way a fresh instance does on start
+   * when it finds fibers an earlier isolate left behind.
+   */
+  async armOwnFiberWake(): Promise<void> {
+    await importLegacyFibers(
+      this.tasks,
+      this.ctx.storage,
+      true,
+      this.lifecycle
+    );
   }
 
   async insertInterruptedManagedFiber(
@@ -486,6 +985,7 @@ export class CounterSubAgent extends Agent {
     snapshot?: unknown
   ): Promise<void> {
     const now = Date.now();
+    createLegacyFiberTables(this.ctx.storage.sql);
     this.sql`
       INSERT INTO cf_agents_fibers
         (fiber_id, idempotency_key, name, status, snapshot, metadata_json,
@@ -523,11 +1023,132 @@ export class CounterSubAgent extends Agent {
     }));
   }
 
+  /**
+   * Replaces this sub-agent's storage with what an agents@0.34 Agent that
+   * was a sub-agent left (a dump the release wrote), fibers running and
+   * settled in it. The three keys that say which sub-agent this is stay
+   * this object's own. Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedSubAgentStorage as ReleaseDump, {
+      keepKey: (key) =>
+        key === "cf_agents_facet_name" ||
+        key === "cf_agents_is_facet" ||
+        key === "cf_agents_parent_path"
+    });
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /**
+   * Task runs as agents@0.34 left them, in its own table and words: one
+   * completed, one failed, one cancelled, and one waiting for a time far
+   * off. After {@link seedReleasedStorageForTest}, before the isolate ends.
+   */
+  async seedReleasedTaskRunsForTest(): Promise<void> {
+    const now = Date.now();
+    const insert = (
+      runId: string,
+      state: string,
+      nextAt: number | null,
+      waitReason: string | null
+    ) =>
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agents_task_runs
+           (run_id, definition, input, state, retain, attempt, next_at,
+            wait_reason, cancel_requested, created_at, updated_at, settled_at)
+         VALUES (?, 'released-definition', '{"n":1}', ?, 1, 1, ?, ?, 0, ?, ?, ?)`,
+        runId,
+        state,
+        nextAt,
+        waitReason,
+        now,
+        now,
+        nextAt === null ? now : null
+      );
+    insert("done", "completed", null, null);
+    insert("bad", "failed", null, null);
+    insert("stopped", "cancelled", null, null);
+    insert("later", "waiting", now + 86_400_000, "sleep");
+    await this.ctx.storage.sync();
+  }
+
+  /**
+   * The default instance's runs tables (its own, and the two names an
+   * unfinished upgrade could leave), its columns and each seeded run's
+   * status.
+   */
+  async taskRunsForTest(): Promise<{
+    columns: string[];
+    runs: Record<string, string>;
+    tables: string[];
+  }> {
+    const sql = this.ctx.storage.sql;
+    const columns = sql
+      .exec<{
+        name: string;
+      }>("SELECT name FROM pragma_table_info('cf_agents_task_runs')")
+      .toArray()
+      .map((column) => column.name);
+    const word = columns.includes("status") ? "status" : "state";
+    return {
+      columns,
+      runs: Object.fromEntries(
+        sql
+          .exec<{
+            run_id: string;
+            word: string;
+          }>(
+            `SELECT run_id, ${word} AS word FROM cf_agents_task_runs
+             WHERE definition = 'released-definition'`
+          )
+          .toArray()
+          .map((row) => [row.run_id, row.word])
+      ),
+      tables: sql
+        .exec<{
+          name: string;
+        }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cf_agents_task_runs', 'cf_agents_task_runs_2', 'cf_agents_task_runs_next') ORDER BY name"
+        )
+        .toArray()
+        .map((row) => row.name)
+    };
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this sub-agent's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
+  /** Whether work is waiting or under way here. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
+  }
+
+  legacyFiberTables(): Record<string, number> {
+    const tables: Record<string, number> = {};
+    for (const { name } of this.sql<{ name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table'
+        AND name IN ('cf_agents_runs', 'cf_agents_fibers')
+    `) {
+      tables[name] = Number(
+        this.ctx.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${name}`).one().n
+      );
+    }
+    return tables;
+  }
+
   getRunningFiberCount(): number {
-    const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) as count FROM cf_agents_runs
-    `;
-    return rows[0]?.count ?? 0;
+    return Number(this.ctx.storage.sql.exec(OPEN_FIBER_RUNS_SQL).one().count);
   }
 
   getLocalJobIds(): string[] {
@@ -620,6 +1241,49 @@ export class CounterSubAgent extends Agent {
 // A SubAgent that itself spawns a child SubAgent.
 
 export class InnerSubAgent extends Agent {
+  /**
+   * Replaces this sub-agent's storage with what an agents@0.34 Agent that
+   * was a sub-agent left (a dump the release wrote), fibers running and
+   * settled in it. The three keys that say which sub-agent this is stay
+   * this object's own. Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedSubAgentStorage as ReleaseDump, {
+      keepKey: (key) =>
+        key === "cf_agents_facet_name" ||
+        key === "cf_agents_is_facet" ||
+        key === "cf_agents_parent_path"
+    });
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this sub-agent's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
+  /** Whether work is waiting or under way here. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
+  }
+
+  async treeScheduleRows(): Promise<TreeScheduleRow[]> {
+    return treeScheduleRows(this, false);
+  }
+
+  async treeBackdateSchedule(id: string): Promise<void> {
+    await treeBackdateSchedule(this, id);
+  }
+
   onStart() {
     this.sql`
       CREATE TABLE IF NOT EXISTS kv (
@@ -673,10 +1337,32 @@ export class InnerSubAgent extends Agent {
     name: string,
     snapshot?: unknown
   ): Promise<void> {
+    createLegacyFiberTables(this.ctx.storage.sql);
     this.sql`
       INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
       VALUES (${id}, ${name}, ${snapshot ? JSON.stringify(snapshot) : null}, ${Date.now()})
     `;
+    // Carried into an interrupted fiber run, as a restarted facet does; its
+    // Task wake then reaches the root.
+    await importLegacyFibers(
+      this.tasks,
+      this.ctx.storage,
+      true,
+      async () => {}
+    );
+  }
+
+  /**
+   * Arm this facet's own fiber wake the way a fresh instance does on start
+   * when it finds fibers an earlier isolate left behind.
+   */
+  async armOwnFiberWake(): Promise<void> {
+    await importLegacyFibers(
+      this.tasks,
+      this.ctx.storage,
+      true,
+      this.lifecycle
+    );
   }
 
   getRecoveredFibers(): Array<{
@@ -796,6 +1482,33 @@ export class InnerSubAgent extends Agent {
 }
 
 export class OuterSubAgent extends Agent {
+  /** The same four, for a sub-agent of this sub-agent. */
+  async innerSeedReleasedStorage(name: string): Promise<StorageShape> {
+    return (
+      await this.subAgent(InnerSubAgent, name)
+    ).seedReleasedStorageForTest();
+  }
+
+  async innerEndIsolate(name: string): Promise<void> {
+    await (await this.subAgent(InnerSubAgent, name)).endIsolateForTest();
+  }
+
+  async innerStorageShape(name: string): Promise<StorageShape> {
+    return (await this.subAgent(InnerSubAgent, name)).storageShapeForTest();
+  }
+
+  async innerWorkIsWaiting(name: string): Promise<boolean> {
+    return (await this.subAgent(InnerSubAgent, name)).workIsWaitingForTest();
+  }
+
+  async treeScheduleRows(): Promise<TreeScheduleRow[]> {
+    return treeScheduleRows(this, false);
+  }
+
+  async treeBackdateSchedule(id: string): Promise<void> {
+    await treeBackdateSchedule(this, id);
+  }
+
   async outerPing(): Promise<string> {
     return `outer:${this.name}`;
   }
@@ -921,6 +1634,7 @@ export class OuterSubAgent extends Agent {
   ): Promise<Array<{ className: string; name: string }>> {
     const inner = await this.subAgent(InnerSubAgent, innerName);
     await inner.insertInterruptedFiber(id, name, snapshot);
+    await inner.armOwnFiberWake();
     return inner.getSelfPath();
   }
 
@@ -1071,6 +1785,41 @@ type BroadcastState = { count: number; lastMsg: string };
 export class BroadcastSubAgent extends Agent<Cloudflare.Env, BroadcastState> {
   initialState: BroadcastState = { count: 0, lastMsg: "" };
 
+  /** Ids of the connections this facet was told closed, in order. */
+  readonly closedIds: string[] = [];
+
+  /**
+   * A socket that connects with `?hello=1` is broadcast to as soon as its
+   * connect is taken in: from `onConnect`.
+   */
+  onConnect(_connection: Connection, ctx: { request: Request }): void {
+    if (new URL(ctx.request.url).searchParams.get("hello") === "1") {
+      this.broadcast(JSON.stringify({ type: "connect-broadcast" }));
+    }
+  }
+
+  /**
+   * A socket that connects with `?early=1` is broadcast to before this
+   * sub-agent has taken its connect in: while its tags are read.
+   */
+  getConnectionTags(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): string[] {
+    if (new URL(ctx.request.url).searchParams.get("early") === "1") {
+      this.broadcast(JSON.stringify({ type: "early-broadcast" }));
+    }
+    return [];
+  }
+
+  onClose(connection: Connection): void {
+    this.closedIds.push(connection.id);
+  }
+
+  closedConnectionIds(): string[] {
+    return this.closedIds;
+  }
+
   /** Calls `this.broadcast(...)` directly from a facet RPC. */
   tryBroadcast(msg: string): string {
     try {
@@ -1175,17 +1924,158 @@ class DelayedForwardingSubAgentBridge extends RpcTarget {
   }
 }
 
+/** A sub-agent that fails to empty itself when it is deleted. */
+export class UnemptiableSubAgent extends CounterSubAgent {
+  override async _cf_emptyFacetStorage(): Promise<void> {
+    throw new Error("cannot empty");
+  }
+}
+
 export class TestSubAgentParent extends Agent {
+  /**
+   * Hold the `nth` facet init call from now on for `ms`, as a slow facet
+   * start does to one forwarded frame (F11).
+   */
+  delayFacetInitForTest(nth: number, ms: number): void {
+    const host = this as unknown as {
+      _runFacetInitInvocation<T>(body: () => Promise<T>): Promise<T>;
+    };
+    const original = host._runFacetInitInvocation.bind(this);
+    let calls = 0;
+    host._runFacetInitInvocation = async <T>(
+      body: () => Promise<T>
+    ): Promise<T> => {
+      calls++;
+      if (calls === nth) {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      }
+      return original(body);
+    };
+  }
+
+  private _subAgentClosesHandled = 0;
+
+  /** Sub-agent socket closes the root has finished handling. */
+  subAgentClosesHandledForTest(): number {
+    return this._subAgentClosesHandled;
+  }
+
+  constructor(...args: ConstructorParameters<typeof Agent>) {
+    super(...args);
+    // SAFETY: the fixture counts the root's handling of sub-agent closes.
+    const host = this as unknown as {
+      _cf_forwardSubAgentWebSocketClose(...args: unknown[]): Promise<boolean>;
+    };
+    const forward = host._cf_forwardSubAgentWebSocketClose.bind(this);
+    host._cf_forwardSubAgentWebSocketClose = async (...args: unknown[]) => {
+      try {
+        return await forward(...args);
+      } finally {
+        this._subAgentClosesHandled += 1;
+      }
+    };
+  }
+
+  private _fiberWakeRouteFailuresRemaining = 0;
   private _rootResolutionFailuresRemaining = 0;
-  private _nextRootResolutionDelayMs = 0;
   private _subAgentBroadcastFailuresRemaining = 0;
+
+  override async _cf_routeLifecycle(
+    target: Parameters<Agent["_cf_routeLifecycle"]>[0],
+    envelope: Parameters<Agent["_cf_routeLifecycle"]>[1]
+  ): Promise<unknown> {
+    if (
+      this._fiberWakeRouteFailuresRemaining > 0 &&
+      envelope.capability === "cf:facet-wake" &&
+      (envelope.payload as { type?: string }).type === "arm"
+    ) {
+      this._fiberWakeRouteFailuresRemaining -= 1;
+      throw new Error("simulated fiber wake route failure");
+    }
+    return super._cf_routeLifecycle(target, envelope);
+  }
+
+  async subAgentStartTwoFibersFirstWakeFails(
+    subAgentName: string
+  ): Promise<string> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    this._fiberWakeRouteFailuresRemaining = 1;
+    return child.startTwoFibersFirstWakeFails();
+  }
 
   failNextRootResolution(): void {
     this._rootResolutionFailuresRemaining += 1;
   }
 
-  delayNextRootResolution(delayMs: number): void {
-    this._nextRootResolutionDelayMs = delayMs;
+  /** The next root-side send or state write from a facet, held. */
+  private _connectionOperationHold:
+    | {
+        kind: "send" | "setState";
+        marker: string;
+        held: boolean;
+        release: () => void;
+        released: Promise<void>;
+      }
+    | undefined;
+  /** The facet socket states the root has applied, in order. */
+  private _appliedConnectionStates: unknown[] = [];
+
+  /**
+   * Hold the next facet `kind` operation that carries `marker` at the root
+   * until released. Other operations (a connect's own state write) pass.
+   */
+  holdNextConnectionOperationForTest(
+    kind: "send" | "setState",
+    marker: string
+  ): void {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._connectionOperationHold = {
+      kind,
+      marker,
+      held: false,
+      release,
+      released
+    };
+  }
+
+  isConnectionOperationHeldForTest(): boolean {
+    return this._connectionOperationHold?.held ?? false;
+  }
+
+  releaseConnectionOperationForTest(): void {
+    this._connectionOperationHold?.release();
+    this._connectionOperationHold = undefined;
+  }
+
+  appliedConnectionStatesForTest(): unknown[] {
+    return this._appliedConnectionStates;
+  }
+
+  private async _waitForConnectionOperationHold(
+    kind: "send" | "setState",
+    payload: unknown
+  ): Promise<void> {
+    const hold = this._connectionOperationHold;
+    if (!hold || hold.kind !== kind || hold.held) return;
+    const text =
+      typeof payload === "string" ? payload : JSON.stringify(payload);
+    if (!text?.includes(hold.marker)) return;
+    hold.held = true;
+    await hold.released;
+  }
+
+  override async _cf_setSubAgentConnectionState(
+    ...args: Parameters<Agent["_cf_setSubAgentConnectionState"]>
+  ): Promise<unknown> {
+    await this._waitForConnectionOperationHold("setState", args[1]);
+    const forwarded = await super._cf_setSubAgentConnectionState(...args);
+    // The socket's state after the write, in the order the root applied
+    // them; nothing when no socket took it.
+    if (forwarded !== null) this._appliedConnectionStates.push(forwarded);
+    return forwarded;
   }
 
   /** Forwards one frame through a deliberately slow live bridge. */
@@ -1248,6 +2138,7 @@ export class TestSubAgentParent extends Agent {
   }
 
   private _subAgentBroadcastCalls = 0;
+  private _subAgentConnectionSendCalls = 0;
   private _startsInThisInstance = 0;
 
   onStart(): void {
@@ -1261,6 +2152,35 @@ export class TestSubAgentParent extends Agent {
 
   subAgentBroadcastCallCount(): number {
     return this._subAgentBroadcastCalls;
+  }
+
+  /** Root calls a sub-agent has made to send on one of its connections. */
+  subAgentConnectionSendCallCount(): number {
+    return this._subAgentConnectionSendCalls;
+  }
+
+  override async _cf_sendToSubAgentConnection(
+    connectionId: string,
+    message: string | ArrayBuffer | ArrayBufferView,
+    ownerPath?: ReadonlyArray<AgentPathStep>
+  ): Promise<void> {
+    this._subAgentConnectionSendCalls += 1;
+    await this._waitForConnectionOperationHold("send", message);
+    await super._cf_sendToSubAgentConnection(connectionId, message, ownerPath);
+  }
+
+  override async _cf_sendManyToSubAgentConnection(
+    connectionId: string,
+    messages: ReadonlyArray<string | ArrayBuffer | ArrayBufferView>,
+    ownerPath?: ReadonlyArray<AgentPathStep>
+  ): Promise<void> {
+    this._subAgentConnectionSendCalls += 1;
+    await this._waitForConnectionOperationHold("send", messages);
+    await super._cf_sendManyToSubAgentConnection(
+      connectionId,
+      messages,
+      ownerPath
+    );
   }
 
   async broadcastFromSubAgentDetached(
@@ -1294,11 +2214,6 @@ export class TestSubAgentParent extends Agent {
     if (this._rootResolutionFailuresRemaining > 0) {
       this._rootResolutionFailuresRemaining -= 1;
       throw new Error("TestSubAgentParent root resolution failed");
-    }
-    if (this._nextRootResolutionDelayMs > 0) {
-      const delayMs = this._nextRootResolutionDelayMs;
-      this._nextRootResolutionDelayMs = 0;
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
     await super.__unsafe_ensureInitialized(props);
   }
@@ -1379,12 +2294,112 @@ export class TestSubAgentParent extends Agent {
     `;
   }
 
+  async subAgentJobsDuringTerminalReport(
+    subAgentName: string
+  ): Promise<string[]> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.jobsDuringTerminalReportForTest();
+  }
+
+  async subAgentWriteNamedStreams(subAgentName: string): Promise<unknown[][]> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.writeNamedStreamsForTest();
+  }
+
+  async subAgentRunNamedTasks(subAgentName: string): Promise<Array<unknown>> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.runNamedTasksForTest();
+  }
+
+  async subAgentRunLane(
+    subAgentName: string
+  ): Promise<Array<string | undefined>> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.runLaneForTest();
+  }
+
+  /**
+   * Leave a Task run open in the facet, reset the facet, and start it again
+   * through a stub kept from before, with no init call from this parent.
+   */
+  /**
+   * Start a never-ending alarm run in a facet and, after its dispatch
+   * budget passed, report the root's alarm: it must stay within 10 s, so a
+   * reset of the tree is noticed in seconds (#2847).
+   */
+  async subAgentRootAlarmDuringLongRun(
+    subAgentName: string
+  ): Promise<{ status?: string; alarmIn: number | null }> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.startLongAlarmRunForTest();
+    await new Promise((resolve) => setTimeout(resolve, 7_000));
+    const alarm = await this.ctx.storage.getAlarm();
+    return {
+      status: await child.runStatusForTest("long"),
+      alarmIn: alarm === null ? null : alarm - Date.now()
+    };
+  }
+
+  async subAgentHangingRunAfterKeptStubRestart(
+    subAgentName: string
+  ): Promise<string | undefined> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.startHangingRunForTest();
+    const idName = await child.facetIdName();
+    this.abortSubAgent(CounterSubAgent, subAgentName);
+    const exports = this.ctx.exports as unknown as Record<
+      string,
+      DurableObjectClass & Pick<DurableObjectNamespace, "idFromName">
+    >;
+    const stub = this.ctx.facets.get(
+      `CounterSubAgent\0${subAgentName}`,
+      () => ({
+        class: exports.CounterSubAgent,
+        id: exports.TestSubAgentParent.idFromName(idName ?? subAgentName)
+      })
+    ) as unknown as {
+      hangingRunAfterStartForTest(): Promise<string | undefined>;
+    };
+    return stub.hangingRunAfterStartForTest();
+  }
+
+  async subAgentDeliverThroughFlakySink(
+    subAgentName: string
+  ): Promise<{ status: string | undefined; attempts: number[] }> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.deliverThroughFlakySinkForTest();
+  }
+
+  async subAgentRunRememberTask(subAgentName: string): Promise<{
+    status: string | undefined;
+    seen: Array<{ local: unknown; rows: number }>;
+    rowsAfter: number;
+  }> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.runRememberForTest();
+  }
+
   async subAgentIncrement(
     subAgentName: string,
     counterId: string
   ): Promise<number> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
     return child.increment(counterId);
+  }
+
+  /** The child wipes its storage; what a later subAgent() call leaves stored. */
+  async subAgentNameAfterWipe(
+    subAgentName: string
+  ): Promise<string | undefined> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.wipeStorageForTest();
+    const again = await this.subAgent(CounterSubAgent, subAgentName);
+    return again.storedFacetNameForTest();
+  }
+
+  async subAgentIdentityWrites(subAgentName: string): Promise<number> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.identityWritesForTest();
   }
 
   async subAgentGet(subAgentName: string, counterId: string): Promise<number> {
@@ -1474,6 +2489,110 @@ export class TestSubAgentParent extends Agent {
     return replacement.get(STALE_FRAME_PROBE);
   }
 
+  async subAgentScheduleTimes(
+    subAgentName: string
+  ): Promise<Array<{ id: string; time: number }>> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.scheduleTimes();
+  }
+
+  /**
+   * Initialise a sub-agent as a root in jurisdiction `jurisdiction` would,
+   * and read back what it stored. Local runs have no jurisdictions.
+   */
+  async childRootJurisdictionForTest(
+    subAgentName: string,
+    jurisdiction: string
+  ): Promise<string | undefined> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    const path = await child.getSelfPath();
+    const identity =
+      this.ctx.storage.sql
+        .exec<{ identity_name: string | null }>(
+          "SELECT identity_name FROM cf_agents_sub_agents WHERE name = ?",
+          subAgentName
+        )
+        .toArray()[0]?.identity_name ?? subAgentName;
+    await (
+      child as unknown as {
+        _cf_initAsFacet(
+          name: string,
+          parentPath: unknown,
+          identityName: string,
+          rootChannel: undefined,
+          rootJurisdiction: string
+        ): Promise<void>;
+      }
+    )._cf_initAsFacet(
+      subAgentName,
+      path.slice(0, -1),
+      identity,
+      undefined,
+      jurisdiction
+    );
+    return child.storedRootJurisdictionForTest();
+  }
+
+  failNextAdoptsForTest(count: number): void {
+    failingAdopts = count;
+  }
+
+  /** Fail the next hand-over, held open until `releaseFailingAdoptForTest`. */
+  holdNextFailingAdoptForTest(): void {
+    failingAdopts = 1;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    failingAdoptGate = { entered: false, thrown: false, release, released };
+  }
+
+  failingAdoptEnteredForTest(): boolean {
+    return failingAdoptGate?.entered ?? false;
+  }
+
+  releaseFailingAdoptForTest(): void {
+    failingAdoptGate?.release();
+  }
+
+  /** The held hand-over has failed back to this root. */
+  failingAdoptThrownForTest(): boolean {
+    const thrown = failingAdoptGate?.thrown ?? false;
+    if (thrown) failingAdoptGate = undefined;
+    return thrown;
+  }
+
+  dropRootJobForTest(id: string): void {
+    this.sql`DELETE FROM cf_agents_jobs WHERE id = ${id}`;
+  }
+
+  /** Make the root's queue rows due, keeping their order. */
+  async makeRootQueueDueForTest(): Promise<void> {
+    this.sql`UPDATE cf_agents_jobs SET time = time - 120000
+      WHERE capability = 'queue'`;
+    await this.lifecycle.rearmAlarm();
+  }
+
+  rootJobPayload(id: string): unknown {
+    const [row] = this.sql<{ payload: string | null }>`
+      SELECT payload FROM cf_agents_jobs WHERE id = ${id}
+    `;
+    return row?.payload ? JSON.parse(row.payload) : undefined;
+  }
+
+  rootQueueTimes(): Array<{ id: string; time: number }> {
+    return this.sql<{ id: string; time: number }>`
+      SELECT id, time FROM cf_agents_jobs WHERE capability = 'queue'
+    `;
+  }
+
+  /** Run the Scheduler's start again, as a root's next start does. */
+  async restartSchedulerForTest(): Promise<void> {
+    await (
+      this as unknown as { scheduler: { onStart(): Promise<void> } }
+    ).scheduler.onStart();
+  }
+
   async subAgentScheduleDelayed(
     subAgentName: string,
     delaySeconds: number,
@@ -1494,17 +2613,89 @@ export class TestSubAgentParent extends Agent {
    * run it, then delete the facet. Returns the root queue rows after each
    * step so a test can assert the deletion cleaned the routed item up.
    */
-  async subAgentQueueThenDelete(subAgentName: string): Promise<{
-    beforeDelete: string[];
-    afterDelete: string[];
-  }> {
-    const itemId = await this.subAgentQueue(subAgentName, "orphan");
-    this
-      .sql`UPDATE cf_agents_jobs SET time = ${Date.now() + 86_400_000} WHERE id = ${itemId}`;
-    const beforeDelete = (await this.rootQueueRows()).map((row) => row.id);
-    await this.deleteSubAgent(CounterSubAgent, subAgentName);
-    const afterDelete = (await this.rootQueueRows()).map((row) => row.id);
-    return { beforeDelete, afterDelete };
+  async subAgentQueueRowIds(subAgentName: string): Promise<string[]> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.queueRowIds();
+  }
+
+  async subAgentDeclareLoggingSchedule(
+    subAgentName: string,
+    value: string
+  ): Promise<string[]> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.declareLoggingSchedule(value);
+  }
+
+  /**
+   * Leave a delayed schedule for a sub-agent in this root, due now, as the
+   * previous release kept it.
+   */
+  async insertLegacyRootSchedule(
+    subAgentName: string,
+    id: string,
+    value: string,
+    delayMs = 0,
+    callback = "scheduledCallback"
+  ): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    const selfPath = await child.getSelfPath();
+    this.sql`
+      INSERT INTO cf_agents_jobs (id, capability, fn, time, payload)
+      VALUES (${id}, 'scheduler', ${callback}, ${Date.now() + delayMs},
+        ${JSON.stringify({
+          payload: { value },
+          type: "delayed",
+          delayInSeconds: 1,
+          owner_path: JSON.stringify(selfPath),
+          owner_path_key: agentPathKey(selfPath)
+        })})
+    `;
+    await this.lifecycle.rearmAlarm();
+  }
+
+  /**
+   * Leave a queue item for a sub-agent in this root, due now, as the
+   * previous release kept it.
+   */
+  async insertLegacyRootQueueItem(
+    subAgentName: string,
+    id: string,
+    value: string,
+    delayMs = 0
+  ): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    const selfPath = await child.getSelfPath();
+    this.sql`
+      INSERT INTO cf_agents_jobs (id, capability, fn, time, payload)
+      VALUES (${id}, 'queue', 'queuedCallback', ${Date.now() + delayMs},
+        ${JSON.stringify({
+          payload: { value },
+          owner_path: JSON.stringify(selfPath),
+          owner_path_key: agentPathKey(selfPath),
+          push_id: "old"
+        })})
+    `;
+    await this.lifecycle.rearmAlarm();
+  }
+
+  /** A job of another owner whose payload happens to name a sub-agent path. */
+  async insertOtherOwnerJobNamingSubAgent(subAgentName: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    const selfPath = await child.getSelfPath();
+    this.sql`
+      INSERT INTO cf_agents_jobs (id, capability, fn, time, payload)
+      VALUES ('other-owner-job', 'other-owner', 'run', ${Date.now() + 60_000},
+        ${JSON.stringify({ owner_path_key: agentPathKey(selfPath) })})
+    `;
+  }
+
+  otherOwnerJobCount(): number {
+    return (
+      this.sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM cf_agents_jobs
+        WHERE capability = 'other-owner'
+      `[0]?.count ?? 0
+    );
   }
 
   async rootQueueRows(): Promise<
@@ -1567,6 +2758,69 @@ export class TestSubAgentParent extends Agent {
       // teardown actually happened, asserted by the caller.
       return e instanceof Error ? e.message : String(e);
     }
+  }
+
+  /**
+   * Queue a flaky item from the facet; once its first attempt failed and
+   * the facet waits to retry, push the same id with the same payload.
+   * Returns how many callback calls the facet logged once the queue drains.
+   */
+  async subAgentQueueReplacedDuringRetry(
+    subAgentName: string
+  ): Promise<number> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.queueRequeuingCallback("flaky-item", "same");
+    const waitFor = async (done: () => Promise<boolean>) => {
+      const deadline = Date.now() + 5_000;
+      while (!(await done()) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    // Wait for the replacement's run, then for longer than the old item's
+    // retry delay (300 ms), so a retry that wrongly survived has run too.
+    await waitFor(
+      async () => (await this.subAgentScheduleLog(subAgentName)).length >= 2
+    );
+    await waitFor(async () => (await child.queueRowIds()).length === 0);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    return (await this.subAgentScheduleLog(subAgentName)).length;
+  }
+
+  async subAgentScheduleFlaky(
+    subAgentName: string,
+    value: string
+  ): Promise<string> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.scheduleFlakyCallback(value);
+  }
+
+  /**
+   * Let the platform alarm run the backdated schedule; once the facet's
+   * first attempt has failed and it waits to retry, cancel the schedule from
+   * the facet. Returns how many attempts the facet logged. A manual
+   * `alarm()` here would race the platform alarm that any re-arm sets for
+   * the overdue row, and both could run the first attempt.
+   */
+  /**
+   * Make the schedule due and let the sub-agent run it; its first attempt
+   * cancels it and fails. Returns how many attempts ran once a retry would
+   * have had time to.
+   */
+  async runAlarmCancellingDuringRetry(
+    subAgentName: string,
+    _id: string
+  ): Promise<number> {
+    await this.lifecycle.rearmAlarm();
+    const deadline = Date.now() + 5_000;
+    while (
+      (await this.subAgentScheduleLog(subAgentName)).length === 0 &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // The retry would start within 300 ms; watch ten times that.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    return (await this.subAgentScheduleLog(subAgentName)).length;
   }
 
   async subAgentCancelSchedule(
@@ -1660,8 +2914,7 @@ export class TestSubAgentParent extends Agent {
   }
 
   async backdateSchedule(id: string): Promise<void> {
-    const past = Date.now() - 1_000;
-    this.sql`UPDATE cf_agents_jobs SET time = ${past} WHERE id = ${id}`;
+    await treeBackdateSchedule(this, id);
   }
 
   /** Drive a routed Task wake for a facet that is not in the registry. */
@@ -1690,41 +2943,9 @@ export class TestSubAgentParent extends Agent {
     `;
   }
 
-  async rootScheduleRows(): Promise<
-    Array<{
-      id: string;
-      callback: string;
-      ownerPath: string | null;
-      ownerPathKey: string | null;
-      type: string;
-      running: number;
-    }>
-  > {
-    return this.sql<{
-      id: string;
-      callback: string;
-      owner_path: string | null;
-      owner_path_key: string | null;
-      type: string;
-      running: number | null;
-    }>`
-      SELECT id,
-             fn AS callback,
-             json_extract(payload, '$.owner_path') AS owner_path,
-             json_extract(payload, '$.owner_path_key') AS owner_path_key,
-             json_extract(payload, '$.type') AS type,
-             COALESCE(running, 0) AS running
-      FROM cf_agents_jobs
-      WHERE capability = 'scheduler'
-      ORDER BY id
-    `.map((row) => ({
-      id: row.id,
-      callback: row.callback,
-      ownerPath: row.owner_path,
-      ownerPathKey: row.owner_path_key,
-      type: row.type,
-      running: row.running ?? 0
-    }));
+  /** Schedule rows across this root and its sub-agents. */
+  async rootScheduleRows(): Promise<TreeScheduleRow[]> {
+    return treeScheduleRows(this, true);
   }
 
   async subAgentRegistryRows(): Promise<
@@ -1921,6 +3142,48 @@ export class TestSubAgentParent extends Agent {
     return outer.scheduleInnerSet(innerName, delaySeconds, key, value);
   }
 
+  /**
+   * Start emptying an outer sub-agent, as a delete does just before it,
+   * then ask it to make a new sub-agent. Returns that request's error.
+   */
+  async newSubAgentWhileEmptyingForTest(outerName: string): Promise<string> {
+    const outer = await this.subAgent(OuterSubAgent, outerName);
+    await (
+      outer as unknown as {
+        _cf_emptyFacetStorage(rootClassName: string): Promise<void>;
+      }
+    )._cf_emptyFacetStorage(this.constructor.name);
+    try {
+      await outer.setInnerValue("made-while-emptying", "key", "value");
+      return "";
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  /** Make an UnemptiableSubAgent, delete it, and report what remains. */
+  async deleteUnemptiableForTest(
+    childName: string
+  ): Promise<{ deleted: boolean; listed: boolean }> {
+    await (
+      await this.subAgent(UnemptiableSubAgent, childName)
+    ).increment("count");
+    let deleted = true;
+    try {
+      await this.deleteSubAgent(UnemptiableSubAgent, childName);
+    } catch {
+      deleted = false;
+    }
+    return {
+      deleted,
+      listed: this.hasSubAgent(UnemptiableSubAgent, childName)
+    };
+  }
+
+  async nestedDeleteOuter(outerName: string): Promise<void> {
+    await this.deleteSubAgent(OuterSubAgent, outerName);
+  }
+
   async nestedPing(outerName: string): Promise<string> {
     const outer = await this.subAgent(OuterSubAgent, outerName);
     return outer.ping();
@@ -1978,7 +3241,7 @@ export class TestSubAgentParent extends Agent {
       name,
       snapshot
     );
-    await this._cf_registerFacetRun(innerSelfPath, id);
+    await this.armFacetFiberWake(innerSelfPath);
   }
 
   async nestedRecoveredFibers(
@@ -2000,6 +3263,37 @@ export class TestSubAgentParent extends Agent {
   async subAgentTrySchedule(subAgentName: string): Promise<string> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
     return child.trySchedule();
+  }
+
+  /** `keepAlive()` in `count` new sub-agents, one after the other, here. */
+  async keepAliveInNewSubAgentsForTest(count: number): Promise<string[]> {
+    const errors: string[] = [];
+    for (let i = 0; i < count; i++) {
+      errors.push(await this.subAgentTryKeepAlive(`ka-many-${i}`));
+    }
+    return errors;
+  }
+
+  /**
+   * Start a sub-agent, let it call its root, then wait in it until it has
+   * let go of the channel its root handed it.
+   */
+  async subAgentLetsGoOfRootChannelForTest(
+    subAgentName: string
+  ): Promise<{ held: boolean; released: boolean; after: string }> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.tryKeepAlive();
+    const { held, released } = await child.rootChannelReleasedForTest();
+    // Its next call to the root, made with no channel, still arrives.
+    return { held, released, after: await child.tryKeepAlive() };
+  }
+
+  async subAgentHoldsRootChannelAfterEmptyForTest(
+    subAgentName: string
+  ): Promise<{ before: boolean; after: boolean }> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.tryKeepAlive();
+    return child.holdsRootChannelAfterEmptyForTest(this.constructor.name);
   }
 
   async subAgentTryKeepAlive(subAgentName: string): Promise<string> {
@@ -2027,8 +3321,13 @@ export class TestSubAgentParent extends Agent {
     child.releaseHeldKeepAlives();
   }
 
+  async subAgentArmOwnFiberWake(subAgentName: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.armOwnFiberWake();
+  }
+
   getRootKeepAliveRefCount(): number {
-    return this._keepAliveRefs;
+    return this._keepAlive.holds;
   }
 
   async subAgentHoldFiber(
@@ -2070,6 +3369,88 @@ export class TestSubAgentParent extends Agent {
     return child.runFiberWithFailingCleanup(value, failBody);
   }
 
+  /** A sub-agent's sub-agent: `outer` is this agent's, `inner` is its. */
+  async nestedSeedReleasedStorage(
+    outer: string,
+    inner: string
+  ): Promise<StorageShape> {
+    return (await this.subAgent(OuterSubAgent, outer)).innerSeedReleasedStorage(
+      inner
+    );
+  }
+
+  async nestedEndIsolate(outer: string, inner: string): Promise<void> {
+    await (await this.subAgent(OuterSubAgent, outer)).innerEndIsolate(inner);
+  }
+
+  async nestedStorageShape(
+    outer: string,
+    inner: string
+  ): Promise<StorageShape> {
+    return (await this.subAgent(OuterSubAgent, outer)).innerStorageShape(inner);
+  }
+
+  async nestedWorkIsWaiting(outer: string, inner: string): Promise<boolean> {
+    if (await this.treeWorkIsWaiting()) return true;
+    return (await this.subAgent(OuterSubAgent, outer)).innerWorkIsWaiting(
+      inner
+    );
+  }
+
+  async subAgentSeedReleasedStorage(name: string): Promise<StorageShape> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.seedReleasedStorageForTest();
+  }
+
+  async subAgentSeedReleasedTaskRuns(name: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    await child.seedReleasedTaskRunsForTest();
+  }
+
+  async subAgentTaskRuns(name: string): Promise<{
+    columns: string[];
+    runs: Record<string, string>;
+    tables: string[];
+  }> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.taskRunsForTest();
+  }
+
+  async subAgentEndIsolate(name: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    await child.endIsolateForTest();
+  }
+
+  async subAgentStorageShape(name: string): Promise<StorageShape> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.storageShapeForTest();
+  }
+
+  /**
+   * Whether work is waiting here for a sub-agent: a sub-agent's wakes are
+   * this root's (its alarm, and the facet wakes it holds that are due), so
+   * the root says
+   * what the sub-agent's own storage cannot: a plain fiber left for its
+   * wake, for one.
+   */
+  async treeWorkIsWaiting(): Promise<boolean> {
+    return (await alarmIsDue(this.ctx)) || this.dueFiberWakeCount() > 0;
+  }
+
+  async subAgentWorkIsWaiting(name: string): Promise<boolean> {
+    if (await this.treeWorkIsWaiting()) return true;
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.workIsWaitingForTest();
+  }
+
+  /** Row counts of a sub-agent's old fiber tables that still exist. */
+  async subAgentLegacyFiberTables(
+    subAgentName: string
+  ): Promise<Record<string, number>> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.legacyFiberTables();
+  }
+
   async subAgentRunningFiberCount(subAgentName: string): Promise<number> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
     return child.getRunningFiberCount();
@@ -2095,7 +3476,7 @@ export class TestSubAgentParent extends Agent {
   ): Promise<void> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
     await child.insertInterruptedFiber(id, name, snapshot);
-    await this._cf_registerFacetRun(await child.getSelfPath(), id);
+    await child.armOwnFiberWake();
   }
 
   async insertSubAgentInterruptedManagedFiber(
@@ -2106,35 +3487,104 @@ export class TestSubAgentParent extends Agent {
   ): Promise<void> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
     await child.insertInterruptedManagedFiber(id, name, snapshot);
-    await this._cf_registerFacetRun(await child.getSelfPath(), id);
+    await child.armOwnFiberWake();
   }
 
-  async registerSubAgentFacetRunLeaseOnly(
+  async armSubAgentFiberWakeOnly(subAgentName: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await this.armFacetFiberWake(await child.getSelfPath());
+  }
+
+  /**
+   * Hold a facet wake for a path on this root, due now, as a root does for a
+   * facet that reported a due job.
+   */
+  async armFacetFiberWake(
+    selfPath: Array<{ className: string; name: string }>
+  ): Promise<void> {
+    await armFacetWake(
+      this.lifecycle,
+      { key: agentPathKey(selfPath) ?? "", data: JSON.stringify(selfPath) },
+      Date.now()
+    );
+  }
+
+  dueFiberWakeCount(): number {
+    return (
+      this.sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM cf_agents_jobs
+        WHERE (capability LIKE 'cf:facet-wake%'
+          OR (capability = 'tasks' AND payload LIKE '%owner_path_key%'))
+          AND time <= ${Date.now()}
+      `[0]?.count ?? 0
+    );
+  }
+
+  /** Path keys of the facet wakes this root holds. */
+  fiberWakeOwners(): string[] {
+    return this.sql<{ payload: string }>`
+      SELECT payload FROM cf_agents_jobs
+      WHERE capability LIKE 'cf:facet-wake%'
+        OR (capability = 'tasks' AND payload LIKE '%owner_path_key%')
+      ORDER BY id
+    `
+      .map((row) => {
+        const payload = JSON.parse(row.payload) as {
+          key?: string;
+          owner_path_key?: string;
+        };
+        return payload.key ?? payload.owner_path_key ?? "";
+      })
+      .filter((key, index, keys) => keys.indexOf(key) === index);
+  }
+
+  async insertSubAgentInterruptedFiberWithLegacyIndex(
     subAgentName: string,
-    id: string
+    id: string,
+    name: string,
+    snapshot?: { value?: string }
   ): Promise<void> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
-    await this._cf_registerFacetRun(await child.getSelfPath(), id);
+    await child.insertInterruptedFiber(id, name, snapshot);
+    this.insertLegacyFacetRunIndexRow(await child.getSelfPath(), id);
   }
 
-  facetRunRows(): Array<{
-    ownerPath: string;
-    ownerPathKey: string;
-    runId: string;
-  }> {
-    return this.sql<{
-      owner_path: string;
-      owner_path_key: string;
-      run_id: string;
-    }>`
-      SELECT owner_path, owner_path_key, run_id
-      FROM cf_agents_facet_runs
-      ORDER BY owner_path_key, run_id
-    `.map((row) => ({
-      ownerPath: row.owner_path,
-      ownerPathKey: row.owner_path_key,
-      runId: row.run_id
-    }));
+  /** Run the startup fiber recovery again, which carries old rows forward. */
+  async restartFibers(): Promise<void> {
+    await (
+      this as unknown as { _recoverFibers(): Promise<void> }
+    )._recoverFibers();
+  }
+
+  legacyFacetRunIndexExists(): boolean {
+    return (
+      this.sql`
+        SELECT 1 FROM sqlite_master
+        WHERE type = 'table' AND name = 'cf_agents_facet_runs'
+      `.length > 0
+    );
+  }
+
+  /** Insert the root-side facet fiber index an earlier release kept. */
+  insertLegacyFacetRunIndexRow(
+    selfPath: Array<{ className: string; name: string }>,
+    runId: string
+  ): void {
+    storeAgentAsReleased(this.ctx.storage);
+    this.sql`
+      CREATE TABLE IF NOT EXISTS cf_agents_facet_runs (
+        owner_path TEXT NOT NULL,
+        owner_path_key TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_path_key, run_id)
+      )
+    `;
+    const key = agentPathKey(selfPath) ?? "";
+    this.sql`
+      INSERT INTO cf_agents_facet_runs (owner_path, owner_path_key, run_id, created_at)
+      VALUES (${JSON.stringify(selfPath)}, ${key}, ${runId}, ${Date.now()})
+    `;
   }
 
   async subAgentTryCancelSchedule(subAgentName: string): Promise<string> {
@@ -2212,12 +3662,90 @@ export class TestSubAgentParent extends Agent {
 
   // ── Broadcast / setState regression tests ────────────────────────
 
+  async eventLogFacetPublish(child: string, data: string): Promise<number> {
+    return (await this.subAgent(EventLogSubAgent, child)).publish(data);
+  }
+
+  async eventLogFacetRelayOlderRootState(
+    child: string,
+    connectionId: string
+  ): Promise<boolean> {
+    return (await this.subAgent(EventLogSubAgent, child)).relayOlderRootState(
+      connectionId
+    );
+  }
+
+  async eventLogFacetSetStateThenRelayOlder(
+    child: string,
+    connectionId: string,
+    next: unknown,
+    older: unknown
+  ): Promise<unknown> {
+    return (
+      await this.subAgent(EventLogSubAgent, child)
+    ).setStateThenRelayOlder(connectionId, next, older);
+  }
+
+  async eventLogFacetHead(
+    child: string
+  ): Promise<{ epoch: string; seq: number }> {
+    return (await this.subAgent(EventLogSubAgent, child)).head();
+  }
+
+  async eventLogFacetRows(
+    child: string
+  ): Promise<{ seq_from: number; seq_to: number }[]> {
+    return (await this.subAgent(EventLogSubAgent, child)).rows();
+  }
+
+  /** End this object (and its facets) as a crash would. */
+  crashForTest(): void {
+    this.ctx.abort("test crash");
+  }
+
+  /** The event logs each root socket is recorded as following, by id. */
+  rootEventLogFlags(): Record<string, unknown> {
+    const flags: Record<string, unknown> = {};
+    // SAFETY: a test reads the root's own sockets, child-routed ones
+    // included, which `getConnections()` leaves out.
+    const webSockets = (
+      this as unknown as {
+        _webSockets: { getConnections(): Iterable<Connection> };
+      }
+    )._webSockets;
+    for (const connection of webSockets.getConnections()) {
+      flags[connection.id] =
+        this._unsafe_getConnectionFlag(connection, "_cf_logs") ?? null;
+    }
+    return flags;
+  }
+
+  async eventLogFacetRehydrate(child: string): Promise<void> {
+    await (await this.subAgent(EventLogSubAgent, child)).rehydrateConnections();
+  }
+
+  /** Whether the root's own SQLite has a stream block table (it must not). */
+  rootHasStreamBlocks(): boolean {
+    return (
+      this.ctx.storage.sql
+        .exec(
+          `SELECT 1 FROM sqlite_master WHERE name = 'cf_agents_stream_blocks'`
+        )
+        .toArray().length > 0
+    );
+  }
+
   async subAgentTryBroadcast(
     subAgentName: string,
     msg: string
   ): Promise<string> {
     const child = await this.subAgent(BroadcastSubAgent, subAgentName);
     return child.tryBroadcast(msg);
+  }
+
+  async subAgentClosedConnectionIds(subAgentName: string): Promise<string[]> {
+    const child = await this.subAgent(BroadcastSubAgent, subAgentName);
+    return child.closedConnectionIds();
   }
 
   async subAgentRelayBroadcastFromFreshContext(
@@ -2710,6 +4238,20 @@ export class SlowReplySubAgent extends Agent {
     return "sent";
   }
 
+  /** Sends several direct connection messages during the current frame. */
+  @callable()
+  sendConnectionMessagesNow(messages: string[]): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendConnectionMessagesNow requires an active connection"
+      );
+    }
+
+    for (const message of messages) connection.send(message);
+    return "sent";
+  }
+
   /** Sends once in the live frame and once after that frame completes. */
   @callable()
   sendLiveThenDetachedMessages(
@@ -2765,6 +4307,111 @@ export class SlowReplySubAgent extends Agent {
       );
     }
 
+    this.broadcast(broadcast);
+    connection.send(direct);
+    return "sent";
+  }
+
+  /**
+   * A send whose root call is still in flight, then a broadcast and a send:
+   * the broadcast and the second send both queue behind the first (#2055).
+   */
+  @callable()
+  sendBroadcastSendNow(
+    first: string,
+    broadcast: string,
+    direct: string
+  ): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendBroadcastSendNow requires an active connection"
+      );
+    }
+
+    connection.send(first);
+    this.broadcast(broadcast);
+    connection.send(direct);
+    return "sent";
+  }
+
+  /** How many broadcasts {@link sendThenBroadcastToAll} has made. */
+  broadcastsMade = 0;
+
+  /**
+   * A socket that connects with `?mark=1` is told how many of those
+   * broadcasts had been made when this sub-agent took it in.
+   */
+  onConnect(connection: Connection, ctx: { request: Request }): void {
+    if (new URL(ctx.request.url).searchParams.get("mark") === "1") {
+      connection.send(`taken-in-at:${this.broadcastsMade}`);
+    }
+  }
+
+  /**
+   * A send to the caller, then `count` broadcasts to every socket: they
+   * queue behind the send, one round trip through the root each.
+   */
+  @callable()
+  sendThenBroadcastToAll(count: number, tag: string): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendThenBroadcastToAll requires an active connection"
+      );
+    }
+    connection.send(`${tag}-first`);
+    for (let i = 0; i < count; i++) {
+      this.broadcastsMade = i + 1;
+      this.broadcast(`${tag}-${i}`);
+    }
+    return "sent";
+  }
+
+  /**
+   * A send, then `count` broadcasts that leave the caller out, then a send
+   * to the caller: that send is not a broadcast's recipient's.
+   */
+  @callable()
+  sendBroadcastsToOthersSendNow(
+    count: number,
+    tag: string,
+    direct: string
+  ): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendBroadcastsToOthersSendNow requires an active connection"
+      );
+    }
+    connection.send(`${tag}-first`);
+    for (let i = 0; i < count; i++) {
+      this.broadcast(`${tag}-${i}`, [connection.id]);
+    }
+    connection.send(direct);
+    return "sent";
+  }
+
+  /**
+   * Two sends (the second waits in an open batch), a broadcast, then a
+   * send that must not join the batch ahead of the broadcast (#2055).
+   */
+  @callable()
+  sendTwiceBroadcastSendNow(
+    first: string,
+    second: string,
+    broadcast: string,
+    direct: string
+  ): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendTwiceBroadcastSendNow requires an active connection"
+      );
+    }
+
+    connection.send(first);
+    connection.send(second);
     this.broadcast(broadcast);
     connection.send(direct);
     return "sent";
@@ -2902,6 +4549,19 @@ export class SlowReplySubAgent extends Agent {
     return "scheduled";
   }
 
+  /** Closes the connection during the current frame. */
+  @callable()
+  closeConnectionNow(code: number, reason: string): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.closeConnectionNow requires an active connection"
+      );
+    }
+    connection.close(code, reason);
+    return "closing";
+  }
+
   /** Schedules a connection close after the current frame completes. */
   @callable()
   closeConnectionAfterDelay(code: number, reason: string): string {
@@ -2918,6 +4578,15 @@ export class SlowReplySubAgent extends Agent {
       })
     );
     return "scheduled";
+  }
+
+  /** A chunk over the frame limit, then more: nothing after the error. */
+  @callable({ streaming: true })
+  hugeStream(stream: StreamingResponse): void {
+    stream.send("small");
+    stream.send("x".repeat(33 * 1024 * 1024));
+    stream.send("chunk after");
+    stream.end("done");
   }
 
   @callable({ streaming: true })
@@ -2956,7 +4625,7 @@ export { _a as TestMinifiedNameParentAgent };
 // root Agent (`BodyProbeRootAgent`). The root is the control: it
 // proves the *test harness* can stream a request body, so a hang on
 // the facet path can be attributed to the forwarder rather than to
-// vitest-pool-workers.
+// the Vitest plugin.
 
 function toHex(buf: ArrayBuffer): string {
   return Array.from(new Uint8Array(buf))
@@ -3038,5 +4707,87 @@ export class BodyProbeSubAgent extends Agent {
 export class BodyProbeRootAgent extends Agent {
   override async onRequest(request: Request): Promise<Response> {
     return handleBodyProbe(this.name, request);
+  }
+}
+
+/** A schedule row anywhere in a sub-agent tree, with the path that holds it. */
+type TreeScheduleRow = {
+  id: string;
+  callback: string;
+  ownerPath: string | null;
+  ownerPathKey: string | null;
+  type: string;
+  running: number;
+};
+
+/** Sub-agent classes the tree helpers walk into. */
+function treeClasses(): Record<
+  string,
+  typeof CounterSubAgent | typeof InnerSubAgent | typeof OuterSubAgent
+> {
+  return { CounterSubAgent, InnerSubAgent, OuterSubAgent };
+}
+
+function registeredSubAgents(
+  agent: Agent
+): Array<{ class: string; name: string }> {
+  try {
+    return agent.sql<{ class: string; name: string }>`
+      SELECT class, name FROM cf_agents_sub_agents ORDER BY class, name`;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Every schedule row in `agent` and the sub-agents below it. Each sub-agent
+ * keeps its own schedules, so a test reads the tree, not only the root.
+ */
+async function treeScheduleRows(
+  agent: Agent,
+  isRoot: boolean
+): Promise<TreeScheduleRow[]> {
+  const ownerPath = isRoot ? null : JSON.stringify(agent.selfPath);
+  const ownerPathKey = isRoot ? null : (agentPathKey(agent.selfPath) ?? null);
+  const rows: TreeScheduleRow[] = agent.sql<{
+    id: string;
+    callback: string;
+    type: string;
+    running: number;
+  }>`
+    SELECT id, fn AS callback, json_extract(payload, '$.type') AS type,
+           COALESCE(running, 0) AS running
+    FROM cf_agents_jobs WHERE capability = 'scheduler'
+  `.map((row) => ({ ...row, ownerPath, ownerPathKey }));
+  for (const child of registeredSubAgents(agent)) {
+    const cls = treeClasses()[child.class];
+    if (!cls) continue;
+    const stub = (await agent.subAgent(
+      cls as typeof CounterSubAgent,
+      child.name
+    )) as unknown as {
+      treeScheduleRows(): Promise<TreeScheduleRow[]>;
+    };
+    rows.push(...(await stub.treeScheduleRows()));
+  }
+  return rows.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Make schedule `id` due, wherever in the tree it lives. */
+async function treeBackdateSchedule(agent: Agent, id: string): Promise<void> {
+  const past = Date.now() - 1_000;
+  const changed = agent.sql<{ id: string }>`
+    UPDATE cf_agents_jobs SET time = ${past} WHERE id = ${id} RETURNING id`;
+  if (changed.length > 0) await agent.lifecycle.rearmAlarm();
+  for (const child of registeredSubAgents(agent)) {
+    const cls = treeClasses()[child.class];
+    if (!cls) continue;
+    const stub = (await agent.subAgent(
+      cls as typeof CounterSubAgent,
+      child.name
+    )) as unknown as {
+      treeBackdateSchedule(id: string): Promise<void>;
+    };
+    await stub.treeBackdateSchedule(id);
   }
 }

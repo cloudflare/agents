@@ -1,3 +1,4 @@
+import { ROW_VALUE_BYTES } from "agents/chat";
 import { env, exports } from "cloudflare:workers";
 import { describe, it, expect } from "vitest";
 import type { UIMessage as ChatMessage } from "ai";
@@ -10,7 +11,6 @@ describe("GET /get-messages endpoint", () => {
 
     // First, establish a WebSocket to create the DO instance
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
     ws.close(1000);
 
     const res = await exports.default.fetch(
@@ -25,7 +25,6 @@ describe("GET /get-messages endpoint", () => {
   it("returns persisted messages in chronological order", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -67,13 +66,12 @@ describe("GET /get-messages endpoint", () => {
   it("streams a transcript with offloaded payloads as the same JSON array", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
     // One row large enough that Sessions offloads its payload, so the
     // streamed response has to reconstruct across batch boundaries.
-    const hugeOutput = "Q".repeat(1_900_000);
+    const hugeOutput = "Q".repeat(ROW_VALUE_BYTES + 100_000);
     const messages: ChatMessage[] = [
       {
         id: "stream-get-1",
@@ -139,7 +137,6 @@ describe("onRequest override patterns", () => {
     const room = crypto.randomUUID();
 
     const { ws } = await connectChatWS(`/agents/agent-with-super-call/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.AgentWithSuperCall, room);
     const messages: ChatMessage[] = [
@@ -164,7 +161,6 @@ describe("onRequest override patterns", () => {
     const { ws } = await connectChatWS(
       `/agents/agent-without-super-call/${room}`
     );
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.AgentWithoutSuperCall, room);
     const messages: ChatMessage[] = [
@@ -193,7 +189,6 @@ describe("onRequest override patterns", () => {
     const { ws } = await connectChatWS(
       `/agents/agent-without-super-call/${room}`
     );
-    await new Promise((r) => setTimeout(r, 50));
     ws.close(1000);
 
     const res = await exports.default.fetch(

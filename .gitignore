@@ -138,7 +138,8 @@ packages/*/docs
 .yarn/install-state.gz
 .pnp.*
 
-# cloudflare/wrangler
+# cloudflare (cf build output, generated types, local state) and wrangler
+.cloudflare
 .wrangler
 .wrangler-*
 .dev.vars
@@ -170,3 +171,7 @@ package-lock.json
 
 # Built by packages/agents/scripts/build-daemon.ts
 packages/agents/src/harness/container/daemon-source.generated.ts
+packages/agents/src/harness/think/extensions/worker-runtime.generated.ts
+
+# Vitest browser-mode failure screenshots
+.vitest-attachments/

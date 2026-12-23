@@ -1,14 +1,13 @@
 import { env } from "cloudflare:workers";
 import { describe, it, expect } from "vitest";
 import type { UIMessage as ChatMessage } from "ai";
-import { connectChatWS } from "./test-utils";
+import { connectChatWS, socketBarrier } from "./test-utils";
 import { getAgentByName } from "agents";
 
 describe("maxPersistedMessages", () => {
   it("does not limit messages when maxPersistedMessages is undefined", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -30,7 +29,6 @@ describe("maxPersistedMessages", () => {
   it("deletes oldest messages when count exceeds limit", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -62,7 +60,6 @@ describe("maxPersistedMessages", () => {
   it("keeps all messages when count is under the limit", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -85,7 +82,6 @@ describe("maxPersistedMessages", () => {
   it("enforces limit across multiple persist calls", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -164,7 +160,6 @@ describe("maxPersistedMessages", () => {
   it("deletes more than 100 excess messages via batched IN deletes", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -196,10 +191,144 @@ describe("maxPersistedMessages", () => {
     ws.close(1000);
   });
 
+  it("a limit set after the agent was built holds for the replies its turns store", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const agentStub = await getAgentByName(env.TestChatAgent, room);
+    // Set as an app sets it: a class field or an assignment in its
+    // constructor, both after the base class was built.
+    await agentStub.setMaxPersistedMessages(2);
+
+    const ask = (id: string) =>
+      new Promise<void>((resolve) => {
+        const onMessage = (event: MessageEvent) => {
+          const frame = JSON.parse(event.data as string) as {
+            type?: string;
+            id?: string;
+            done?: boolean;
+          };
+          if (
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === id &&
+            frame.done === true
+          ) {
+            ws.removeEventListener("message", onMessage);
+            resolve();
+          }
+        };
+        ws.addEventListener("message", onMessage);
+        ws.send(
+          JSON.stringify({
+            type: "cf_agent_use_chat_request",
+            id,
+            init: {
+              method: "POST",
+              body: JSON.stringify({
+                messages: [
+                  {
+                    id: `u-${id}`,
+                    role: "user",
+                    parts: [{ type: "text", text: `Question ${id}` }]
+                  }
+                ]
+              })
+            }
+          })
+        );
+      });
+    await ask("r1");
+    await ask("r2");
+    await ask("r3");
+    // Three questions and three replies were stored by turns: the oldest
+    // went after each reply.
+    expect(await agentStub.getMessageCount()).toBe(2);
+    ws.close(1000);
+  });
+
+  it("a tab that still shows trimmed messages does not bring them back on its next send", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const agentStub = await getAgentByName(env.TestChatAgent, room);
+    await agentStub.setMaxPersistedMessages(4);
+
+    // The tab keeps every message it ever showed, questions and replies,
+    // and sends them all with each question, as a tab that was not
+    // reloaded does.
+    const shown: ChatMessage[] = [];
+    const ask = (n: number) =>
+      new Promise<void>((resolve) => {
+        const id = `r${n}`;
+        const question: ChatMessage = {
+          id: `u${n}`,
+          role: "user",
+          parts: [{ type: "text", text: `Question ${n}` }]
+        };
+        shown.push(question);
+        const onMessage = (event: MessageEvent) => {
+          const frame = JSON.parse(event.data as string) as {
+            type?: string;
+            id?: string;
+            done?: boolean;
+          };
+          if (
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === id &&
+            frame.done === true
+          ) {
+            ws.removeEventListener("message", onMessage);
+            resolve();
+          }
+        };
+        ws.addEventListener("message", onMessage);
+        ws.send(
+          JSON.stringify({
+            type: "cf_agent_use_chat_request",
+            id,
+            init: {
+              method: "POST",
+              body: JSON.stringify({ messages: shown })
+            }
+          })
+        );
+      });
+    for (const n of [1, 2, 3, 4]) {
+      await ask(n);
+      // The tab shows the reply too, and sends it back with the rest.
+      const reply = ((await agentStub.getPersistedMessages()) as ChatMessage[])
+        .filter((m) => m.role === "assistant")
+        .at(-1);
+      if (reply) shown.push(reply);
+    }
+    expect(shown.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+
+    // The last two exchanges are kept, in order: the first one, which the
+    // tab sent again with every question, is not back in place of them.
+    const kept = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(kept.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+    expect(kept.filter((m) => m.role === "user").map((m) => m.id)).toEqual([
+      "u3",
+      "u4"
+    ]);
+    ws.close(1000);
+  });
+
   it("can be disabled by setting to null", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const agentStub = await getAgentByName(env.TestChatAgent, room);
 
@@ -232,5 +361,82 @@ describe("maxPersistedMessages", () => {
     expect(await agentStub.getMessageCount()).toBeGreaterThan(3);
 
     ws.close(1000);
+  });
+});
+
+describe("hydrationByteBudget", () => {
+  it("a budget set after the agent was built bounds the lists a turn sends the tabs", async () => {
+    const room = crypto.randomUUID();
+    const path = `/agents/test-chat-agent/${room}`;
+    const { ws } = await connectChatWS(path);
+    const agentStub = await getAgentByName(env.TestChatAgent, room);
+    // A chat far larger than the budget: 60 messages of about 600 bytes.
+    await agentStub.persistMessages(
+      Array.from({ length: 60 }, (_, i) => ({
+        id: `old-${i}`,
+        role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+        parts: [{ type: "text" as const, text: `${i} `.repeat(200) }]
+      }))
+    );
+    await agentStub.setHydrationByteBudgetForTest(5_000);
+
+    // Another tab watches: it is sent the list around the turn.
+    const { ws: watcher } = await connectChatWS(path);
+    const lists: Array<{ messages: unknown[]; bytes: number }> = [];
+    const watched: unknown[] = [];
+    watcher.addEventListener("message", (event: MessageEvent) => {
+      const text = event.data as string;
+      const frame = JSON.parse(text) as { type?: string; messages?: unknown[] };
+      watched.push(frame);
+      if (frame.type === "cf_agent_chat_messages" && frame.messages) {
+        lists.push({ messages: frame.messages, bytes: text.length });
+      }
+    });
+    const done = new Promise<void>((resolve) => {
+      ws.addEventListener("message", (event: MessageEvent) => {
+        const frame = JSON.parse(event.data as string) as {
+          type?: string;
+          id?: string;
+          done?: boolean;
+        };
+        if (
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.id === "r-budget" &&
+          frame.done === true
+        ) {
+          resolve();
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "r-budget",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-budget",
+                role: "user",
+                parts: [{ type: "text", text: "And now?" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await done;
+    await socketBarrier(watcher, watched);
+
+    // The turn read the window, and each list it sent is that window: a
+    // few messages, not the 62 the chat holds.
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) {
+      expect(list.messages.length).toBeLessThan(20);
+      expect(list.bytes).toBeLessThan(15_000);
+    }
+    ws.close(1000);
+    watcher.close(1000);
   });
 });

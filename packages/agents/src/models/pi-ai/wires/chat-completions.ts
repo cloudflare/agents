@@ -20,14 +20,22 @@ import {
   type ToolCall,
   createAssistantMessageEventStream,
   getCurrentTools,
-  parseStreamingJson
+  ToolCallArgumentsStream
 } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
+import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
+import { isOpenRouterModel } from "@earendil-works/pi-ai/utils/openrouter-cost";
+import {
+  applyOpenRouterNativeFinishReason,
+  flagOpenRouterEmptyStop,
+  readOpenRouterNativeFinishReason
+} from "@earendil-works/pi-ai/utils/openrouter-finish-reason";
 import {
   type CompatWarning,
   normalizeChatCompletion,
   normalizeChatCompletionsStream,
-  prepareChatCompletionsRequest
+  prepareChatCompletionsRequest,
+  quirksFor
 } from "../../core/chat-completions";
 import { sseDataStream } from "../../core/sse";
 import type { Transport } from "../../core/transport";
@@ -61,9 +69,11 @@ const STRICT_OPENAI_COMPAT: Compat = {
   maxTokensField: "max_tokens",
   openRouterRouting: {},
   requiresAssistantAfterToolResult: false,
+  requiresNonNullAssistantContent: false,
   requiresReasoningContentOnAssistantMessages: false,
   requiresThinkingAsText: false,
   requiresToolResultName: false,
+  requiresToolsWithToolHistory: false,
   sendSessionAffinityHeaders: false,
   sessionAffinityFormat: "openai",
   supportsDeveloperRole: false,
@@ -124,8 +134,7 @@ interface Chunk {
 }
 
 type TextBlock = { type: "text"; text: string };
-type ToolCallBlock = ToolCall & { partialArguments?: string };
-type Block = TextBlock | ThinkingContent | ToolCallBlock;
+type Block = TextBlock | ThinkingContent | ToolCall;
 
 function mapFinishReason(reason: string): AssistantMessage["stopReason"] {
   switch (reason) {
@@ -174,9 +183,23 @@ function isFinalizer(call: ToolCallDelta): boolean {
 class CompletionAssembler {
   private textBlock: TextBlock | undefined;
   private thinkingBlock: ThinkingContent | undefined;
-  private readonly openToolCalls = new Map<number, ToolCallBlock>();
+  private readonly openToolCalls = new Map<number, ToolCall>();
+  /**
+   * Each open call's argument text, parsed as it arrives. Kept here rather
+   * than on the block, so the raw text never reaches a partial message.
+   */
+  private readonly toolCallArguments = new Map<
+    number,
+    ToolCallArgumentsStream
+  >();
   private readonly closedToolCalls = new Set<number>();
   private lastToolIndex: number | undefined;
+  /**
+   * OpenRouter's `native_finish_reason`, the upstream provider's own reason.
+   * Kept across chunks, as pi-ai does, so a trailing chunk that repeats
+   * `finish_reason` without it does not drop it.
+   */
+  private nativeFinishReason: string | undefined;
   private readonly blocks: Block[];
 
   constructor(
@@ -189,12 +212,6 @@ class CompletionAssembler {
 
   private indexOf(block: Block): number {
     return this.blocks.indexOf(block);
-  }
-
-  stripScratch(): void {
-    for (const block of this.blocks) {
-      if (block.type === "toolCall") delete block.partialArguments;
-    }
   }
 
   private endText(): void {
@@ -273,8 +290,11 @@ class CompletionAssembler {
     const block = this.openToolCalls.get(index);
     if (block === undefined || this.closedToolCalls.has(index)) return;
     this.closedToolCalls.add(index);
-    block.arguments = parseStreamingJson(block.partialArguments ?? "");
-    delete block.partialArguments;
+    const args = this.toolCallArguments.get(index);
+    this.toolCallArguments.delete(index);
+    // One full parse of the complete text; malformed arguments set
+    // `argumentsError`, which tool validation reports back to the model.
+    Object.assign(block, (args ?? new ToolCallArgumentsStream()).finish());
     this.stream.push({
       contentIndex: this.indexOf(block),
       partial: this.output,
@@ -308,10 +328,10 @@ class CompletionAssembler {
           arguments: {},
           id: call.id ?? crypto.randomUUID(),
           name: name ?? "",
-          partialArguments: "",
           type: "toolCall"
         };
         this.openToolCalls.set(index, block);
+        this.toolCallArguments.set(index, new ToolCallArgumentsStream());
         this.blocks.push(block);
         this.stream.push({
           contentIndex: this.indexOf(block),
@@ -324,8 +344,12 @@ class CompletionAssembler {
       }
       this.lastToolIndex = index;
       if (args.length > 0) {
-        block.partialArguments = (block.partialArguments ?? "") + args;
-        block.arguments = parseStreamingJson(block.partialArguments);
+        let stream = this.toolCallArguments.get(index);
+        if (stream === undefined) {
+          stream = new ToolCallArgumentsStream();
+          this.toolCallArguments.set(index, stream);
+        }
+        block.arguments = stream.append(args);
         this.stream.push({
           contentIndex: this.indexOf(block),
           delta: args,
@@ -336,11 +360,28 @@ class CompletionAssembler {
     }
   }
 
-  private applyFinishReason(reason: string | null | undefined): boolean {
+  private applyFinishReason(choice: Choice | undefined): boolean {
+    if (choice !== undefined && isOpenRouterModel(this.model)) {
+      this.nativeFinishReason =
+        readOpenRouterNativeFinishReason(choice) ?? this.nativeFinishReason;
+    }
+    const reason = choice?.finish_reason;
     if (reason === null || reason === undefined) return false;
+    this.output.rawStopReason = reason;
     this.output.stopReason = mapFinishReason(reason);
     if (this.output.stopReason === "error") {
-      this.output.errorMessage = `The model stopped with finish_reason "${reason}".`;
+      // pi-ai's own wording: its retry classifier matches
+      // "Provider finish_reason: error", a vendor's mid-stream failure.
+      this.output.errorMessage = `Provider finish_reason: ${reason}`;
+    }
+    if (this.nativeFinishReason !== undefined) {
+      // pi-ai's own recording: rawStopReason "stop.MALFORMED_RESPONSE", and
+      // the native reason appended to an error message.
+      applyOpenRouterNativeFinishReason(
+        this.output,
+        reason,
+        this.nativeFinishReason
+      );
     }
     return true;
   }
@@ -365,7 +406,7 @@ class CompletionAssembler {
     if (chunk.usage !== undefined && chunk.usage !== null) {
       this.output.usage = usageFromOpenAI(this.model, chunk.usage);
     }
-    const finished = this.applyFinishReason(choice?.finish_reason);
+    const finished = this.applyFinishReason(choice);
     const delta = choice?.delta ?? choice?.message;
     if (delta !== undefined) {
       for (const field of REASONING_FIELDS) {
@@ -419,6 +460,13 @@ class CompletionAssembler {
       }
     } else if (this.output.stopReason === "stop" && hasToolCalls) {
       this.output.stopReason = "toolUse";
+    }
+    if (this.nativeFinishReason !== undefined) {
+      // pi-ai's own check: OpenRouter reports Gemini's transient
+      // MALFORMED_RESPONSE as "stop" once reasoning has streamed, so such a
+      // stop with no text or tool calls becomes the retryable empty-response
+      // error. Every other native reason stays a stop, recorded.
+      flagOpenRouterEmptyStop(this.output, this.nativeFinishReason);
     }
   }
 }
@@ -500,6 +548,26 @@ function applyReasoning(
   return ignored;
 }
 
+/**
+ * The output cap for a simple call that sets none, for a Workers AI model that
+ * would otherwise stop at 256 tokens: pi-ai's own default, the model's limit
+ * fitted into its context window. The Pi harness sets no cap for a turn.
+ *
+ * Every other model gets no cap, because it already writes up to its own
+ * limit. pi-ai's estimate of the input can be half the real count (Chinese
+ * text), and some models refuse a request whose input and cap together exceed
+ * the window.
+ */
+function defaultMaxTokens(request: WireRequest): number | undefined {
+  const { model, context } = request;
+  if (!request.simple || model.api !== CLOUDFLARE_AI_API) return undefined;
+  if (quirksFor(model.id).uncappedOutput !== "256") return undefined;
+  const cap = clampMaxTokensToContext(model, context, model.maxTokens);
+  // Near a full window the fitted cap falls below the 256 tokens the model
+  // writes without one, so sending it would only shorten the reply.
+  return cap < Math.min(256, model.maxTokens) ? undefined : cap;
+}
+
 /** Streams a chat-completions request and maps it onto pi-ai events. */
 export function streamCompletions(
   request: WireRequest,
@@ -540,8 +608,8 @@ export function streamCompletions(
       if (request.toolChoice !== undefined) {
         strict.tool_choice = request.toolChoice;
       }
-      if (options.maxTokens !== undefined)
-        strict.max_tokens = options.maxTokens;
+      const maxTokens = options.maxTokens ?? defaultMaxTokens(request);
+      if (maxTokens !== undefined) strict.max_tokens = maxTokens;
       if (options.temperature !== undefined) {
         strict.temperature = options.temperature;
       }
@@ -561,7 +629,7 @@ export function streamCompletions(
         ? prepareChatCompletionsRequest(strict, model.id, {
             workersAI: optionsOf(model)?.workersAI
           })
-        : { body: strict, reasoningOff: false, warnings: [] };
+        : { body: strict, warnings: [] };
       recordWarnings(output, [...ignored, ...prepared.warnings]);
       const overridden = await options.onPayload?.(prepared.body, model);
       const payload =
@@ -569,23 +637,30 @@ export function streamCompletions(
           ? prepared.body
           : (overridden as Record<string, unknown>);
 
-      response = workersAI
-        ? await transport.run({
-            format: "chat-completions",
-            gateway: resolved.gateway,
-            headers: request.headers,
-            input: payload,
-            model: model.id,
-            signal: options.signal
-          })
-        : await sendGateway(
-            request,
-            transport,
-            payload,
-            openAIVendorHeaders(),
-            "chat-completions"
-          );
-      await options.onResponse?.(responseInfo(response), model);
+      // Every response is reported, a gateway failure that throws included,
+      // as pi-ai reports error responses too.
+      const reportResponse = (raw: Response) =>
+        options.onResponse?.(responseInfo(raw), model);
+      if (workersAI) {
+        response = await transport.run({
+          format: "chat-completions",
+          gateway: resolved.gateway,
+          headers: request.headers,
+          input: payload,
+          model: model.id,
+          signal: options.signal
+        });
+        await reportResponse(response);
+      } else {
+        response = await sendGateway(
+          request,
+          transport,
+          payload,
+          openAIVendorHeaders(),
+          "chat-completions",
+          reportResponse
+        );
+      }
       attachCorrelation(
         output,
         correlationDetails(request, response, transport)
@@ -610,11 +685,7 @@ export function streamCompletions(
           request.streamIdleTimeoutMs
         ).pipeThrough(sseDataStream());
         const chunks = workersAI
-          ? decoded.pipeThrough(
-              normalizeChatCompletionsStream(model.id, {
-                reasoningOff: prepared.reasoningOff
-              })
-            )
+          ? decoded.pipeThrough(normalizeChatCompletionsStream(model.id))
           : decoded;
         const reader = chunks.getReader();
         try {
@@ -665,7 +736,6 @@ export function streamCompletions(
       if (response?.body !== null && response?.body?.locked === false) {
         void response.body.cancel().catch(() => {});
       }
-      assembler.stripScratch();
       failStream(stream, output, error, options.signal);
     }
   })();

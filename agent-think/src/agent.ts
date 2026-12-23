@@ -74,8 +74,7 @@ export interface AgentThinkSubmissionStatus {
 
 /**
  * agent-think's identity and operating contract as a durable, read-only
- * context block. Unlike getSystemPrompt(), this block remains present when
- * Think adds its own skills catalog context.
+ * context block, rendered next to Think's own skills catalog context.
  */
 export function agentThinkContext(
   getContext: () => RunContext | null
@@ -162,8 +161,6 @@ export class ThinkAgent extends ThinkBase {
   /** Capture full model/tool payloads while validating the tracing preview. */
   override storeMessages = true;
   override storeTools = true;
-
-  override skillWorkspace = { root: "/workspace/.agents/skills" };
 
   readonly #workspaceAgent: DurableObjectStub<WorkspaceAgent>;
   #workspaceReady: Promise<RemoteWorkspace> | null = null;
@@ -310,7 +307,9 @@ export class ThinkAgent extends ThinkBase {
 
   /**
    * Kick off the agent turn using Think's native durable submission —
-   * no Workflow, no poll loop. `submitMessages` persists the turn and
+   * no Workflow, no poll loop. (An earlier version ran the turn in a
+   * Workflow; its 10-minute step timeout and retry from scratch were how
+   * most runs died.) `submitMessages` persists the turn and
    * Think drains it in the background (its own DO alarm), surviving
    * eviction; progress and the terminal state are observed via the
    * onStart/onEvent/onDone/onError hooks below (which is also where
@@ -466,6 +465,9 @@ export class ThinkAgent extends ThinkBase {
   // Every line is one JSON object prefixed with `agent-think`, so a whole run
   // can be reconstructed from `wrangler tail` after the fact. The session
   // (repo#issue) is always attached so concurrent runs stay separable.
+  // `wrangler tail` drops lines mid-run and shows nothing for gh-app; when it
+  // does, the issue's reactions and comments, gh-app's `handled:*` KV markers
+  // and the thread UI are the record.
 
   #log(event: string, data: Record<string, unknown>): void {
     const ctx = this.#context;

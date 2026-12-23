@@ -29,11 +29,11 @@ pnpm install
 pnpm start
 ```
 
-The `AI` binding has no local implementation, so `pnpm start` runs it remotely against the account you're logged in to with `wrangler login`. The model, `web_search`, and HTML/PDF/Office → Markdown conversion (`env.AI.toMarkdown`) all go through it. If you belong to more than one account, set `CLOUDFLARE_ACCOUNT_ID`.
+The `AI` binding has no local implementation, so `pnpm start` runs it remotely against the account you're logged in to with `npx cf auth login`. The model, `web_search`, and HTML/PDF/Office → Markdown conversion (`env.AI.toMarkdown`) all go through it. If you belong to more than one account, set `CLOUDFLARE_ACCOUNT_ID`.
 
 The URL Lab and the corpus only use `toMarkdown`, which is available on every account. The chat also needs `web_search`, which is billed to your account's default AI Gateway (see the [web-research example](../web-research/README.md)); without credits, searches fail and the model can still fetch URLs you give it.
 
-The model is `@cf/moonshotai/kimi-k2.7-code` on Workers AI (`MODEL` in `src/shared.ts`).
+The model is `@cf/deepseek-ai/deepseek-v4.1-flash-1017` on Workers AI (`MODEL` in `src/shared.ts`).
 
 ## Driving it from the command line
 
@@ -50,7 +50,7 @@ curl -N "$BASE/api/corpus?ids=cf-docs,arxiv-pdf"
 
 Everything here hits real sites. Pages change, sites rate-limit or challenge bots, and a Worker's egress can get different answers than your laptop (bot protection, geo redirects, shared-IP rate limits on `api.github.com`). Each corpus entry has a `confidence` (high, medium, low): a failing `low` entry is information about the web, not necessarily a bug in the tool.
 
-The **Allow private hosts** setting lets `web_fetch` reach `localhost` and private IPs. In `vite dev`, the Worker runs locally, so this reaches your machine; deployed, it can't. The corpus always runs with the defaults (private hosts refused).
+The **Allow private hosts** setting lets `web_fetch` reach `localhost` and private IPs. In `cf dev`, the Worker runs locally, so this reaches your machine; deployed, it can't. The corpus always runs with the defaults (private hosts refused).
 
 ## Adding corpus entries
 

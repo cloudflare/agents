@@ -1,3 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  CHAT_REQUEST_CONTEXT_KEY,
+  chatTurnStreamId,
+  type ChatDeps,
+  type ChatLane,
+  chatDispatch,
+  aiSdkRecoveryCodec,
+  type ChatTurnInput
+} from "agents/chat";
 import {
   AIChatAgent,
   type ChatResponseResult,
@@ -7,7 +17,16 @@ import {
 import type {
   UIMessage as ChatMessage,
   GenerateTextOnFinishCallback,
+  LanguageModel,
   ToolSet
+} from "ai";
+import {
+  createUIMessageStreamResponse,
+  APICallError,
+  convertToModelMessages,
+  jsonSchema,
+  streamText,
+  tool
 } from "ai";
 import {
   Agent,
@@ -15,8 +34,24 @@ import {
   getCurrentAgent,
   routeAgentRequest
 } from "agents";
-import { MessageType, type OutgoingMessage } from "../types";
+import { MessageType } from "../types";
+import {
+  alarmIsDue,
+  armReleaseAlarm,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../../../agents/src/tests/helpers/release-storage";
+import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
+import releasedChatSubAgentStorage from "../../../agents/src/tests/helpers/release-dumps/chat-subagent.json";
+import {
+  heldRows,
+  withSessionsExtras
+} from "../../../agents/src/tests/helpers/release-rows";
 import type {
+  Connection,
+  WSMessage,
   AgentToolEventMessage,
   AgentToolLifecycleResult,
   AgentToolRunInfo,
@@ -28,20 +63,463 @@ import type {
   ClientToolSchema,
   ChatRecoveryConfig,
   ChatRecoveryContext,
-  ChatRecoveryExhaustedContext,
   ChatRecoveryOptions
 } from "../";
 import {
   CHAT_RECOVERY_TASK_NAME,
-  ResumableStream,
-  chatRecoveryTaskRunOptions
+  recentChatTerminal,
+  CHAT_RECOVERY_PROGRESS_KEY,
+  type ReplyFlushState,
+  type ReplyStreams
 } from "agents/chat";
+import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { memoryExporter, otlpTracing } from "agents/observability";
+import type {
+  ExportedSpan,
+  MemoryExporter,
+  TracingConfig
+} from "agents/observability";
+import { wrapAISDK } from "agents/observability/ai";
+
+/** The agent's parent side of agent tools (an internal module). */
+function agentToolsOf(agent: unknown): unknown {
+  return (agent as { _agentTools: unknown })._agentTools;
+}
+
+/** The fiber run table of a release before fibers ran on Tasks. */
+/**
+ * This agent's non-terminal runs holding a scheduled recovery attempt for
+ * `callback`, oldest first: a recovery Task run, or a replayed chat-turn run
+ * whose `model-turn` step journaled the attempt it runs itself.
+ */
+/**
+ * A point a fixture waits at until the test releases it, so a test can
+ * hold a model call or a stream open while it does what it is about.
+ */
+class TestGate {
+  reached = false;
+  readonly #released: Promise<void>;
+  #release!: () => void;
+
+  constructor() {
+    this.#released = new Promise<void>((resolve) => {
+      this.#release = resolve;
+    });
+  }
+
+  pass(): Promise<void> {
+    this.reached = true;
+    return this.#released;
+  }
+
+  release(): void {
+    this.#release();
+  }
+}
+
+/** A model whose call reports its usage. */
+const wrappedTestModel = {
+  modelId: "test-model",
+  provider: "test-provider",
+  doGenerate: async (_params?: unknown) => ({
+    finishReason: "stop",
+    response: { id: "response-1", model: "served-model" },
+    text: "Hello",
+    usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 }
+  })
+};
+
+/** The AI SDK as an app has it: `generateText` calls the model once. */
+const wrappedTestAI = {
+  generateText: async (params: { model: unknown; prompt: string }) =>
+    (params.model as typeof wrappedTestModel).doGenerate({
+      prompt: params.prompt
+    }),
+  wrapLanguageModel({
+    model,
+    middleware
+  }: {
+    model: typeof wrappedTestModel;
+    middleware: {
+      wrapGenerate?: (call: {
+        doGenerate: () => Promise<unknown>;
+        params: unknown;
+      }) => Promise<unknown>;
+    };
+  }) {
+    return {
+      ...model,
+      doGenerate: async () =>
+        middleware.wrapGenerate
+          ? middleware.wrapGenerate({
+              doGenerate: () => model.doGenerate(),
+              params: {}
+            })
+          : model.doGenerate()
+    };
+  }
+};
+
+/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
+const wrappedTestSDK = wrapAISDK(wrappedTestAI);
+
+/** The same, wired with the agent's tracing so the call joins the turn's span. */
+function wrappedTestSDKWith(tracing: TracingConfig) {
+  return wrapAISDK(wrappedTestAI, { tracing });
+}
+
+/**
+ * A language model for the real `streamText`: it calls `getUserLocation`
+ * while the prompt holds no tool result, and answers in text once it does.
+ */
+function approvalTestModel(
+  called: () => void,
+  failsOnResult = false,
+  mixed = false
+) {
+  const usage = {
+    inputTokens: { total: 1 },
+    outputTokens: { total: 1 }
+  };
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "approval-test",
+    supportedUrls: {},
+    async doStream(options: { prompt: { role: string }[] }) {
+      called();
+      const answered = options.prompt.some((entry) => entry.role === "tool");
+      if (answered && failsOnResult) {
+        throw new Error("the provider failed after the tool ran");
+      }
+      const parts: unknown[] = answered
+        ? [
+            { type: "text-start", id: "t1" },
+            { type: "text-delta", id: "t1", delta: "You are in Lisbon." },
+            { type: "text-end", id: "t1" },
+            {
+              type: "finish",
+              finishReason: { unified: "stop", raw: "stop" },
+              usage
+            }
+          ]
+        : [
+            {
+              type: "tool-call",
+              toolCallId: "call-location",
+              toolName: "getUserLocation",
+              input: "{}"
+            },
+            ...(mixed
+              ? [
+                  {
+                    type: "tool-call",
+                    toolCallId: "call-account",
+                    toolName: "lookupAccount",
+                    input: "{}"
+                  }
+                ]
+              : []),
+            {
+              type: "finish",
+              finishReason: { unified: "tool-calls", raw: "tool_calls" },
+              usage
+            }
+          ];
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            for (const part of parts) controller.enqueue(part);
+            controller.close();
+          }
+        })
+      };
+    }
+  };
+}
+
+/** The socket message being handled, by its id: what a turn runs inside. */
+const frameBeingHandled = new AsyncLocalStorage<string>();
+
+/**
+ * Records the type of each socket message once `agent` has handled it, so
+ * a test can wait for the server to have seen one it sent, instead of
+ * sleeping. Call from a field initializer: it wraps the handler the agent's
+ * constructor installed.
+ */
+function recordHandledMessages(agent: AIChatAgent): string[] {
+  const handled: string[] = [];
+  const handle = agent.onMessage;
+  agent.onMessage = async (connection: Connection, message: WSMessage) => {
+    let frame: { type?: unknown; id?: unknown } | undefined;
+    if (typeof message === "string") {
+      try {
+        frame = JSON.parse(message) as typeof frame;
+      } catch {
+        // Not JSON: nothing to record.
+      }
+    }
+    if (typeof frame?.id === "string") {
+      messageReceivedAt.set(agent, {
+        ...messageReceivedAt.get(agent),
+        [frame.id]: Date.now()
+      });
+    }
+    await frameBeingHandled.run(
+      typeof frame?.id === "string" ? frame.id : "",
+      () => handle.call(agent, connection, message)
+    );
+    if (typeof frame?.type === "string") handled.push(frame.type);
+  };
+  return handled;
+}
+
+/** When each agent received a socket message, by the message's id. */
+const messageReceivedAt = new WeakMap<AIChatAgent, Record<string, number>>();
+
+/** When `agent` received the socket message with id `id`, if it has. */
+function messageReceivedAtForTest(
+  agent: AIChatAgent,
+  id: string
+): number | null {
+  return messageReceivedAt.get(agent)?.[id] ?? null;
+}
+
+type ContinuationStateForTest = {
+  /** A continuation is scheduled or running and has not streamed yet. */
+  hasPending: boolean;
+  /** A next continuation is scheduled behind one that runs. */
+  hasNext: boolean;
+  activeRequestId: string | null;
+  activeConnectionId: string | null;
+};
+
+/** What `agent`'s auto-continuation holds: armed, next, running. */
+/** AIChatAgent's chat-turn definition name (internal to ai-chat). */
+const CHAT_TURN_DEFINITION = "__cf_ai_chat_turn";
+
+/** The test definition that holds a chat's lane. */
+const HELD_LANE_DEFINITION = "__cf_test_held_lane";
+const heldLaneRegistered = new WeakSet<AIChatAgent>();
+const heldLaneGates = new WeakMap<AIChatAgent, Promise<void>>();
+
+function continuationStateForTest(
+  agent: AIChatAgent
+): ContinuationStateForTest {
+  // The chat module's continuation turns: those of the lane that continue a
+  // reply, waiting or running.
+  const open = (
+    agent as unknown as {
+      _openChatTurns(): readonly { runId: string; status: string }[];
+    }
+  )._openChatTurns();
+  const continuations = open.filter(
+    (run) =>
+      agent.tasks.inputOf<ChatTurnInput>(run.runId)?.mode === "continue" ||
+      agent.tasks.inputOf<ChatTurnInput>(run.runId)?.trigger === "tool-answer"
+  );
+  const running = continuations.find((run) => run.status === "running");
+  const waiting = continuations.some((run) => run.status === "pending");
+  const origin = running
+    ? (
+        agent.tasks.peek(running.runId)?.metadata as
+          | { chat?: { origin?: string } }
+          | undefined
+      )?.chat?.origin
+    : undefined;
+  return {
+    hasPending: continuations.length > 0,
+    hasNext: waiting && running !== undefined,
+    activeRequestId: running?.runId ?? null,
+    activeConnectionId: origin ?? null
+  };
+}
+
+/** How many turns `agent`'s queue holds, the running one included. */
+function queuedTurnCountForTest(agent: AIChatAgent): number {
+  // The chat's lane: its turns and a test run holding it.
+  return agent.tasks.peekList({
+    definition: [CHAT_TURN_DEFINITION, HELD_LANE_DEFINITION],
+    lane: "chat",
+    status: ["pending", "running"],
+    results: false
+  }).length;
+}
+
+/** `agent` has no onChatResponse result waiting or being delivered. */
+function chatResponseDrainIdleForTest(agent: AIChatAgent): boolean {
+  const drain = (
+    agent as unknown as {
+      _turns: { chatResponses: unknown[]; insideResponseHook: boolean };
+    }
+  )._turns;
+  return drain.chatResponses.length === 0 && !drain.insideResponseHook;
+}
+
+/**
+ * The open runs that run an attempt of `callback`, oldest first: a run
+ * started only for the attempt, a recovery Task run an earlier version
+ * enqueued, and a turn's own run that kept the attempt.
+ */
+function pendingRecoveryRunIds(sql: SqlStorage, callback: string): string[] {
+  return sql
+    .exec<{ run_id: string }>(
+      `SELECT run_id, created_at FROM cf_agents_task_runs
+       WHERE definition IN (?, '__cf_internal_chat_turn')
+         AND status IN ('pending', 'running')
+         AND json_extract(metadata, '$.callback') = ?
+       UNION
+       SELECT r.run_id, r.created_at FROM cf_agents_task_runs r
+       JOIN cf_agents_task_steps s
+         ON s.run_id = r.run_id AND s.step_name = 'model-turn'
+       WHERE r.status IN ('pending', 'running')
+         AND json_extract(s.result, '$.callback') = ?
+       ORDER BY created_at ASC`,
+      CHAT_RECOVERY_TASK_NAME,
+      callback,
+      callback
+    )
+    .toArray()
+    .map((row) => row.run_id);
+}
+
+function createLegacyFiberTableForTest(storage: DurableObjectStorage): void {
+  // As a release before the one schema record left the Agent: its version
+  // under its own key, so the start's fiber import is still to run.
+  const record = storage.kv.get<Record<string, number>>(
+    "cf_agents:schema_versions"
+  );
+  if (record && " " in record) {
+    delete record[" "];
+    storage.kv.put("cf_agents:schema_versions", record);
+  }
+  storage.kv.put("cf_agents:schema_version", 14);
+  storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS cf_agents_runs (
+      id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, snapshot TEXT,
+      created_at INTEGER NOT NULL, completed_at INTEGER, outcome TEXT,
+      error_message TEXT, recovery_crashes INTEGER NOT NULL DEFAULT 0
+    )
+  `);
+}
 
 // Type helper for tool call parts - extracts from ChatMessage parts
 type TestToolCallPart = Extract<
   ChatMessage["parts"][number],
   { type: `tool-${string}` }
 >;
+
+/**
+ * Leave an interrupted turn the way production leaves one. A chat turn
+ * (`CHAT_FIBER_NAME:<requestId>`) is a chat-turn Task run whose closure died
+ * with its isolate, plus the snapshot it stored; anything else is a fiber
+ * row. A restart replays the run as Tasks does any unfinished run, and
+ * {@link recoverInterruptedTurnsForTest} replays it at once.
+ */
+async function insertInterruptedTurnForTest(
+  agent: AIChatAgent,
+  storage: DurableObjectStorage,
+  name: string,
+  snapshot?: unknown,
+  /** Keep the snapshot where turns before checkpoints did. */
+  legacySnapshot = false
+): Promise<void> {
+  const prefix = `${AIChatAgent.CHAT_FIBER_NAME}:`;
+  if (!name.startsWith(prefix)) {
+    createLegacyFiberTableForTest(
+      (agent as unknown as { ctx: DurableObjectState }).ctx.storage
+    );
+
+    agent.sql`
+      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+      VALUES (${`fiber-${crypto.randomUUID()}`}, ${name},
+              ${snapshot ? JSON.stringify(snapshot) : null}, ${Date.now()})
+    `;
+    return;
+  }
+  const nonce = crypto.randomUUID();
+  const runId = `chat_${nonce}`;
+  const requestId = name.slice(prefix.length);
+  if (snapshot && legacySnapshot) {
+    await storage.put(`__cf_chat_turn_snapshot:${runId}`, snapshot);
+  }
+  // Make sure the Tasks tables exist before writing a row into them.
+  await agent.tasks.get(runId);
+  const checkpoint =
+    snapshot && !legacySnapshot ? JSON.stringify({ snapshot }) : null;
+  const now = Date.now();
+  agent.sql`
+    INSERT INTO cf_agents_task_runs
+      (run_id, definition, input, status, metadata, idempotency_key, retain,
+       attempt, next_at, cancel_requested, created_at, updated_at, checkpoint)
+    VALUES
+      (${runId}, ${AIChatAgent.CHAT_FIBER_NAME},
+       ${JSON.stringify({ requestId, continuation: false, nonce })}, 'pending',
+       ${JSON.stringify({ requestId })}, NULL, 0, 0, ${now}, 0, ${now}, ${now},
+       ${checkpoint})
+  `;
+}
+
+/**
+ * Replay what {@link insertInterruptedTurnForTest} left, as a wake does: each
+ * unfinished chat-turn Task run runs again with no live closure, which hands
+ * its turn to chat recovery, then the fiber scan recovers fiber rows.
+ */
+async function recoverInterruptedTurnsForTest(
+  agent: AIChatAgent
+): Promise<void> {
+  const runs = agent.sql<{
+    run_id: string;
+    input: string;
+    metadata: string;
+    checkpoint: string | null;
+  }>`
+    SELECT run_id, input, metadata, checkpoint FROM cf_agents_task_runs
+    WHERE definition = ${AIChatAgent.CHAT_FIBER_NAME} AND status = 'pending'
+      AND json_extract(metadata, '$.callback') IS NULL
+    ORDER BY created_at
+  `;
+  for (const run of runs) {
+    // Accepted again under its id, so this invocation runs it; the
+    // checkpoint it had goes back on the new row before the claim reads it.
+    agent.sql`DELETE FROM cf_agents_task_runs WHERE run_id = ${run.run_id}`;
+    if (run.checkpoint !== null) {
+      // The new row gets the checkpoint as it is inserted, before the
+      // attempt's claim reads it (a trigger cannot take parameters).
+      agent.sql`
+        CREATE TABLE IF NOT EXISTS cf_test_checkpoints (
+          run_id TEXT PRIMARY KEY, checkpoint TEXT
+        )
+      `;
+      agent.sql`
+        INSERT OR REPLACE INTO cf_test_checkpoints VALUES (${run.run_id}, ${run.checkpoint})
+      `;
+      agent.sql`
+        CREATE TRIGGER IF NOT EXISTS cf_test_restore_checkpoint
+        AFTER INSERT ON cf_agents_task_runs
+        BEGIN
+          UPDATE cf_agents_task_runs SET checkpoint = (
+            SELECT checkpoint FROM cf_test_checkpoints WHERE run_id = NEW.run_id
+          )
+          WHERE run_id = NEW.run_id
+            AND NEW.run_id IN (SELECT run_id FROM cf_test_checkpoints);
+        END
+      `;
+    }
+    await agent.tasks.run(AIChatAgent.CHAT_FIBER_NAME, JSON.parse(run.input), {
+      runId: run.run_id,
+      retain: false,
+      metadata: JSON.parse(run.metadata),
+      start: "now"
+    });
+    agent.sql`DROP TRIGGER IF EXISTS cf_test_restore_checkpoint`;
+    agent.sql`DROP TABLE IF EXISTS cf_test_checkpoints`;
+  }
+  await (
+    agent as unknown as { _recoverFibers(): Promise<void> }
+  )._recoverFibers();
+}
 
 /** The STORED rows, reassembled from their continuation rows. */
 async function persistedMessages(agent: AIChatAgent): Promise<ChatMessage[]> {
@@ -121,6 +599,7 @@ function makeHangingSSEResponse() {
 export type FailingReaderPrelude =
   | "partial"
   | "approval"
+  | "server-tool"
   | "start-only"
   | "none";
 
@@ -130,7 +609,9 @@ export type FailingReaderPrelude =
  */
 function makeFailingSSEResponse(
   errorMessage: string,
-  prelude: FailingReaderPrelude = "partial"
+  prelude: FailingReaderPrelude = "partial",
+  responseHeaders?: Record<string, string>,
+  statusCode?: number
 ) {
   const encoder = new TextEncoder();
   const chunks = {
@@ -153,6 +634,16 @@ function makeFailingSSEResponse(
         toolCallId: "call-approval"
       }
     ],
+    // A server tool's call, cut off before its result.
+    "server-tool": [
+      { type: "start" },
+      {
+        type: "tool-input-available",
+        toolCallId: "call-server",
+        toolName: "getWeather",
+        input: { city: "Paris" }
+      }
+    ],
     "start-only": [{ type: "start" }],
     none: []
   }[prelude];
@@ -164,7 +655,15 @@ function makeFailingSSEResponse(
         );
       }
       await new Promise((resolve) => setTimeout(resolve, 10));
-      controller.error(new Error(errorMessage));
+      // A provider error carries its response headers (AI SDK
+      // `APICallError.responseHeaders`).
+      controller.error(
+        Object.assign(new Error(errorMessage), {
+          ...(responseHeaders && { responseHeaders }),
+          // A provider's HTTP error (AI SDK `APICallError.statusCode`).
+          ...(statusCode !== undefined && { statusCode })
+        })
+      );
     }
   });
   return new Response(stream, {
@@ -174,10 +673,11 @@ function makeFailingSSEResponse(
 
 export type Env = {
   TestChatAgent: DurableObjectNamespace<TestChatAgent>;
+  ReadonlyChatRequestAgent: DurableObjectNamespace<ReadonlyChatRequestAgent>;
   CustomSanitizeAgent: DurableObjectNamespace<CustomSanitizeAgent>;
-  OverridingPersistAgent: DurableObjectNamespace<OverridingPersistAgent>;
   AgentWithSuperCall: DurableObjectNamespace<AgentWithSuperCall>;
   AgentWithoutSuperCall: DurableObjectNamespace<AgentWithoutSuperCall>;
+  LogOnlyOnErrorAgent: DurableObjectNamespace<LogOnlyOnErrorAgent>;
   SlowStreamAgent: DurableObjectNamespace<SlowStreamAgent>;
   ResponseAgent: DurableObjectNamespace<ResponseAgent>;
   ResponseContinuationAgent: DurableObjectNamespace<ResponseContinuationAgent>;
@@ -192,44 +692,339 @@ export type Env = {
   WaitMcpTrueAgent: DurableObjectNamespace<WaitMcpTrueAgent>;
   WaitMcpTimeoutAgent: DurableObjectNamespace<WaitMcpTimeoutAgent>;
   WaitMcpFalseAgent: DurableObjectNamespace<WaitMcpFalseAgent>;
+  ContinueOverrideAgent: DurableObjectNamespace<ContinueOverrideAgent>;
   ChatRecoveryTestAgent: DurableObjectNamespace<ChatRecoveryTestAgent>;
   NonChatRecoveryTestAgent: DurableObjectNamespace<NonChatRecoveryTestAgent>;
   RecoveryThrowingAgent: DurableObjectNamespace<RecoveryThrowingAgent>;
   RecoverySlowStreamAgent: DurableObjectNamespace<RecoverySlowStreamAgent>;
+  AsyncStartAdmissionAgent: DurableObjectNamespace<AsyncStartAdmissionAgent>;
+  OnStartTurnAgent: DurableObjectNamespace<OnStartTurnAgent>;
   AIChatAgentToolParent: DurableObjectNamespace<AIChatAgentToolParent>;
   AIChatAgentToolChild: DurableObjectNamespace<AIChatAgentToolChild>;
   StuckAgentToolChild: DurableObjectNamespace<StuckAgentToolChild>;
+  ReadonlyTurnAgent: DurableObjectNamespace<ReadonlyTurnAgent>;
+  ToolHistoryAgent: DurableObjectNamespace<ToolHistoryAgent>;
 };
 
-export class TestChatAgent extends AIChatAgent<Env> {
-  /**
-   * Stand in for a child restarted mid-run (#2298): a persisted in-flight
-   * agent-tool run with empty in-memory state, rebound to a recovery turn's
-   * request id, whose chunk is then broadcast.
-   */
-  broadcastRecoveredAgentToolChunkForTest(
-    eventDelivery: "full" | "terminal"
-  ): void {
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs
-        (run_id, request_id, status, started_at, event_delivery)
-      values (${crypto.randomUUID()}, 'pre-restart', 'running', ${Date.now()},
-        ${eventDelivery === "terminal" ? "terminal" : null})
-    `;
-    (
-      this as unknown as {
-        _rebindAgentToolChildRunRequestId(requestId: string): void;
-      }
-    )._rebindAgentToolChildRunRequestId("recovered-request");
-    this.broadcast(
-      JSON.stringify({
-        type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-        id: "recovered-request",
-        body: JSON.stringify({ type: "text-delta", id: "t", delta: "hi" }),
-        done: false
-      })
-    );
+/**
+ * Store a chunk the way a reply does (`ReplyStreams.store`), with one flush
+ * state per stream, for tests that write a stream by hand.
+ */
+const testFlushStates = new Map<string, ReplyFlushState>();
+function storeStreamChunk(
+  agent: AIChatAgent<Env>,
+  streamId: string,
+  body: string
+): number | undefined {
+  const streams = (agent as unknown as { _released: { streams: ReplyStreams } })
+    ._released.streams;
+  let state = testFlushStates.get(streamId);
+  if (!state) {
+    state = { chunksSinceFlush: 0, hasFlushedContent: false };
+    testFlushStates.set(streamId, state);
   }
+  let chunk: { type: string };
+  try {
+    chunk = JSON.parse(body) as { type: string };
+  } catch {
+    chunk = { type: "" };
+  }
+  return streams.store(streamId, chunk, body, state);
+}
+
+function storeTurnStreamChunk(
+  agent: AIChatAgent<Env>,
+  streamId: string,
+  body: string
+): number | undefined {
+  // The chat module's stream of the turn (the seam's agent tools read it).
+  const sync = agent.streams.__DO_NOT_USE_WILL_BREAK__sync();
+  const bytes = new TextEncoder().encode(body).byteLength;
+  if (bytes > sync.maxChunkBytes) return undefined;
+  return sync.appendJson(streamId, body, bytes, {
+    maxChunks: 10,
+    maxBytes: 512 * 1024
+  });
+}
+
+/**
+ * Run a parent's awaited agent-tool runs' checks until each has settled:
+ * a re-attached run asks its child again on its next check, made due here
+ * instead of waiting for its wake. Paced, so the re-attach budgets (real
+ * time) still pass.
+ */
+async function runAgentToolChecksForTest(agent: unknown): Promise<void> {
+  const self = agent as {
+    tasks: {
+      runDue(definition: string): Promise<unknown>;
+      peekList(options: {
+        definition: string;
+        status: string[];
+      }): Array<{ runId: string }>;
+      wait(runId: string): Promise<unknown>;
+    };
+    sql: (strings: TemplateStringsArray, ...values: unknown[]) => unknown;
+  };
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    await self.tasks.runDue("__cf_agent_tool");
+    const open = self.tasks.peekList({
+      definition: "__cf_agent_tool",
+      status: ["pending", "running"]
+    });
+    if (open.length === 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    self.sql`
+      UPDATE cf_agents_task_runs SET next_at = ${Date.now() - 1}
+      WHERE definition = '__cf_agent_tool' AND status = 'pending'
+    `;
+  }
+}
+
+/**
+ * What the upgrade does with the released version's agent-tool rows, for
+ * an agent that is already running: the migration's step (rows to runs,
+ * the table dropped), with the runs written through Tasks so each is
+ * woken, then the start's cancel of the released schedule rows.
+ */
+async function migrateReleasedAgentToolRunsForTest(
+  agent: unknown
+): Promise<void> {
+  type Run = Parameters<Agent["tasks"]["importRun"]>[0];
+  const host = agent as {
+    ctx: DurableObjectState;
+    tasks: Agent["tasks"];
+    _resolvedOptions: { detachedMaxBudgetMs: number };
+    _agentTools: {
+      constructor: {
+        releasedRunsMigration(
+          budget: () => number,
+          importRun: (sql: SqlStorage, run: Run) => boolean
+        ): (storage: { sql: SqlStorage; kv: SyncKvStorage }) => void;
+      };
+      _cancelReleasedAgentToolSchedules(): Promise<void>;
+    };
+  };
+  const runs: Run[] = [];
+  const step = host._agentTools.constructor.releasedRunsMigration(
+    () => host._resolvedOptions.detachedMaxBudgetMs,
+    (_sql, run) => {
+      runs.push(run);
+      return true;
+    }
+  );
+  host.ctx.storage.transactionSync(() =>
+    step({ sql: host.ctx.storage.sql, kv: host.ctx.storage.kv })
+  );
+  for (const run of runs) await host.tasks.importRun(run);
+  await host._agentTools._cancelReleasedAgentToolSchedules();
+}
+
+/**
+ * The `cf_agent_tool_runs` table a released version kept, for tests that
+ * seed its rows; the next start carries them into Task runs.
+ */
+function ensureReleasedAgentToolTable(sql: SqlStorage): void {
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS cf_agent_tool_runs (
+      run_id TEXT PRIMARY KEY, parent_tool_call_id TEXT,
+      agent_type TEXT NOT NULL, input_preview TEXT,
+      input_redacted INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL,
+      summary TEXT, output_json TEXT, error_message TEXT,
+      interrupted_reason TEXT, child_still_running INTEGER,
+      display_metadata TEXT, display_order INTEGER NOT NULL DEFAULT 0,
+      started_at INTEGER NOT NULL, completed_at INTEGER,
+      detached INTEGER NOT NULL DEFAULT 0, detached_on_finish TEXT,
+      detached_notify_source TEXT, detached_max_budget_at INTEGER,
+      finish_claimed_at INTEGER, finish_delivered_at INTEGER,
+      give_up_claimed_at INTEGER, give_up_delivered_at INTEGER,
+      detached_no_progress_budget_ms INTEGER, last_progress_at INTEGER,
+      detached_on_milestones TEXT, event_delivery TEXT
+    )
+  `);
+}
+
+/**
+ * A chat with viewers (`?role=viewer`, readonly) and the documented
+ * `onChatMessage`: `streamText` over `convertToModelMessages(this.messages)`
+ * with two server tools. `processPayment` asks for approval above 100;
+ * `lookup` runs at once. The scripted model calls
+ * `processPayment(500, "acme")` when the last user message asks it to
+ * pay, says "ok" to any other question, and "done" after a tool result.
+ * Each tool run is recorded. `holdRepliesForTest` keeps each reply's last
+ * chunk until `releaseRepliesForTest`, so a reply can be held streaming.
+ */
+export class ReadonlyChatRequestAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _prompts: unknown[] = [];
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+  private _held: Promise<void> | undefined;
+  private _release: (() => void) | undefined;
+
+  holdRepliesForTest(): void {
+    this._held = new Promise((resolve) => {
+      this._release = resolve;
+    });
+  }
+
+  releaseRepliesForTest(): void {
+    this._release?.();
+    this._held = undefined;
+  }
+
+  setMessageConcurrencyForTest(mode: "queue" | "latest" | "merge"): void {
+    this.messageConcurrency = mode;
+  }
+
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const prompts = this._prompts;
+    const held = this._held;
+    const text = (delta: string) => [
+      { type: "stream-start", warnings: [] },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta },
+      { type: "text-end", id: "t" },
+      { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage }
+    ];
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: {
+        prompt: Array<{ role: string; content: unknown }>;
+      }) {
+        prompts.push(options.prompt);
+        const last = options.prompt.at(-1);
+        const asksToPay =
+          last?.role === "user" && JSON.stringify(last.content).includes("pay");
+        const chunks =
+          last?.role === "tool"
+            ? text("done")
+            : asksToPay
+              ? [
+                  { type: "stream-start", warnings: [] },
+                  {
+                    type: "tool-call",
+                    toolCallId: `call_model_${prompts.length}`,
+                    toolName: "processPayment",
+                    input: JSON.stringify({
+                      amount: 500,
+                      recipient: "acme"
+                    })
+                  },
+                  {
+                    type: "finish",
+                    finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                    usage
+                  }
+                ]
+              : text("ok");
+        return {
+          stream: new ReadableStream({
+            async start(controller) {
+              for (const [i, chunk] of chunks.entries()) {
+                if (i === chunks.length - 1) await held;
+                controller.enqueue(chunk);
+              }
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        processPayment: tool({
+          inputSchema: jsonSchema<{ amount: number; recipient: string }>({
+            type: "object",
+            properties: {
+              amount: { type: "number" },
+              recipient: { type: "string" }
+            },
+            required: ["amount", "recipient"]
+          }),
+          needsApproval: async ({ amount }) => amount > 100,
+          execute: async ({ amount, recipient }) => {
+            this._runs.push(`processPayment:${amount}->${recipient}`);
+            return { paid: amount, to: recipient };
+          }
+        }),
+        lookup: tool({
+          inputSchema: jsonSchema<{ q: string }>({
+            type: "object",
+            properties: { q: { type: "string" } },
+            required: ["q"]
+          }),
+          execute: async ({ q }) => {
+            this._runs.push(`lookup:${q}`);
+            return { q };
+          }
+        })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  toolRunsForTest(): string[] {
+    return this._runs;
+  }
+
+  promptsForTest(): unknown[] {
+    return this._prompts;
+  }
+
+  getPersistedMessages(): Promise<ChatMessage[]> {
+    return persistedMessages(this);
+  }
+
+  setMaxPersistedMessages(max: number | null): void {
+    this.maxPersistedMessages = max ?? undefined;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
+}
+
+export class TestChatAgent extends AIChatAgent<Env> {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  /** Messages the chat protocol left to the app's `onMessage`. */
+  private _forwardedMessages: string[] = [];
+
+  override onMessage(_connection: Connection, message: WSMessage): void {
+    if (typeof message === "string") this._forwardedMessages.push(message);
+  }
+
+  forwardedMessagesForTest(): string[] {
+    return this._forwardedMessages;
+  }
+
   // Store captured context for testing
   private _capturedContext: {
     hasAgent: boolean;
@@ -249,12 +1044,331 @@ export class TestChatAgent extends AIChatAgent<Env> {
   // Store captured requestId from onChatMessage options for testing
   private _capturedRequestId: string | undefined = undefined;
   private _chatMessageCallCount = 0;
+  private _failedFirstContinuation = false;
+  private _releaseHeldTurnQueue: (() => void) | null = null;
+
+  private _fallbackOnFailedContinuation = false;
+  private _handlingResponse = false;
+  private _reentrantResponseHooks = 0;
+  private _responseStatuses: string[] = [];
+
+  /**
+   * Make `onChatResponse` answer a failed continuation with a fallback
+   * message through `saveMessages`, the way an app would.
+   */
+  setFallbackOnFailedContinuationForTest(value: boolean): void {
+    this._fallbackOnFailedContinuation = value;
+  }
+
+  responseHookReportForTest(): { statuses: string[]; reentrant: number } {
+    return {
+      statuses: this._responseStatuses,
+      reentrant: this._reentrantResponseHooks
+    };
+  }
+
+  override async onChatResponse(result: ChatResponseResult): Promise<void> {
+    if (this._handlingResponse) this._reentrantResponseHooks++;
+    this._handlingResponse = true;
+    try {
+      this._responseStatuses.push(
+        `${result.continuation ? "continuation" : "turn"}:${result.status}`
+      );
+      if (
+        this._fallbackOnFailedContinuation &&
+        result.continuation &&
+        result.status === "error"
+      ) {
+        this._fallbackOnFailedContinuation = false;
+        await this.setTestBody({});
+        await this.saveMessages([
+          ...this.messages,
+          {
+            id: "fallback-question",
+            role: "user",
+            parts: [{ type: "text", text: "Try again without the tool" }]
+          }
+        ]);
+      }
+    } finally {
+      this._handlingResponse = false;
+    }
+  }
+
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+
+  /** How many socket messages of `type` the agent has handled. */
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  /** When the agent received the socket message with this id. */
+  receivedAtForTest(id: string): number | null {
+    return messageReceivedAtForTest(this, id);
+  }
+
+  /** How many turns the queue holds, the running one included. */
+  queuedTurnCountForTest(): number {
+    return queuedTurnCountForTest(this);
+  }
+
+  /** Holds the next model call (inside onChatMessage) until released. */
+  private _modelGate: TestGate | null = null;
+
+  /**
+   * Holds a continuation's errored stream (`continuationStreamError`) open
+   * after its `start` chunk, until released.
+   */
+  private _continuationStreamErrorGate: TestGate | null = null;
+
+  holdContinuationStreamErrorForTest(): void {
+    this._continuationStreamErrorGate = new TestGate();
+  }
+
+  isContinuationStreamErrorHeldForTest(): boolean {
+    return this._continuationStreamErrorGate?.reached ?? false;
+  }
+
+  releaseContinuationStreamErrorForTest(): void {
+    this._continuationStreamErrorGate?.release();
+    this._continuationStreamErrorGate = null;
+  }
+
+  holdNextModelCallForTest(): void {
+    this._modelGate = new TestGate();
+  }
+
+  /** The roles of the messages the last output hook was given. */
+  private _outputHookRoles: string[] = [];
+
+  protected override getAgentToolOutput(
+    request: { runId: string; input: unknown },
+    messagesAfterStart: readonly ChatMessage[]
+  ): unknown {
+    this._outputHookRoles = messagesAfterStart.map((message) => message.role);
+    return super.getAgentToolOutput(request, messagesAfterStart);
+  }
+
+  /**
+   * An agent-tool run queued behind a chat turn: its tail is asked for
+   * while it waits, and the turn ahead answers before it runs. Returns
+   * whether the tail came back while the run waited, how the run ended,
+   * the roles its output hook got, and the chunks its tail carried.
+   */
+  async queuedAgentToolRunForTest(): Promise<{
+    tailWhileQueued: boolean;
+    status: string | undefined;
+    hookRoles: string[];
+    tailChunks: number;
+  }> {
+    await this.holdTurnQueueForTest();
+    void this.saveMessages([
+      { id: "ahead", role: "user", parts: [{ type: "text", text: "ahead" }] }
+    ]);
+    const runId = crypto.randomUUID();
+    await this.startAgentToolRun({ prompt: "queued" }, { runId });
+    const tail = await this.tailAgentToolRun(runId);
+    const tailWhileQueued =
+      this.tasks.peek(`agent-tool:${runId}`)?.status === "pending";
+    this.releaseTurnQueueForTest();
+    const text = await new Response(
+      tail as unknown as ReadableStream<Uint8Array>
+    ).text();
+    await this.tasks.wait(`agent-tool:${runId}`, { timeoutMs: 10_000 });
+    const inspection = await this.inspectAgentToolRun(runId);
+    return {
+      tailWhileQueued,
+      status: inspection?.status,
+      hookRoles: this._outputHookRoles,
+      tailChunks: text.trim() ? text.trim().split("\n").length : 0
+    };
+  }
+
+  /** A settled run's kept reply, then a clear: what a parent reads after. */
+  async clearedAgentToolRepliesForTest(): Promise<{
+    before: number;
+    after: number;
+  }> {
+    const runId = crypto.randomUUID();
+    await this.startAgentToolRun({ prompt: "kept" }, { runId });
+    await this.tasks.wait(`agent-tool:${runId}`, { timeoutMs: 10_000 });
+    const before = (await this.getAgentToolChunks(runId)).length;
+    this.resetTurnState();
+    await this.waitUntilStable({ pendingInteraction: () => false });
+    const after = (await this.getAgentToolChunks(runId)).length;
+    return { before, after };
+  }
+
+  /**
+   * Hold a turn's model call, let an agent-tool child it waits on stream
+   * twice in quick succession, and return the credits the turn got.
+   */
+  async progressCreditWhileTurnRunsForTest(): Promise<number> {
+    this.holdNextModelCallForTest();
+    const turn = this.saveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "wait on a child" }]
+      }
+    ]);
+    // A bound for a slow machine: the turn reaches its model call.
+    const deadline = Date.now() + 5000;
+    while (!this.isModelCallHeldForTest() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const hook = this as unknown as {
+      _onAgentToolStreamProgress(): Promise<void>;
+    };
+    await hook._onAgentToolStreamProgress();
+    await hook._onAgentToolStreamProgress();
+    const running = this.tasks.peekList({
+      definition: "__cf_ai_chat_turn",
+      status: ["running"]
+    })[0];
+    const credit = (
+      running?.metadata?.chat as { progressCredit?: number } | undefined
+    )?.progressCredit;
+    this.releaseModelCallForTest();
+    await turn;
+    return credit ?? 0;
+  }
+
+  /** As an app's `persistMessages(this.messages)` call does. */
+  async persistCurrentMessagesForTest(): Promise<void> {
+    await this.persistMessages([...this.messages]);
+  }
+
+  isModelCallHeldForTest(): boolean {
+    return this._modelGate?.reached ?? false;
+  }
+
+  releaseModelCallForTest(): void {
+    this._modelGate?.release();
+    this._modelGate = null;
+  }
+
+  /** Put a turn that does nothing at the front of the queue until released. */
+  /**
+   * Hold the chat's lane with a run of a test definition, so the turns that
+   * arrive wait behind it until {@link releaseTurnQueueForTest}.
+   */
+  async holdTurnQueueForTest(): Promise<void> {
+    const held = new Promise<void>((resolve) => {
+      this._releaseHeldTurnQueue = resolve;
+    });
+    if (!heldLaneRegistered.has(this)) {
+      heldLaneRegistered.add(this);
+      this.tasks.register(HELD_LANE_DEFINITION, async () => {
+        await heldLaneGates.get(this);
+        return null;
+      });
+    }
+    heldLaneGates.set(this, held);
+    await this.tasks.run(HELD_LANE_DEFINITION, null, { lane: "chat" });
+  }
+
+  releaseTurnQueueForTest(): void {
+    this._releaseHeldTurnQueue?.();
+    this._releaseHeldTurnQueue = null;
+  }
+
+  /** The continuation whose stream comes next: running, else waiting. */
+  pendingContinuationRequestIdForTest(): string | null {
+    const state = continuationStateForTest(this);
+    if (state.activeRequestId !== null) return state.activeRequestId;
+    return (
+      this._openChatTurnsForTest().find((run) => {
+        const input = this.tasks.inputOf<ChatTurnInput>(run.runId);
+        return input?.mode === "continue" || input?.trigger === "tool-answer";
+      })?.runId ?? null
+    );
+  }
+
+  private _openChatTurnsForTest(): readonly {
+    runId: string;
+    status: string;
+  }[] {
+    return (
+      this as unknown as {
+        _openChatTurns(): readonly { runId: string; status: string }[];
+      }
+    )._openChatTurns();
+  }
+
+  private _persistDelayForTest: {
+    role: "user" | "assistant";
+    ms: number;
+  } | null = null;
+
+  /**
+   * Make `persistMessages` wait before it writes when the last message has
+   * `role`, the way an app's override that awaits before `super` does.
+   */
+  setPersistDelayForTest(role: "user" | "assistant", ms: number): void {
+    this._persistDelayForTest = { role, ms };
+  }
+
+  /** Holds the next `persistMessages` of a `role` message until released. */
+  private _persistHold: { role: "user" | "assistant"; gate: TestGate } | null =
+    null;
+
+  private _laterNoteForTest: TestGate | null = null;
+
+  override async persistMessages(
+    messages: ChatMessage[],
+    excludeBroadcastIds: string[] = [],
+    options?: { _deleteStaleRows?: boolean }
+  ) {
+    const later = this._laterNoteForTest;
+    if (later && !later.reached && messages.at(-1)?.role === "user") {
+      void later.pass().then(() =>
+        this.persistMessages([
+          ...this.messages,
+          {
+            id: "note-later",
+            role: "assistant",
+            parts: [{ type: "text", text: "Stored later." }]
+          }
+        ])
+      );
+    }
+    const wait = this._persistDelayForTest;
+    if (wait && messages.at(-1)?.role === wait.role) {
+      await new Promise((resolve) => setTimeout(resolve, wait.ms));
+    }
+    const hold = this._persistHold;
+    if (hold && !hold.gate.reached && messages.at(-1)?.role === hold.role) {
+      await hold.gate.pass();
+    }
+    return super.persistMessages(messages, excludeBroadcastIds, options);
+  }
 
   async onChatMessage(
     _onFinish: GenerateTextOnFinishCallback<ToolSet>,
     options?: OnChatMessageOptions
   ) {
     this._chatMessageCallCount++;
+    // What the model request would hold: tool calls with no result.
+    this._unansweredAtModelCall = this.messages.flatMap((message) =>
+      message.parts.flatMap((part) => {
+        const record = part as { toolCallId?: string; state?: string };
+        return record.toolCallId &&
+          (record.state === "input-available" ||
+            record.state === "approval-requested")
+          ? [record.toolCallId]
+          : [];
+      })
+    );
+    // Assistant messages the model request would end a turn of in reasoning.
+    this._endsInReasoningAtModelCall = this.messages
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.parts.at(-1)?.type === "reasoning"
+      )
+      .map((message) => message.id);
     // Capture the body, clientTools, and requestId from options for testing
     this._capturedBody = options?.body;
     this._capturedClientTools = options?.clientTools;
@@ -279,6 +1393,27 @@ export class TestChatAgent extends AIChatAgent<Env> {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
 
+    const modelGate = this._modelGate;
+    if (modelGate && !modelGate.reached) await modelGate.pass();
+
+    // Every continuation fails before it produces a response.
+    if (
+      options?.continuation === true &&
+      options.body?.failContinuations === true
+    ) {
+      throw new Error("The model is unavailable");
+    }
+
+    // The first continuation fails before it produces a response.
+    if (
+      options?.continuation === true &&
+      options.body?.failFirstContinuation === true &&
+      !this._failedFirstContinuation
+    ) {
+      this._failedFirstContinuation = true;
+      throw new Error("The model is unavailable");
+    }
+
     const chainedContinuationResponse =
       this._getChainedContinuationRegressionResponse();
     if (chainedContinuationResponse) {
@@ -299,6 +1434,87 @@ export class TestChatAgent extends AIChatAgent<Env> {
       )
     ) {
       return new Response(null);
+    }
+
+    // A turn that ends on a client tool call. The continuation that answers
+    // its result falls through to the plain reply.
+    if (options?.body?.clientToolCall === true && !options.continuation) {
+      return makeSSEChunkResponse([
+        { type: "start" },
+        {
+          type: "tool-input-available",
+          toolCallId: "call-turn",
+          toolName: "testTool",
+          input: {}
+        },
+        { type: "finish" }
+      ]);
+    }
+
+    // A server tool starts running and its stream never finishes: only a
+    // stop, a stall or an eviction ends it.
+    if (options?.body?.serverToolThenHang === true) {
+      const encoder = new TextEncoder();
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const chunk of [
+              { type: "start" },
+              {
+                type: "tool-input-available",
+                toolCallId: "call-server-hang",
+                toolName: "slowServerTool",
+                input: {}
+              }
+            ]) {
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`)
+              );
+            }
+          },
+          cancel() {}
+        }),
+        { headers: { "Content-Type": "text/event-stream" } }
+      );
+    }
+
+    // The reply writes text, then the model's reasoning, and never
+    // finishes: only a stop, a stall or an eviction ends it.
+    if (options?.body?.reasoningThenHang === true) {
+      const encoder = new TextEncoder();
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            // `hangIn` picks where the reply hangs: in its reasoning with
+            // no text before it, or in the middle of its text.
+            const hangIn = options?.body?.hangIn;
+            const text = [
+              { type: "text-start", id: "t" },
+              { type: "text-delta", id: "t", delta: "Partial answer" }
+            ];
+            const reasoning = [
+              { type: "reasoning-start", id: "r" },
+              { type: "reasoning-delta", id: "r", delta: "Let me think" },
+              { type: "reasoning-end", id: "r" }
+            ];
+            for (const chunk of [
+              { type: "start" },
+              { type: "start-step" },
+              ...(hangIn === "reasoning"
+                ? reasoning
+                : hangIn === "text"
+                  ? text
+                  : [...text, { type: "text-end", id: "t" }, ...reasoning])
+            ]) {
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`)
+              );
+            }
+          },
+          cancel() {}
+        }),
+        { headers: { "Content-Type": "text/event-stream" } }
+      );
     }
 
     if (options?.body?.sseWithMessageId === true) {
@@ -354,9 +1570,11 @@ export class TestChatAgent extends AIChatAgent<Env> {
         typeof options.body?.continuationStreamErrorDelayMs === "number"
           ? options.body.continuationStreamErrorDelayMs
           : 25;
+      const gate = this._continuationStreamErrorGate;
       return makeDelayedSSEChunkResponse(
         [
           { type: "start" },
+          ...(gate ? [{ gate }] : []),
           { type: "error", errorText: continuationStreamError }
         ],
         delayMs,
@@ -392,6 +1610,35 @@ export class TestChatAgent extends AIChatAgent<Env> {
       }
 
       return makeSSEChunkResponse(chunks);
+    }
+
+    // A hand-written stream that carries a client tool call and the answer
+    // in one step: no `start-step` between them, finish reason `stop`.
+    if (
+      options?.body?.answerInSameStepAsToolCall === true &&
+      !options.continuation
+    ) {
+      return makeDelayedSSEChunkResponse(
+        [
+          { type: "start" },
+          {
+            type: "tool-input-available",
+            toolCallId: "call_same_step",
+            toolName: "fastClientTool",
+            input: {}
+          },
+          { type: "text-start", id: "text_same_step" },
+          {
+            type: "text-delta",
+            id: "text_same_step",
+            delta: "Here is the answer."
+          },
+          { type: "text-end", id: "text_same_step" },
+          { type: "finish", finishReason: "stop" }
+        ],
+        75,
+        options.abortSignal
+      );
     }
 
     // Reproduce a client-tool result that round-trips while the original
@@ -539,9 +1786,9 @@ export class TestChatAgent extends AIChatAgent<Env> {
     });
   }
 
-  // Test helper: directly invoke the protected _applyToolResult so tests
-  // can exercise the idempotency branch without scheduling an
-  // auto-continuation (issue #1404).
+  // Test helper: apply a tool result the way the tool-result handler does,
+  // with no auto-continuation, so tests can exercise the idempotency branch
+  // (issue #1404).
   async testApplyToolResult(
     toolCallId: string,
     toolName: string,
@@ -549,17 +1796,29 @@ export class TestChatAgent extends AIChatAgent<Env> {
     overrideState?: "output-error",
     errorText?: string
   ): Promise<boolean> {
+    void toolName;
+    // The chat module's tool answer, as a tab sends it, with no
+    // continuation. It applied when it changed the stored transcript.
+    const deps = (this as unknown as { _chatDeps(): ChatDeps })._chatDeps();
+    const lane = (this as unknown as { _chatLane(): ChatLane })._chatLane();
+    const before = JSON.stringify(await this.sessions.session().getHistory());
+    await chatDispatch(
+      deps,
+      lane,
+      { id: "test-tool-result", send: () => {} } as unknown as Connection,
+      JSON.stringify({
+        type: MessageType.CF_AGENT_TOOL_RESULT,
+        toolCallId,
+        toolName,
+        output,
+        ...(overrideState && { state: overrideState }),
+        ...(errorText !== undefined && { errorText }),
+        autoContinue: false
+      })
+    );
     return (
-      this as unknown as {
-        _applyToolResult(
-          toolCallId: string,
-          toolName: string,
-          output: unknown,
-          overrideState?: "output-error",
-          errorText?: string
-        ): Promise<boolean>;
-      }
-    )._applyToolResult(toolCallId, toolName, output, overrideState, errorText);
+      JSON.stringify(await this.sessions.session().getHistory()) !== before
+    );
   }
 
   private _getChainedContinuationRegressionResponse(): Response | undefined {
@@ -688,20 +1947,15 @@ export class TestChatAgent extends AIChatAgent<Env> {
     return this._capturedRequestId;
   }
 
-  hasPendingInteractionForTest(): boolean {
-    return this.hasPendingInteraction();
-  }
-
   waitUntilStableForTest(options?: { timeout?: number }): Promise<boolean> {
     return this.waitUntilStable(options);
   }
 
-  setTestBody(body: Record<string, unknown>): void {
-    (this as unknown as { _lastBody: Record<string, unknown> })._lastBody =
-      body;
-    (
-      this as unknown as { _persistRequestContext(): void }
-    )._persistRequestContext();
+  async setTestBody(body: Record<string, unknown>): Promise<void> {
+    // The chat module's request context: what a server turn runs with.
+    await this.sessions
+      .session()
+      .internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, JSON.stringify({ body }));
   }
 
   resetTurnStateForTest(): void {
@@ -709,46 +1963,58 @@ export class TestChatAgent extends AIChatAgent<Env> {
   }
 
   isChatTurnActiveForTest(): boolean {
-    return (
-      this as unknown as { isChatTurnActive(): boolean }
-    ).isChatTurnActive();
+    return this._openChatTurns().some((run) => run.status === "running");
   }
 
   async waitForIdleForTest(): Promise<void> {
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
   }
 
   getChatMessageCallCountForTest(): number {
     return this._chatMessageCallCount;
   }
 
-  getContinuationStateForTest(): {
-    hasPending: boolean;
-    hasDeferred: boolean;
-    activeRequestId: string | null;
-    activeConnectionId: string | null;
-  } {
-    const continuation = (
-      this as unknown as {
-        _continuation: {
-          pending: unknown;
-          deferred: unknown;
-          activeRequestId: string | null;
-          activeConnectionId: string | null;
-        };
-      }
-    )._continuation;
-
-    return {
-      hasPending: continuation.pending !== null,
-      hasDeferred: continuation.deferred !== null,
-      activeRequestId: continuation.activeRequestId,
-      activeConnectionId: continuation.activeConnectionId
-    };
+  abortAllRequestsForTest(): void {
+    this.abortAllRequests();
   }
 
-  getLatestStreamStatusForTest(): string | null {
-    return this._resumableStream.getAllStreamMetadata()[0]?.status ?? null;
+  private _unansweredAtModelCall: string[] = [];
+
+  private _endsInReasoningAtModelCall: string[] = [];
+
+  /** Assistant messages that ended in reasoning when the model was called. */
+  getEndsInReasoningAtModelCallForTest(): string[] {
+    return this._endsInReasoningAtModelCall;
+  }
+
+  /** The client tools stored for later turns. */
+  getStoredClientToolsForTest(): ClientToolSchema[] | undefined {
+    return this._lastClientTools;
+  }
+
+  /** Store client tools as a request that sent them would. */
+  async setClientToolsForTest(clientTools: ClientToolSchema[]): Promise<void> {
+    await this._setRequestContext({ body: this._lastBody, clientTools });
+  }
+
+  /** Tool calls with no result in the transcript the last turn's model saw. */
+  getUnansweredAtModelCallForTest(): string[] {
+    return this._unansweredAtModelCall;
+  }
+
+  hasPendingInteractionForTest(): boolean {
+    return this.hasPendingInteraction();
+  }
+
+  getContinuationStateForTest(): ContinuationStateForTest {
+    return continuationStateForTest(this);
+  }
+
+  /** How turn `requestId` ended, as the chat recorded its end frame. */
+  getTurnOutcomeForTest(requestId: string): string | null {
+    return (
+      recentChatTerminal(this.ctx.storage.kv, [requestId])?.outcome ?? null
+    );
   }
 
   getPersistedMessages(): Promise<ChatMessage[]> {
@@ -961,98 +2227,82 @@ export class TestChatAgent extends AIChatAgent<Env> {
     return messageWithToolOutput;
   }
 
-  /**
-   * Drives two overlapping read-modify-write applies through the
-   * interaction-apply queue (#1649). Each apply reads a shared counter, yields
-   * across an async gap, then writes `read + 1`. Without serialization both
-   * read 0 before either writes, so the result is 1 (one update clobbered).
-   * With serialization the second apply waits for the first, yielding 2.
-   */
-  async testInteractionApplySerialization(): Promise<number> {
-    let shared = 0;
-    const rmw = (gapMs: number) => async () => {
-      const read = shared;
-      await new Promise((resolve) => setTimeout(resolve, gapMs));
-      shared = read + 1;
-      return true;
-    };
-    const first = this._enqueueInteractionApply(rmw(30));
-    const second = this._enqueueInteractionApply(rmw(0));
-    await Promise.all([first, second]);
-    return shared;
-  }
-
   // Resumable streaming test helpers
 
   testStartStream(
     requestId: string,
     options?: { messageId?: string; continuation?: boolean }
   ): string {
-    return this._startStream(requestId, options);
+    return this["_released"].streams.start(requestId, options);
   }
 
   async testStoreStreamChunk(
     streamId: string,
     body: string
   ): Promise<number | undefined> {
-    return this._storeStreamChunk(streamId, body);
-  }
-
-  async testBroadcastLiveChunk(
-    requestId: string,
-    streamId: string,
-    body: string
-  ): Promise<void> {
-    await this._storeStreamChunk(streamId, body);
-    const message: OutgoingMessage = {
-      body,
-      done: false,
-      id: requestId,
-      type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-    };
-    (
-      this as unknown as {
-        _broadcastChatMessage: (
-          msg: OutgoingMessage,
-          exclude?: string[]
-        ) => void;
-      }
-    )._broadcastChatMessage(message);
+    return storeStreamChunk(this, streamId, body);
   }
 
   testFlushChunkBuffer(): void {
-    this._flushChunkBuffer();
+    this["_released"].streams.flushBuffer();
+  }
+
+  /**
+   * Retire a stream (a cutover) and credit once, then read the KV key
+   * earlier versions mirrored the progress marker into.
+   */
+  async probeProgressMirrorForTest(): Promise<unknown> {
+    const stream = this["_released"].streams;
+    const id = stream.start("req-mirror");
+    for (let i = 0; i < 10; i++) stream.storeChunk(id, `{"i":${i}}`);
+    stream.finish(id);
+    stream.cutover(id, () => {});
+    stream.creditProgress();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return this.ctx.storage.get(CHAT_RECOVERY_PROGRESS_KEY);
   }
 
   testCompleteStream(streamId: string): void {
-    this._completeStream(streamId);
+    this["_released"].streams.complete(streamId);
   }
 
   testMarkStreamError(streamId: string): void {
-    this._markStreamError(streamId);
+    this["_released"].streams.error(streamId);
   }
 
   getActiveStreamId(): string | null {
-    return this._activeStreamId;
+    return this["_released"].streams.activeStreamId;
   }
 
   getActiveRequestId(): string | null {
-    return this._activeRequestId;
+    return (
+      this._openChatTurns().find((run) => run.status === "running")?.runId ??
+      null
+    );
   }
 
   getStreamChunks(
     streamId: string
   ): Array<{ body: string; chunk_index: number }> {
-    // Delegate to ResumableStream so tests see the same unpacked, per-chunk
+    // Delegate to ReplyStreams so tests see the same unpacked, per-chunk
     // view that production consumers get (packed segment rows are expanded).
-    return this._resumableStream.getStreamChunks(streamId);
+    return this["_released"].streams.getStreamChunks(streamId);
+  }
+
+  /** Rows a stream's chunks are stored in. */
+  getStreamBlockRowCount(streamId: string): number {
+    return (
+      this.sql<{ cnt: number }>`
+        select count(*) as cnt from cf_agents_stream_blocks
+        where stream_id = ${streamId}
+      `[0]?.cnt ?? 0
+    );
   }
 
   /**
-   * Number of stored segments for a stream (packed segments count as 1
-   * each): the appended-segment cursor, read from the block log's tail.
-   * Blocks pack many segments into one row, so a row count no longer
-   * reflects how the adapter batched its writes.
+   * Number of stored seqs for a stream (one per chunk; a packed segment
+   * from an older version counts as 1): the cursor, read from the block
+   * log's tail.
    */
   getStreamChunkRowCount(streamId: string): number {
     const result = this.sql<{ cnt: number | null }>`
@@ -1091,35 +2341,42 @@ export class TestChatAgent extends AIChatAgent<Env> {
   getStreamMetadata(
     streamId: string
   ): { status: string; request_id: string } | null {
-    return this._resumableStream.getStreamMetadata(streamId);
+    return this["_released"].streams.getStreamMetadata(streamId);
   }
 
   /**
-   * Stream metadata captured at stream start, keyed by request id. The rows
-   * themselves are discarded as soon as the turn's message persists, so a
-   * test that wants to see what the live path recorded reads it here.
+   * Store a reply, cut off a stream that continued it, and rebuild the
+   * stream's reply twice (a reconnect, then recovery). Returns the stored
+   * reply's text parts.
    */
-  private _startedStreams = new Map<
-    string,
-    { id: string; message_id: string | null }
-  >();
-
-  protected override _startStream(
-    requestId: string,
-    options: { messageId?: string; continuation?: boolean } = {}
-  ): string {
-    const streamId = super._startStream(requestId, options);
-    this._startedStreams.set(requestId, {
-      id: streamId,
-      message_id: this._resumableStream.getStreamMessageId(streamId)
+  async rebuildContinuedReplyTwiceForTest(): Promise<string[]> {
+    await this.persistMessages([
+      { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Before", state: "done" }]
+      }
+    ]);
+    const self = this["_released"];
+    const streamId = this["_released"].streams.start("req-continued", {
+      messageId: "a1",
+      continuation: true,
+      basePartCount: 1
     });
-    return streamId;
-  }
-
-  getStartedStreamMetadata(
-    requestId: string
-  ): { id: string; message_id: string | null } | null {
-    return this._startedStreams.get(requestId) ?? null;
+    for (const chunk of [
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: "After" }
+    ]) {
+      this["_released"].streams.storeChunk(streamId, JSON.stringify(chunk));
+    }
+    this["_released"].streams.flushBuffer();
+    await self.persistOrphanedStream(streamId);
+    await self.persistOrphanedStream(streamId);
+    const reply = this.messages.find((m) => m.id === "a1");
+    return (reply?.parts ?? [])
+      .filter((p): p is { type: "text"; text: string } => p.type === "text")
+      .map((p) => p.text);
   }
 
   getAllStreamMetadata(): Array<{
@@ -1129,7 +2386,7 @@ export class TestChatAgent extends AIChatAgent<Env> {
     created_at: number;
     message_id: string | null;
   }> {
-    return this._resumableStream.getAllStreamMetadata();
+    return this["_released"].streams.getAllStreamMetadata();
   }
 
   testInsertStaleStream(
@@ -1137,12 +2394,24 @@ export class TestChatAgent extends AIChatAgent<Env> {
     requestId: string,
     ageMs: number
   ): void {
-    this._resumableStream.insertStaleStream(streamId, requestId, ageMs);
+    const createdAt = Date.now() - ageMs;
+    this.streams.__DO_NOT_USE_WILL_BREAK__sync().importStream({
+      streamId,
+      state: "streaming",
+      tag: requestId,
+      metadata: { cfChat: 1 },
+      chunkCount: 0,
+      createdAt,
+      updatedAt: createdAt,
+      closedAt: null
+    });
   }
 
   /** Append a chunk to a stream dated `ageMs` in the past (last-activity sweep). */
   testInsertStreamChunkAt(streamId: string, ageMs: number): void {
-    this._resumableStream.insertChunkAt(streamId, '{"type":"text"}', ageMs);
+    this.streams
+      .__DO_NOT_USE_WILL_BREAK__sync()
+      .importChunk(streamId, '{"type":"text"}', Date.now() - ageMs);
   }
 
   testInsertOldErroredStream(
@@ -1161,12 +2430,12 @@ export class TestChatAgent extends AIChatAgent<Env> {
   }
 
   testRestoreActiveStream(): void {
-    this._restoreActiveStream();
+    this["_released"].streams.restore();
   }
 
   /** Reclaim leftover chat streams now, as the next stream start would. */
   testReclaimStreams(nowMs?: number): number {
-    return this._resumableStream.reclaim(nowMs);
+    return this["_released"].streams.reclaim(nowMs);
   }
 
   /** Number of pending stream-cleanup schedules (always 0: none are armed). */
@@ -1177,16 +2446,14 @@ export class TestChatAgent extends AIChatAgent<Env> {
   }
 
   /**
-   * Simulate DO hibernation wake by reinitializing the ResumableStream.
-   * The new instance calls restore() which reads from SQLite and sets
+   * Simulate DO hibernation wake by reopening the reply stream log.
+   * Opening calls restore() which reads from SQLite and sets
    * _activeStreamId, but _isLive remains false (no live LLM reader).
    * This mimics the DO constructor running after eviction.
    */
-  testSimulateHibernationWake(): void {
-    this._resumableStream = new ResumableStream(
-      this.streams,
-      this.sql.bind(this)
-    );
+  /** The recorded end of `requestId` (the recent terminals), or null. */
+  recentTerminalForTest(requestId: string): unknown {
+    return recentChatTerminal(this.ctx.storage.kv, [requestId]);
   }
 
   /**
@@ -1213,6 +2480,11 @@ export class TestChatAgent extends AIChatAgent<Env> {
     this.maxPersistedMessages = max ?? undefined;
   }
 
+  /** Set after construction, as an app's class field or constructor does. */
+  setHydrationByteBudgetForTest(bytes: number): void {
+    this.hydrationByteBudget = bytes;
+  }
+
   getMessageCount(): Promise<number> {
     return persistedMessageCount(this);
   }
@@ -1223,11 +2495,8 @@ export class TestChatAgent extends AIChatAgent<Env> {
    * If controllers leak, this count grows with each request.
    */
   getAbortControllerCount(): number {
-    return (
-      this as unknown as {
-        _abortRegistry: { size: number };
-      }
-    )._abortRegistry.size;
+    return this._openChatTurns().filter((run) => run.status === "running")
+      .length;
   }
 }
 
@@ -1235,28 +2504,6 @@ export class TestChatAgent extends AIChatAgent<Env> {
  * Test agent that overrides sanitizeMessageForPersistence to strip custom data.
  * Used to verify the user-overridable hook runs after built-in sanitization.
  */
-/**
- * A subclass that overrides `persistMessages` the way application code
- * does: extra side effects, then `super` with only the messages. The
- * cutover must still reach the session write — the finished turn leaves no
- * stream row behind — even though the override forwards no third argument.
- */
-export class OverridingPersistAgent extends TestChatAgent {
-  private _persistOverrideCalls = 0;
-
-  override async persistMessages(
-    messages: ChatMessage[],
-    excludeBroadcastIds: string[] = []
-  ) {
-    this._persistOverrideCalls++;
-    await super.persistMessages(messages, excludeBroadcastIds);
-  }
-
-  getPersistOverrideCalls(): number {
-    return this._persistOverrideCalls;
-  }
-}
-
 export class CustomSanitizeAgent extends AIChatAgent<Env> {
   async onChatMessage() {
     return new Response("ok");
@@ -1301,7 +2548,259 @@ export class CustomSanitizeAgent extends AIChatAgent<Env> {
  * - `chunkDelayMs`: delay between chunks in ms (default: 50)
  */
 export class SlowStreamAgent extends AIChatAgent<Env> {
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+
+  /** The grouping spans the agent opened, each with the one it was under. */
+  private readonly _spansOpened: {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] = [];
+  private readonly _spanStack: string[] = [];
+  /** What the turns' `invoke_agent` spans are written with. */
+  private readonly _recordingTracer = new RecordingTracer();
+  /** The grouping span each `invoke_agent` span was opened under. */
+  private readonly _operationsUnder: (string | undefined)[] = [];
+  /** Where the OTLP spans of the turns go, once enabled. */
+  private _otlpExporter: MemoryExporter | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const open = this._withAgentSpan.bind(this);
+    // SAFETY: the helper's own overloads, recorded and passed through.
+    this._withAgentSpan = ((
+      ...args: Parameters<typeof open>
+    ): ReturnType<typeof open> => {
+      const [operation, , attributes] = args;
+      this._spansOpened.push({
+        name: operation,
+        under: this._spanStack.at(-1),
+        attributes: { ...attributes } as Record<
+          string,
+          string | number | boolean
+        >
+      });
+      this._spanStack.push(operation);
+      const left = () => {
+        this._spanStack.splice(this._spanStack.lastIndexOf(operation), 1);
+      };
+      let result: ReturnType<typeof open>;
+      try {
+        result = open(...args);
+      } catch (error) {
+        left();
+        throw error;
+      }
+      if (result instanceof Promise) return result.finally(left);
+      left();
+      return result;
+    }) as typeof this._withAgentSpan;
+  }
+
+  protected override _chatTracer() {
+    this._operationsUnder.push(this._spanStack.at(-1));
+    return this.tracing === undefined
+      ? this._recordingTracer
+      : super._chatTracer();
+  }
+
+  /** Route the turns' GenAI spans through an OTLP memory exporter. */
+  enableOtlpTracingForTest(): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = otlpTracing({ exporter, runtime: null });
+  }
+
+  /** The same, with a tracing configuration object rather than an instance. */
+  enableOtlpTracingConfigForTest(agentName?: string): void {
+    const exporter = memoryExporter();
+    this._otlpExporter = exporter;
+    this.tracing = { exporter, runtime: null, agentName };
+  }
+
+  /** The spans the OTLP memory exporter received. */
+  otlpSpansForTest(): ExportedSpan[] {
+    return this._otlpExporter?.spans() ?? [];
+  }
+
+  /** The chat's grouping spans, in the order they were opened. */
+  groupingSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._spansOpened.filter(
+      (span) => span.attributes["cloudflare.agents.component"] === "ai_chat"
+    );
+  }
+
+  /** The turns' `invoke_agent` spans. */
+  operationSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    ended: boolean;
+    failed: boolean;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._recordingTracer.spans.map((span, i) => ({
+      name: span.name,
+      under: this._operationsUnder[i],
+      ended: span.ended,
+      failed: span.status?.code === "error",
+      attributes: { ...span.attributes } as Record<
+        string,
+        string | number | boolean
+      >
+    }));
+  }
+
+  /** How many socket messages of `type` the agent has handled. */
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  /** When the agent received the socket message with this id. */
+  receivedAtForTest(id: string): number | null {
+    return messageReceivedAtForTest(this, id);
+  }
+
+  /** How many sockets this agent holds open. */
+  connectionCountForTest(): number {
+    return [...this.getConnections()].length;
+  }
+
+  /** Reset this agent's isolate, as an eviction or a deploy does. */
+  async resetIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
+
+  /** The next admission record write fails, as SQLite's row limit would. */
+  failNextAdmissionForTest(): void {
+    // A client request's record is its run on the chat lane.
+    const tasks = this.tasks as unknown as {
+      run: (...args: unknown[]) => Promise<unknown>;
+    };
+    const run = tasks.run;
+    tasks.run = (...args: unknown[]) => {
+      if (args[0] !== CHAT_TURN_DEFINITION) {
+        return run.apply(this.tasks, args);
+      }
+      tasks.run = run;
+      return Promise.reject(new Error("SQLITE_TOOBIG: string or blob too big"));
+    };
+  }
+
+  /** Make every admission record `ms` older, as a long wait would. */
+  ageAdmissionsForTest(ms: number): void {
+    this.sql`
+      UPDATE cf_agents_task_runs SET created_at = created_at - ${ms}
+      WHERE lane = 'chat'
+    `;
+  }
+
+  /** The client requests waiting on the chat lane, in order. */
+  getAdmissionsForTest(): Array<{ requestId: string; stopped: boolean }> {
+    try {
+      // A request that waits is its chat-turn run on the lane that has not
+      // started (the running turn is not a record).
+      return this.sql<{ request_id: string; stopped: number | null }>`
+        SELECT run_id AS request_id,
+               json_extract(metadata, '$.chat.stopped') AS stopped
+        FROM cf_agents_task_runs
+        WHERE lane = 'chat' AND status = 'pending'
+          AND definition = ${CHAT_TURN_DEFINITION}
+        ORDER BY seq
+      `.map((row) => ({
+        requestId: row.request_id,
+        stopped: row.stopped === 1
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** The messages waiting requests hold, not stored yet. */
+  getQueuedMessageIdsForTest(): string[] {
+    return [...this._queuedMessageIds()];
+  }
+
+  private _connectionInStream: Record<string, string[]> = {};
+  /**
+   * For each request, the connection `getCurrentAgent()` named each time a
+   * chunk of its reply was made ("none" when it named none; marked when
+   * its socket was not open).
+   */
+  connectionInStreamForTest(): Record<string, string[]> {
+    return this._connectionInStream;
+  }
+
+  private _connectionAtStore: string[] = [];
+  /**
+   * The connection `getCurrentAgent()` named each time a message of a turn
+   * was about to be stored ("none" when it named none): the turn's own
+   * context, outside the app's `onChatMessage` call.
+   */
+  connectionAtStoreForTest(): string[] {
+    return this._connectionAtStore;
+  }
+
+  protected override sanitizeMessageForPersistence(
+    message: ChatMessage
+  ): ChatMessage {
+    this._connectionAtStore.push(getCurrentAgent().connection?.id ?? "none");
+    return super.sanitizeMessageForPersistence(message);
+  }
+
+  private _frameOfRequest: Record<string, string> = {};
+  /**
+   * For each request `onChatMessage` was called for, the id of the socket
+   * message in whose handling it ran.
+   */
+  frameOfRequestForTest(): Record<string, string> {
+    return this._frameOfRequest;
+  }
+
+  private _rv2Runs = 0;
+  /** How many times the approved server tool started (`rv2Server`). */
+  rv2Runs(): number {
+    return this._rv2Runs;
+  }
+  private _failNextAfterText = false;
+  /** The next `realApprovalTool` reply streams text, then fails. */
+  failNextAfterTextForTest(): void {
+    this._failNextAfterText = true;
+  }
+  private _realModelCalls: number | undefined;
+  private _realToolRuns: number | undefined;
+  /** How many times the approved tool's `execute` ran (`serverRuns`). */
+  realToolRunsForTest(): number {
+    return this._realToolRuns ?? 0;
+  }
+  /** How many times the stand-in model was asked (`realApprovalTool`). */
+  realModelCallsForTest(): number {
+    return this._realModelCalls ?? 0;
+  }
+
+  private _lastContentSeen = "";
+  /** The messages the last `onChatMessage` call saw, as JSON. */
+  getLastContentSeenForTest(): string {
+    return this._lastContentSeen;
+  }
+
+  /** The transcript each `onChatMessage` call in this isolate saw. */
+  getTranscriptsSeenForTest(): string[][] {
+    return this._transcriptsSeen;
+  }
+
+  /** The body later turns run with. */
+  getStoredBodyForTest(): Record<string, unknown> | undefined {
+    return this._lastBody;
+  }
+
   private _startedRequestIds: string[] = [];
+  /** The transcript each `onChatMessage` call saw, by message id. */
+  private _transcriptsSeen: string[][] = [];
   private _requestStartTimes = new Map<string, number>();
   private _chatResponseResults: ChatResponseResult[] = [];
 
@@ -1309,9 +2808,144 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     _onFinish: GenerateTextOnFinishCallback<ToolSet>,
     options?: OnChatMessageOptions
   ) {
+    this._transcriptsSeen.push(this.messages.map((message) => message.id));
+    this._lastContentSeen = JSON.stringify(this.messages);
+    // The app as most apps are written: the real AI SDK's `streamText` over
+    // the chat's messages, with a tool the TAB runs (no `execute`) that
+    // needs the user's approval. The model is a stand-in: it calls the
+    // tool until the prompt holds the tool's result, then answers.
+    const approvalBody = options?.body as
+      | { realApprovalTool?: boolean; serverRuns?: boolean; mixed?: boolean }
+      | undefined;
+    // The app's reply holds the MODEL's text and then fails (armed by
+    // `failNextAfterTextForTest`): not a reply in which nothing ran.
+    if (approvalBody?.realApprovalTool && this._failNextAfterText) {
+      this._failNextAfterText = false;
+      return createUIMessageStreamResponse({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "start" });
+            controller.enqueue({ type: "text-start", id: "t-fail" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-fail",
+              delta: "Looking"
+            });
+            controller.enqueue({
+              type: "error",
+              errorText: "the provider failed mid-reply"
+            });
+            controller.close();
+          }
+        })
+      });
+    }
+    if (approvalBody?.realApprovalTool) {
+      // `serverRuns`: the tool has an `execute` (the SERVER runs it once
+      // approved), and the model fails when asked with its result.
+      const serverRuns = approvalBody.serverRuns === true;
+      // `mixed`: the model calls TWO tools in one reply, both needing
+      // approval: the tab's (no `execute`) and one the server runs.
+      const mixed = approvalBody.mixed === true;
+      this._realModelCalls = this._realModelCalls ?? 0;
+      const called = () => {
+        this._realModelCalls = (this._realModelCalls ?? 0) + 1;
+      };
+      const result = streamText({
+        model: approvalTestModel(called, serverRuns, mixed) as never,
+        messages: await convertToModelMessages(this.messages),
+        tools: {
+          ...(mixed && {
+            lookupAccount: tool({
+              description: "The user's account, looked up on the server",
+              inputSchema: jsonSchema({ type: "object", properties: {} }),
+              needsApproval: true,
+              execute: async () => {
+                this._realToolRuns = (this._realToolRuns ?? 0) + 1;
+                return { plan: "pro" };
+              }
+            })
+          }),
+          getUserLocation: serverRuns
+            ? tool({
+                description: "Where the user is, looked up on the server",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true,
+                execute: async () => {
+                  this._realToolRuns = (this._realToolRuns ?? 0) + 1;
+                  return { city: "Lisbon" };
+                }
+              })
+            : tool({
+                description: "Where the user is, from the browser",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true
+              })
+        }
+      });
+      return result.toUIMessageStreamResponse();
+    }
+    // An approved tool the SERVER runs, whose reply fails while the tool's
+    // first run is still going: the stream holds no result for it.
+    if ((options?.body as { rv2Server?: boolean } | undefined)?.rv2Server) {
+      this._realModelCalls = this._realModelCalls ?? 0;
+      const called = () => {
+        this._realModelCalls = (this._realModelCalls ?? 0) + 1;
+      };
+      let fail: (e: Error) => void = () => {};
+      const failed = new Promise<never>((_, reject) => {
+        fail = reject;
+      });
+      failed.catch(() => {});
+      const result = streamText({
+        model: approvalTestModel(called) as never,
+        messages: await convertToModelMessages(this.messages),
+        tools: {
+          getUserLocation: tool({
+            description: "server tool",
+            inputSchema: jsonSchema({ type: "object", properties: {} }),
+            needsApproval: true,
+            execute: async () => {
+              this._rv2Runs++;
+              if (this._rv2Runs === 1) {
+                fail(new Error("boom while the tool runs"));
+                // The reply has failed: this run never ends.
+                await new Promise(() => {});
+              }
+              return { city: "Lisbon" };
+            }
+          })
+        }
+      });
+      const reader = result.toUIMessageStream().getReader();
+      const stream = new ReadableStream({
+        async pull(controller) {
+          const next = await Promise.race([reader.read(), failed]);
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        }
+      });
+      return createUIMessageStreamResponse({ stream });
+    }
+    const streamGate = this._takeStreamGate(options?.requestId);
+    // The app makes a model call through the wrapped AI SDK, as an app
+    // that uses `wrapAISDK` does.
+    if ((options?.body as { wrappedCall?: boolean } | undefined)?.wrappedCall) {
+      const sdk =
+        this.tracing === undefined
+          ? wrappedTestSDK
+          : wrappedTestSDKWith(this.tracing);
+      await sdk.generateText({
+        model: wrappedTestModel,
+        prompt: "Say hello"
+      });
+    }
     if (options?.requestId) {
       this._startedRequestIds.push(options.requestId);
       this._requestStartTimes.set(options.requestId, Date.now());
+      this._requestBodies.set(options.requestId, options.body);
+      this._frameOfRequest[options.requestId] =
+        frameBeingHandled.getStore() ?? "none";
     }
 
     const body = options?.body as
@@ -1337,10 +2971,89 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     const throwError = body?.throwError ?? false;
     const abortSignal = useAbortSignal ? options?.abortSignal : undefined;
 
+    // The reply calls a tool, and its stream stays open: only a stop,
+    // a stall or an eviction ends it. The answer's continuation falls
+    // through to the plain reply.
+    // With `"approval"` the call is a server tool's, waiting on approval.
+    const hangOn = (
+      options?.body as { toolThenHang?: "call" | "approval" } | undefined
+    )?.toolThenHang;
+    if (hangOn && !options?.continuation) {
+      const sse = (chunk: unknown) =>
+        new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(sse({ type: "start" }));
+            controller.enqueue(
+              sse({
+                type: "tool-input-available",
+                toolCallId: "call-hang",
+                toolName: hangOn === "call" ? "chooseOption" : "deleteFile",
+                input: {}
+              })
+            );
+            if (hangOn === "approval") {
+              controller.enqueue(
+                sse({
+                  type: "tool-approval-request",
+                  toolCallId: "call-hang",
+                  approvalId: "approval-hang"
+                })
+              );
+            }
+          }
+        }),
+        { headers: { "Content-Type": "text/event-stream" } }
+      );
+    }
+
+    const failOnAbort = (options?.body as { failOnAbort?: string } | undefined)
+      ?.failOnAbort;
+    if (failOnAbort) {
+      // Behaves like app code that passes the turn's signal on: when the
+      // signal aborts, the pending work fails with the signal's reason.
+      const signal = options?.abortSignal;
+      const aborted = new Promise<never>((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), {
+          once: true
+        });
+      });
+      this._stopWithReasonStarted?.();
+      if (failOnAbort === "before-response") return aborted;
+      const sse = (chunk: unknown) =>
+        new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`);
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue(sse({ type: "text-start", id: "t" }));
+            controller.enqueue(
+              sse({ type: "text-delta", id: "t", delta: "Hi" })
+            );
+            try {
+              await aborted;
+            } catch (reason) {
+              if (failOnAbort === "stream") return controller.error(reason);
+              // What `streamText().toUIMessageStreamResponse()` sends for
+              // a failure that is not an `AbortError`.
+              controller.enqueue(
+                sse({ type: "error", errorText: String(reason) })
+              );
+              controller.close();
+            }
+          }
+        }),
+        { headers: { "Content-Type": "text/event-stream" } }
+      );
+    }
+
     if (responseDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
     }
+    const responseGate = this._responseGate;
+    if (responseGate && !responseGate.reached) await responseGate.pass();
 
+    const connectionInStream = this._connectionInStream;
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       async pull(controller) {
@@ -1390,12 +3103,25 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
           if (format === "sse") {
             const chunk = JSON.stringify({
               type: "text-delta",
-              textDelta: `chunk-${i} `
+              delta: `chunk-${i} `
             });
             controller.enqueue(encoder.encode(`data: ${chunk}\n\n`));
           } else {
             controller.enqueue(encoder.encode(`chunk-${i} `));
           }
+          // Who the agent says it is running for while the reply is made
+          // (where a tool of the app's would run).
+          if (options?.requestId) {
+            const current = getCurrentAgent().connection;
+            (connectionInStream[options.requestId] ??= []).push(
+              current === undefined
+                ? "none"
+                : current.readyState === WebSocket.OPEN
+                  ? current.id
+                  : `${current.id} (closed)`
+            );
+          }
+          if (i === 0 && streamGate) await streamGate.pass();
         }
         if (format === "sse") {
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
@@ -1410,16 +3136,212 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     });
   }
 
-  getAbortControllerCount(): number {
-    return (
-      this as unknown as {
-        _abortRegistry: { size: number };
+  /**
+   * Streams held after their first chunk until released: by request id,
+   * or "next" for whichever stream starts next (a continuation's id is not
+   * known ahead).
+   */
+  private _streamGates = new Map<string, TestGate>();
+
+  private _takeStreamGate(requestId: string | undefined): TestGate | undefined {
+    const byId = requestId ? this._streamGates.get(requestId) : undefined;
+    if (byId) return byId;
+    const next = this._streamGates.get("next");
+    if (!next || next.reached) return undefined;
+    // Keep it under the request's id too, for release and checks by id.
+    if (requestId) this._streamGates.set(requestId, next);
+    return next;
+  }
+
+  getContinuationStateForTest(): ContinuationStateForTest {
+    return continuationStateForTest(this);
+  }
+
+  /** How many turns the queue holds, the running one included. */
+  queuedTurnCountForTest(): number {
+    return queuedTurnCountForTest(this);
+  }
+
+  /** Holds the next response (before any chunk) until released. */
+  private _responseGate: TestGate | null = null;
+
+  holdNextResponseForTest(): void {
+    this._responseGate = new TestGate();
+  }
+
+  isResponseHeldForTest(): boolean {
+    return this._responseGate?.reached ?? false;
+  }
+
+  releaseResponseForTest(): void {
+    this._responseGate?.release();
+    this._responseGate = null;
+  }
+
+  holdStreamForTest(requestId = "next"): void {
+    this._streamGates.set(requestId, new TestGate());
+  }
+
+  isStreamHeldForTest(requestId = "next"): boolean {
+    return this._streamGates.get(requestId)?.reached ?? false;
+  }
+
+  releaseStreamForTest(requestId = "next"): void {
+    const gate = this._streamGates.get(requestId);
+    gate?.release();
+    for (const [key, value] of this._streamGates) {
+      if (value === gate) this._streamGates.delete(key);
+    }
+  }
+
+  private _stopWithReasonStarted: (() => void) | undefined;
+  private _onErrorCallsForTest: string[] = [];
+
+  override onError(connection: Connection, error: unknown): void;
+  override onError(error: unknown): void;
+  override onError(connectionOrError: Connection | unknown, error?: unknown) {
+    const thrown = error === undefined ? connectionOrError : error;
+    this._onErrorCallsForTest.push(
+      thrown instanceof Error ? thrown.message : String(thrown)
+    );
+  }
+
+  getOnErrorCallsForTest(): string[] {
+    return [...this._onErrorCallsForTest];
+  }
+
+  /**
+   * A turn is stopped through its own signal while `onChatMessage` or its
+   * stream waits on that signal and fails with the signal's reason.
+   * Returns everything that could tell an app the turn failed.
+   */
+  async stopWithReasonForTest(options: {
+    entry: "saveMessages" | "continueLastTurn" | "abortRequest";
+    phase: "before-response" | "stream" | "error-chunk";
+    reason: "none" | "string" | "error";
+  }): Promise<{
+    status: string;
+    responses: string[];
+    onErrorCalls: string[];
+    errorFrames: number;
+  }> {
+    if (options.entry === "continueLastTurn") {
+      await this.saveMessages([
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "first turn" }]
+        }
+      ]);
+    }
+    this._chatResponseResults = [];
+    this._onErrorCallsForTest = [];
+    await this.setTestBody({ failOnAbort: options.phase });
+    const started = new Promise<void>((resolve) => {
+      this._stopWithReasonStarted = resolve;
+    });
+    let errorFrames = 0;
+    const self = this as unknown as {
+      _frames: { broadcast(...args: unknown[]): void };
+      abortRequest(requestId: string, reason?: unknown): void;
+      continueLastTurn(
+        body?: Record<string, unknown>,
+        options?: { signal?: AbortSignal }
+      ): Promise<SaveMessagesResult>;
+    };
+    const broadcast = self._frames.broadcast;
+    self._frames.broadcast = (...args) => {
+      if ((args[0] as { error?: boolean }).error === true) errorFrames++;
+      return broadcast.apply(self._frames, args);
+    };
+    const caller = new AbortController();
+    const reason =
+      options.reason === "string"
+        ? "caller-stop"
+        : options.reason === "error"
+          ? new Error("caller-stop")
+          : undefined;
+    try {
+      const turn =
+        options.entry === "continueLastTurn"
+          ? self.continueLastTurn(undefined, { signal: caller.signal })
+          : this.saveMessages(
+              [
+                ...this.messages,
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "stop me" }]
+                }
+              ],
+              options.entry === "saveMessages"
+                ? { signal: caller.signal }
+                : undefined
+            );
+      await started;
+      if (options.entry === "abortRequest") {
+        const requestId = this._startedRequestIds.at(-1);
+        if (!requestId) throw new Error("no request id to abort");
+        self.abortRequest(requestId, reason);
+      } else {
+        caller.abort(reason);
       }
-    )._abortRegistry.size;
+      const status = await turn.then(
+        (value) => value.status,
+        (error) => `threw: ${error instanceof Error ? error.message : error}`
+      );
+      await this.waitUntilStable({ pendingInteraction: () => false });
+      return {
+        status,
+        responses: this._chatResponseResults.map((r) => r.status),
+        onErrorCalls: [...this._onErrorCallsForTest],
+        errorFrames
+      };
+    } finally {
+      self._frames.broadcast = broadcast;
+      this._stopWithReasonStarted = undefined;
+      await this.setTestBody({});
+    }
+  }
+
+  getAbortControllerCount(): number {
+    return this._openChatTurns().filter((run) => run.status === "running")
+      .length;
   }
 
   getStartedRequestIds(): string[] {
     return [...this._startedRequestIds];
+  }
+
+  /** Whether every tool call in `toolCallIds` has its output applied. */
+  toolOutputsAppliedForTest(toolCallIds: string[]): boolean {
+    const applied = new Set<string>();
+    for (const message of this.messages) {
+      for (const part of message.parts) {
+        if (
+          "toolCallId" in part &&
+          "state" in part &&
+          part.state === "output-available"
+        ) {
+          applied.add(part.toolCallId as string);
+        }
+      }
+    }
+    return toolCallIds.every((id) => applied.has(id));
+  }
+
+  private _requestBodies = new Map<
+    string,
+    Record<string, unknown> | undefined
+  >();
+
+  /** The body `onChatMessage` got for a request. */
+  getRequestBodyForTest(requestId: string): Record<string, unknown> | null {
+    return this._requestBodies.get(requestId) ?? null;
+  }
+
+  abortAllRequestsForTest(): void {
+    this.abortAllRequests();
   }
 
   getPersistedMessages(): Promise<ChatMessage[]> {
@@ -1431,14 +3353,27 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   }
 
   isChatTurnActiveForTest(): boolean {
-    return (
-      this as unknown as { isChatTurnActive(): boolean }
-    ).isChatTurnActive();
+    return this._openChatTurns().some((run) => run.status === "running");
   }
 
   async waitForIdleForTest(): Promise<boolean> {
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
     return true;
+  }
+
+  /**
+   * Wait for idle and report, from inside the agent at the moment it
+   * settled, the turns started so far and whether one is still active.
+   */
+  async waitForIdleStartsForTest(): Promise<{
+    started: string[];
+    active: boolean;
+  }> {
+    await this.waitUntilStable({ pendingInteraction: () => false });
+    return {
+      started: [...this._startedRequestIds],
+      active: this.isChatTurnActiveForTest()
+    };
   }
 
   waitUntilStableForTest(options?: { timeout?: number }): Promise<boolean> {
@@ -1446,40 +3381,30 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   }
 
   /**
-   * Number of *overlapping* submits the agent has observed past
-   * `_getSubmitConcurrencyDecision` — i.e. submits that arrived while a
-   * turn was already queued or in-flight under `latest` / `merge` /
-   * `debounce` concurrency policies. The very first submit on an empty
-   * queue is NOT counted (it isn't overlapping with anything), nor are
-   * submits under `queue` / `drop` policies or `regenerate-message`
-   * triggers.
+   * Number of submits that arrived while a turn was queued or running,
+   * under `latest`, `merge` or debounce. Regenerations, and submits under
+   * `queue` or `drop`, are not counted.
    *
-   * Used as a deterministic barrier in concurrency tests to wait for the
-   * agent to have registered every overlapping submit before asserting
-   * on which turns ran — otherwise assertions race the DO's
-   * webSocketMessage dispatch under CPU pressure and can observe
-   * intermediate state where the most recent submit hasn't yet bumped
-   * `_latestOverlappingSubmitSequence`.
-   *
-   * Returns `_latestOverlappingSubmitSequence`, which equals the total
-   * count of overlapping submits observed so far.
+   * A barrier in concurrency tests: wait until the agent took every
+   * overlapping submit before asserting on which turns ran.
    */
   getOverlappingSubmitCountForTest(): number {
-    return (
-      this as unknown as {
-        _submitConcurrency: { overlappingSubmitCount: number };
-      }
-    )._submitConcurrency.overlappingSubmitCount;
+    // Every chat request after the first arrives while a turn waits or runs
+    // in these tests: the barrier waits until the agent took them all.
+    const requests = this._requestsTaken.filter(
+      (type) => type === MessageType.CF_AGENT_USE_CHAT_REQUEST
+    ).length;
+    return Math.max(0, requests - 1);
   }
 
-  abortActiveTurnForTest(): boolean {
-    return (
-      this as unknown as { abortActiveTurn(): boolean }
-    ).abortActiveTurn();
-  }
+  private readonly _requestsTaken = recordHandledMessages(this);
 
   resetTurnStateForTest(): void {
     this.resetTurnState();
+  }
+
+  getLastBodyForTest(): Record<string, unknown> | undefined {
+    return this._lastBody;
   }
 
   async saveSyntheticUserMessage(text: string): Promise<void> {
@@ -1492,9 +3417,11 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     await this.saveMessages([...this.messages, message]);
   }
 
-  setTestBody(body: Record<string, unknown>): void {
-    (this as unknown as { _lastBody: Record<string, unknown> })._lastBody =
-      body;
+  async setTestBody(body: Record<string, unknown>): Promise<void> {
+    // The chat module's request context: what a server turn runs with.
+    await this.sessions
+      .session()
+      .internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, JSON.stringify({ body }));
   }
 
   async enqueueSyntheticUserMessage(
@@ -1504,7 +3431,7 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     }
   ): Promise<SaveMessagesResult> {
     if (options?.body) {
-      this.setTestBody(options.body);
+      await this.setTestBody(options.body);
     }
     return this.saveMessages((messages) => [
       ...messages,
@@ -1546,7 +3473,7 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
       body?: Record<string, unknown>;
     }
   ): Promise<SaveMessagesResult> {
-    if (options.body) this.setTestBody(options.body);
+    if (options.body) await this.setTestBody(options.body);
     const controller = new AbortController();
     if (options.preAbort) {
       controller.abort(new Error("pre-aborted"));
@@ -1576,35 +3503,12 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return result;
   }
 
-  async testContinueLastTurnWithSignal(options: {
-    preAbort?: boolean;
-    abortAfterMs?: number;
-    body?: Record<string, unknown>;
-  }): Promise<SaveMessagesResult> {
-    const controller = new AbortController();
-    if (options.preAbort) {
-      controller.abort(new Error("pre-aborted"));
-    } else if (typeof options.abortAfterMs === "number") {
-      const ms = options.abortAfterMs;
-      setTimeout(() => controller.abort(new Error("mid-stream abort")), ms);
-    }
-
-    return (
-      this as unknown as {
-        continueLastTurn(
-          body?: Record<string, unknown>,
-          options?: { signal?: AbortSignal }
-        ): Promise<SaveMessagesResult>;
-      }
-    ).continueLastTurn(options.body, { signal: controller.signal });
-  }
-
   async testSaveMessagesCancelledByAbortAllRequests(
     text: string,
     cancelAfterMs: number,
     body?: Record<string, unknown>
   ): Promise<SaveMessagesResult> {
-    if (body) this.setTestBody(body);
+    if (body) await this.setTestBody(body);
     setTimeout(() => {
       (this as unknown as { abortAllRequests(): void }).abortAllRequests();
     }, cancelAfterMs);
@@ -1617,6 +3521,34 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
         parts: [{ type: "text", text }]
       }
     ]);
+  }
+
+  /**
+   * Queue a second `saveMessages` turn behind a running one, then call
+   * `abortAllRequests()` while the second still waits in the queue.
+   */
+  async testQueuedSaveMessagesStoppedByAbortAllRequests(
+    cancelAfterMs: number,
+    body: Record<string, unknown>
+  ): Promise<{ running: SaveMessagesResult; queued: SaveMessagesResult }> {
+    await this.setTestBody(body);
+    const turn = (text: string) =>
+      this.saveMessages((messages) => [
+        ...messages,
+        {
+          id: `queued-abort-${crypto.randomUUID()}`,
+          role: "user",
+          parts: [{ type: "text", text }]
+        }
+      ]);
+    setTimeout(() => {
+      (this as unknown as { abortAllRequests(): void }).abortAllRequests();
+    }, cancelAfterMs);
+    const [running, queued] = await Promise.all([
+      turn("Running"),
+      turn("Queued")
+    ]);
+    return { running, queued };
   }
 
   async getPersistedUserTexts(): Promise<string[]> {
@@ -1635,36 +3567,6 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
 
   getChatResponseResults(): ChatResponseResult[] {
     return [...this._chatResponseResults];
-  }
-
-  /**
-   * #1575: drive `ResumableStream.replayErroredChunksByRequestId` against a
-   * controllable connection so the return-value contract is testable in
-   * isolation: `failAfter` sends succeed, then the connection simulates a
-   * post-close send (the only error `sendIfOpen` swallows). Returns the
-   * method's boolean and how many frames actually went out.
-   */
-  replayErroredChunksByRequestIdForTest(
-    requestId: string,
-    failAfter: number
-  ): { returned: boolean; sent: number } {
-    let sent = 0;
-    const fakeConnection = {
-      send(_message: string) {
-        if (sent >= failAfter) {
-          throw new TypeError("WebSocket send() after close");
-        }
-        sent++;
-      }
-    };
-    const rs = this["_resumableStream"];
-    const returned = rs.replayErroredChunksByRequestId(
-      fakeConnection as unknown as Parameters<
-        typeof rs.replayErroredChunksByRequestId
-      >[0],
-      requestId
-    );
-    return { returned, sent };
   }
 
   async persistToolCallMessage(
@@ -1700,6 +3602,144 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
  */
 export class ResponseAgent extends AIChatAgent<Env> {
   private _responseResults: ChatResponseResult[] = [];
+
+  /**
+   * Replaces this object's storage with what an ai-chat@0.12.3 root left
+   * (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedChatStorage as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedChatStorage as ReleaseDump);
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Whether work is waiting to run: an alarm whose time has come. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    return alarmIsDue(this.ctx);
+  }
+
+  /**
+   * In a sub-agent: the storage an ai-chat@0.12.3 AIChatAgent that was a
+   * sub-agent left. The three keys that say whose sub-agent this is stay
+   * its own.
+   */
+  async seedReleasedSubAgentStorageForTest(): Promise<void> {
+    await seedReleaseStorage(
+      this.ctx,
+      releasedChatSubAgentStorage as ReleaseDump,
+      {
+        keepKey: (key) =>
+          key === "cf_agents_facet_name" ||
+          key === "cf_agents_is_facet" ||
+          key === "cf_agents_parent_path"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
+  /** In a sub-agent: ends its isolate, as a deploy does. */
+  async endSubAgentIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * One step of the sub-agent shape test on this agent's sub-agent `name`;
+   * the answer as JSON. `busy` asks this root too: a sub-agent's wakes are
+   * its root's.
+   */
+  async subAgentShapeStepForTest(
+    name: string,
+    step: "seed" | "end" | "turn" | "busy" | "shape"
+  ): Promise<string> {
+    if (step === "busy") {
+      const dueWakes =
+        this.ctx.storage.sql
+          .exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM cf_agents_jobs
+             WHERE (capability LIKE 'cf:facet-wake%'
+               OR (capability = 'tasks' AND payload LIKE '%owner_path_key%'))
+               AND time <= ?`,
+            Date.now()
+          )
+          .toArray()[0]?.n ?? 0;
+      if ((await alarmIsDue(this.ctx)) || dueWakes > 0) return "true";
+    }
+    const child = await this.subAgent(ResponseAgent, name);
+    if (step === "seed") {
+      await child.seedReleasedSubAgentStorageForTest();
+      return "null";
+    }
+    if (step === "end") {
+      await child.endSubAgentIsolateForTest();
+      return "null";
+    }
+    if (step === "turn") {
+      return JSON.stringify(await child.settleOneTurnForTest());
+    }
+    if (step === "busy") {
+      return JSON.stringify(await child.workIsWaitingForTest());
+    }
+    return JSON.stringify(await child.storageShapeForTest());
+  }
+
+  /**
+   * One turn, run to its end: what the upgraded object in the shape test
+   * did when it finished the reply the release left. Says how it ended.
+   */
+  async settleOneTurnForTest(): Promise<string> {
+    const result = await this.saveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "a question" }]
+      }
+    ]);
+    return result.status;
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
+  /**
+   * As `seedReleasedStorageForTest`, with a compaction over the first
+   * exchange and a message stored in continuation chunks added in the
+   * release's own table shapes (the recorded object had neither).
+   */
+  async seedReleasedRowsForTest(): Promise<{
+    compacted: string[];
+    chunked: { id: string; content: string };
+  }> {
+    const { dump, compacted, chunked } = withSessionsExtras(
+      releasedChatStorage as ReleaseDump
+    );
+    await seedReleaseStorage(this.ctx, dump);
+    await this.ctx.storage.sync();
+    return { compacted, chunked };
+  }
+
+  /** Every row of this object's Sessions and Streams tables. */
+  async heldRowsForTest(): Promise<string> {
+    // As JSON: a row's values are not all of a type a stub returns.
+    return JSON.stringify(heldRows(this.ctx));
+  }
+
+  /** The messages a turn would read: each whole, in order. */
+  async messagesForTest(): Promise<string> {
+    return JSON.stringify(this.messages);
+  }
 
   async onChatMessage(
     _onFinish: GenerateTextOnFinishCallback<ToolSet>,
@@ -1761,7 +3801,7 @@ export class ResponseAgent extends AIChatAgent<Env> {
           if (format === "sse") {
             const chunk = JSON.stringify({
               type: "text-delta",
-              textDelta: `chunk-${i} `
+              delta: `chunk-${i} `
             });
             controller.enqueue(encoder.encode(`data: ${chunk}\n\n`));
           } else {
@@ -1791,60 +3831,13 @@ export class ResponseAgent extends AIChatAgent<Env> {
     this._responseResults.push(result);
   }
 
+  /** No onChatResponse result is waiting or being delivered. */
+  isChatResponseDrainIdleForTest(): boolean {
+    return chatResponseDrainIdleForTest(this);
+  }
+
   getChatResponseResults(): ChatResponseResult[] {
     return [...this._responseResults];
-  }
-
-  clearChatResponseResults(): void {
-    this._responseResults = [];
-  }
-
-  private _failNextAssistantPersist = false;
-
-  /** Make the next persist that ends in an assistant message throw. */
-  failNextAssistantPersist(): void {
-    this._failNextAssistantPersist = true;
-  }
-
-  private _blockNextAssistantPersist = false;
-  private _releaseBlockedPersist: (() => void) | null = null;
-
-  /** Hold the next persist that ends in an assistant message until released. */
-  blockNextAssistantPersist(): void {
-    this._blockNextAssistantPersist = true;
-  }
-
-  isAssistantPersistBlocked(): boolean {
-    return this._releaseBlockedPersist !== null;
-  }
-
-  releaseAssistantPersist(): void {
-    this._releaseBlockedPersist?.();
-    this._releaseBlockedPersist = null;
-  }
-
-  override async persistMessages(
-    messages: ChatMessage[],
-    excludeBroadcastIds: string[] = [],
-    options?: { _deleteStaleRows?: boolean }
-  ) {
-    if (
-      this._failNextAssistantPersist &&
-      messages.at(-1)?.role === "assistant"
-    ) {
-      this._failNextAssistantPersist = false;
-      throw new Error("Simulated persistence failure");
-    }
-    if (
-      this._blockNextAssistantPersist &&
-      messages.at(-1)?.role === "assistant"
-    ) {
-      this._blockNextAssistantPersist = false;
-      await new Promise<void>((resolve) => {
-        this._releaseBlockedPersist = resolve;
-      });
-    }
-    return super.persistMessages(messages, excludeBroadcastIds, options);
   }
 
   async saveSyntheticUserMessage(text: string): Promise<void> {
@@ -1857,7 +3850,7 @@ export class ResponseAgent extends AIChatAgent<Env> {
   }
 
   async waitForIdleForTest(): Promise<void> {
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
   }
 
   getPersistedMessages(): Promise<ChatMessage[]> {
@@ -1870,6 +3863,14 @@ export class ResponseAgent extends AIChatAgent<Env> {
  * Used to verify onChatResponse fires with continuation=true after auto-continue.
  */
 export class ResponseContinuationAgent extends AIChatAgent<Env> {
+  isChatResponseDrainIdleForTest(): boolean {
+    return chatResponseDrainIdleForTest(this);
+  }
+
+  async waitForIdleForTest(): Promise<void> {
+    await this.waitUntilStable({ pendingInteraction: () => false });
+  }
+
   private _responseResults: ChatResponseResult[] = [];
   private _failContinuation: false | "throw" | "locked-body" = false;
 
@@ -1960,6 +3961,10 @@ export class ResponseThrowingAgent extends AIChatAgent<Env> {
  * drain loop to fire onChatResponse again for the inner turn's result.
  */
 export class ResponseSaveMessagesAgent extends AIChatAgent<Env> {
+  isChatResponseDrainIdleForTest(): boolean {
+    return chatResponseDrainIdleForTest(this);
+  }
+
   private _responseResults: ChatResponseResult[] = [];
   private _messageQueue: string[] = [];
 
@@ -1995,7 +4000,7 @@ export class ResponseSaveMessagesAgent extends AIChatAgent<Env> {
   }
 
   async waitForIdleForTest(): Promise<void> {
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
   }
 
   getPersistedMessages(): Promise<ChatMessage[]> {
@@ -2036,39 +4041,72 @@ export class MissingDebounceMessageConcurrencyAgent extends SlowStreamAgent {
 }
 
 // Test agents for waitForMcpConnections config
-export class WaitMcpTrueAgent extends AIChatAgent<Env> {
+/** Records each wait for MCP connections and what it was asked with. */
+class WaitMcpRecordingAgent extends AIChatAgent<Env> {
+  private readonly _mcpWaits: Array<{ timeout: number | null }> = [];
+  private _waitsSeenByTurn: number | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const wait = this.mcp.waitForConnections.bind(this.mcp);
+    this.mcp.waitForConnections = async (options) => {
+      this._mcpWaits.push({ timeout: options?.timeout ?? null });
+      return wait(options);
+    };
+  }
+
+  async onChatMessage() {
+    this._waitsSeenByTurn = this._mcpWaits.length;
+    return new Response("ok", { headers: { "Content-Type": "text/plain" } });
+  }
+
+  /** The waits made, and how many had been made when the turn was asked. */
+  getMcpWaitsForTest() {
+    return { waits: this._mcpWaits, seenByTurn: this._waitsSeenByTurn };
+  }
+}
+
+export class WaitMcpTrueAgent extends WaitMcpRecordingAgent {
   waitForMcpConnections = true as const;
-
-  async onChatMessage() {
-    const tools = this.mcp.getAITools();
-    return new Response(
-      JSON.stringify({ toolCount: Object.keys(tools).length }),
-      { headers: { "Content-Type": "text/plain" } }
-    );
-  }
 }
 
-export class WaitMcpTimeoutAgent extends AIChatAgent<Env> {
+export class WaitMcpTimeoutAgent extends WaitMcpRecordingAgent {
   waitForMcpConnections = { timeout: 1000 };
-
-  async onChatMessage() {
-    const tools = this.mcp.getAITools();
-    return new Response(
-      JSON.stringify({ toolCount: Object.keys(tools).length }),
-      { headers: { "Content-Type": "text/plain" } }
-    );
-  }
 }
 
-export class WaitMcpFalseAgent extends AIChatAgent<Env> {
+export class WaitMcpFalseAgent extends WaitMcpRecordingAgent {
   waitForMcpConnections = false as const;
+}
 
+/**
+ * The warnings about `continueLastTurn`, from every class in this isolate:
+ * one is logged before a class's first object is built, so the capture is
+ * in place from the module's start.
+ */
+const continueLastTurnWarnings: string[] = [];
+const warnAsBefore = console.warn;
+console.warn = (...args: unknown[]) => {
+  if (String(args[0]).includes("continueLastTurn")) {
+    continueLastTurnWarnings.push(String(args[0]));
+  }
+  warnAsBefore(...args);
+};
+
+/** An app written for an earlier release: it overrides `continueLastTurn`. */
+export class ContinueOverrideAgent extends AIChatAgent<Env> {
   async onChatMessage() {
-    const tools = this.mcp.getAITools();
-    return new Response(
-      JSON.stringify({ toolCount: Object.keys(tools).length }),
-      { headers: { "Content-Type": "text/plain" } }
-    );
+    return new Response("ok", { headers: { "Content-Type": "text/plain" } });
+  }
+
+  protected override async continueLastTurn(
+    body?: Record<string, unknown>
+  ): Promise<SaveMessagesResult> {
+    return super.continueLastTurn(body);
+  }
+
+  /** Every warning about `continueLastTurn` this isolate has logged. */
+  getWarningsForTest(): string[] {
+    return continueLastTurnWarnings;
   }
 }
 
@@ -2098,22 +4136,320 @@ export class AgentWithoutSuperCall extends AIChatAgent<Env> {
   }
 }
 
+// Test agent whose onRequest throws and whose onError only logs, as the docs
+// show. Its onFetchError answers with the error it received.
+export class LogOnlyOnErrorAgent extends AIChatAgent<Env> {
+  async onRequest(): Promise<Response> {
+    throw new Error("chat request failed");
+  }
+
+  override onError(connection: Connection, error: unknown): void;
+  override onError(error: unknown): void;
+  override onError(_connectionOrError: Connection | unknown, _error?: unknown) {
+    // Log only: return instead of rethrowing.
+  }
+
+  override onFetchError(_request: Request, error: unknown): Response {
+    return Response.json(
+      { error: error instanceof Error ? error.message : String(error) },
+      { status: 503 }
+    );
+  }
+
+  async onChatMessage() {
+    return new Response("chat response");
+  }
+}
+
 // ── ChatRecoveryTestAgent (chat recovery) ─────────────────────────────
 
+/**
+ * The carry of a release's request context writes it through the session
+ * and then empties its table: wait until the table holds no row.
+ */
+async function untilRequestContextCarried(
+  storage: DurableObjectStorage
+): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    try {
+      const rows = storage.sql
+        .exec("SELECT 1 FROM cf_ai_chat_request_context LIMIT 1")
+        .toArray();
+      if (rows.length === 0) return;
+    } catch {
+      return; // No table.
+    }
+    // The rows stay; a mark says they were carried.
+    if (storage.kv.get("cf_ai_chat:request_context_carried") !== undefined) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
+  /**
+   * Seed the agent-tool child rows a released version kept (its exact
+   * tables), one per settled outcome, for R3-identity's upgrade test.
+   */
+  async seedReleasedAgentToolChildRowsForTest(): Promise<void> {
+    const now = Date.now();
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.sql`
+      CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (
+        run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL,
+        input_json TEXT, output_json TEXT, summary TEXT, error_message TEXT,
+        started_at INTEGER NOT NULL, completed_at INTEGER,
+        progress_json TEXT, last_signal_at INTEGER, event_delivery TEXT
+      )
+    `;
+    this.sql`
+      CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_milestones (
+        run_id TEXT NOT NULL, sequence INTEGER NOT NULL, name TEXT NOT NULL,
+        data_json TEXT, at INTEGER NOT NULL, PRIMARY KEY (run_id, sequence)
+      )
+    `;
+    this.sql`
+      INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, summary, output_json, started_at, completed_at)
+      VALUES ('released-done', 'req-done', 'completed', 'done', '"the answer"', ${now}, ${now})
+    `;
+    this.sql`
+      INSERT INTO cf_ai_chat_agent_tool_milestones (run_id, sequence, name, data_json, at)
+      VALUES ('released-done', 0, 'found', NULL, ${now})
+    `;
+    this.sql`
+      INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, error_message, started_at, completed_at)
+      VALUES ('released-failed', 'req-failed', 'error', 'boom', ${now}, ${now})
+    `;
+    this.sql`
+      INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, started_at, completed_at)
+      VALUES ('released-stopped', 'req-stopped', 'aborted', ${now}, ${now})
+    `;
+  }
+
+  /**
+   * `count` more settled runs that release kept, each older than the one
+   * after it and all older than the three above, with a milestone each.
+   */
+  seedOlderReleasedAgentToolRunsForTest(count: number): void {
+    const now = Date.now();
+    for (let i = 0; i < count; i++) {
+      const at = now - (count - i) * 1000;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, summary, started_at, completed_at)
+         VALUES (?, ?, 'completed', 'old', ?, ?)`,
+        `older-${i}`,
+        `req-older-${i}`,
+        at,
+        at
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_milestones (run_id, sequence, name, data_json, at)
+         VALUES (?, 0, 'found', NULL, ?)`,
+        `older-${i}`,
+        at
+      );
+    }
+  }
+
+  /** Which of `runIds` inspect as runs here, after the carry. */
+  /**
+   * Mark this object's storage as a sub-agent's (the flag its parent
+   * stores): the carry then empties the release's tables and keeps them.
+   */
+  markStoredAsSubAgentForTest(): void {
+    this.ctx.storage.kv.put("cf_agents_is_facet", true);
+  }
+
+  /**
+   * Leave this object as ai-chat 0.12 left one that served many agent-tool
+   * runs (the three of the seed and `count` older ones) and end its
+   * isolate: its next start is the first on this version.
+   */
+  async leaveReleasedAgentToolRunsForTest(
+    count: number,
+    asSubAgent: boolean
+  ): Promise<void> {
+    if (asSubAgent) this.markStoredAsSubAgentForTest();
+    this.seedReleasedAgentToolChildRowsForTest();
+    this.seedOlderReleasedAgentToolRunsForTest(count);
+    // The release's key: this version migrates only an object that has it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Which of `runIds` inspect, read only: nothing is carried by this call. */
+  async inspectableAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) found.push(runId);
+    }
+    return found;
+  }
+
+  /** The rows left in each of the release's agent-tool tables it still has. */
+  releasedAgentToolRowsLeftForTest(): Record<string, number> {
+    const sql = this.ctx.storage.sql;
+    const left: Record<string, number> = {};
+    for (const table of [
+      "cf_ai_chat_agent_tool_runs",
+      "cf_ai_chat_agent_tool_milestones"
+    ]) {
+      const there =
+        sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+      if (there) {
+        left[table] = sql.exec(`SELECT 1 FROM ${table}`).toArray().length;
+      }
+    }
+    return left;
+  }
+
+  async carriedAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    await this["_released"].carryForwardAgentToolChildRuns();
+    const carried: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) carried.push(runId);
+    }
+    return carried;
+  }
+
+  /**
+   * Start as an upgraded version does over those rows, then what a parent
+   * inspecting each run sees, and whether the released tables are left.
+   */
+  async upgradedAgentToolChildRowsForTest(): Promise<{
+    runs: Record<string, unknown>;
+    tablesLeft: string[];
+  }> {
+    // R3-identity's carry-forward of released child rows (not on main yet).
+    await this["_released"].carryForwardAgentToolChildRuns();
+    const runs: Record<string, unknown> = {};
+    for (const runId of [
+      "released-done",
+      "released-failed",
+      "released-stopped"
+    ]) {
+      const inspection = await this.inspectAgentToolRun(runId);
+      runs[runId] = inspection && {
+        status: inspection.status,
+        summary: inspection.summary,
+        output: inspection.output,
+        error: inspection.error,
+        milestones: inspection.milestones?.map((m) => m.name)
+      };
+    }
+    const tablesLeft = this.sql<{ name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table'
+        AND name IN ('cf_ai_chat_agent_tool_runs', 'cf_ai_chat_agent_tool_milestones')
+    `.map((row) => row.name);
+    return { runs, tablesLeft };
+  }
+
+  /**
+   * A released version's agent-tool run in flight: its row, and its turn
+   * left cut off (a chat-turn run of the release). Start as an upgraded
+   * version does, carry the turn on as a wake does, and report the run.
+   */
+  async inFlightAgentToolRunAcrossUpgradeForTest(declined = false): Promise<{
+    chunks: number;
+    keptForItsTurn: boolean;
+    beforeItsTurn: string | undefined;
+    status: string | undefined;
+    summary: string | undefined;
+    tablesLeft: string[];
+  }> {
+    const now = Date.now();
+    this.sql`
+      CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (
+        run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL,
+        input_json TEXT, output_json TEXT, summary TEXT, error_message TEXT,
+        started_at INTEGER NOT NULL, completed_at INTEGER,
+        progress_json TEXT, last_signal_at INTEGER, event_delivery TEXT
+      )
+    `;
+    this.sql`
+      INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, input_json, started_at)
+      VALUES ('released-live', 'req-live', 'running', '{"prompt":"go on"}', ${now})
+    `;
+    await this.persistMessages([
+      { id: "u-live", role: "user", parts: [{ type: "text", text: "go on" }] }
+    ]);
+    await insertInterruptedTurnForTest(
+      this,
+      this.ctx.storage,
+      `${AIChatAgent.CHAT_FIBER_NAME}:req-live`,
+      {
+        __cfAIChatFiberSnapshot: {
+          kind: "ai-chat-turn",
+          version: 1,
+          requestId: "req-live",
+          continuation: false,
+          latestMessageId: "u-live",
+          latestMessageRole: "user",
+          latestUserMessageId: "u-live",
+          startedAt: now,
+          lastBody: { agentToolInput: { prompt: "go on" } }
+        }
+      }
+    );
+    const carry = this["_released"];
+    // At start, before the turn is carried: the run waits for it.
+    await carry.carryForwardAgentToolChildRuns();
+    const keptForItsTurn =
+      this.sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM cf_ai_chat_agent_tool_runs
+      `[0]?.n === 1;
+    // The app declines to recover it: the run ends, it is not left running.
+    if (declined) this.recoveryOverride = { continue: false };
+    // A parent that asks before the turn is carried sees it running.
+    const beforeItsTurn = (await this.inspectAgentToolRun("released-live"))
+      ?.status;
+    await recoverInterruptedTurnsForTest(this);
+    await this.tasks.wait("agent-tool:released-live", { timeoutMs: 10_000 });
+    const inspection = await this.inspectAgentToolRun("released-live");
+    const tablesLeft = this.sql<{ name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table'
+        AND name IN ('cf_ai_chat_agent_tool_runs', 'cf_ai_chat_agent_tool_milestones')
+    `.map((row) => row.name);
+    return {
+      chunks: (await this.getAgentToolChunks("released-live")).length,
+      keptForItsTurn,
+      beforeItsTurn,
+      status: inspection?.status,
+      summary: inspection?.summary,
+      tablesLeft
+    };
+  }
+
+  /** The recorded end of `requestId` (the recent terminals), or null. */
+  recentTerminalForTest(requestId: string): unknown {
+    return recentChatTerminal(this.ctx.storage.kv, [requestId]);
+  }
+
   recoveryContexts: ChatRecoveryContext[] = [];
-  exhaustedContexts: ChatRecoveryExhaustedContext[] = [];
   recoveryOverride: ChatRecoveryOptions | null = null;
   onChatMessageCallCount = 0;
   onChatMessageBodies: Array<Record<string, unknown> | undefined> = [];
   onChatMessageClientTools: Array<ClientToolSchema[] | undefined> = [];
   includeReasoningInResponse = false;
+  private _recordModelRequests = false;
+  private _rejectPrefill = false;
+  modelRequests: string[][] = [];
+  messageIdsAfterCalls: string[][] = [];
   private _stashData: unknown = null;
   private _stashResult: { success: boolean; error?: string } | null = null;
 
   async onChatMessage(
     _onFinish?: unknown,
     ctx?: {
+      requestId?: string;
       body?: Record<string, unknown>;
       clientTools?: ClientToolSchema[];
     }
@@ -2121,6 +4457,33 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this.onChatMessageCallCount++;
     this.onChatMessageBodies.push(ctx?.body);
     this.onChatMessageClientTools.push(ctx?.clientTools);
+    if (this._throwFromNextTurn) {
+      const message = this._throwFromNextTurn;
+      this._throwFromNextTurn = null;
+      throw new Error(message);
+    }
+
+    // A hold kept for the isolate after a reset: taken by its first turn.
+    if (
+      this.ctx.storage.kv.get("test:hold-turn-after-reset") &&
+      !this._turnHold
+    ) {
+      this.ctx.storage.kv.delete("test:hold-turn-after-reset");
+      this.holdNextTurnForTest();
+    }
+    const hold = this._turnHold;
+    if (hold && !hold.waiting) {
+      hold.waiting = true;
+      await hold.released;
+    }
+
+    // The turn ends before the model returned a reply.
+    const endBeforeReply = this._endBeforeReply;
+    if (endBeforeReply) {
+      this._endBeforeReply = null;
+      if (endBeforeReply === "nothing") return undefined;
+      throw new Error("onChatMessage failed before a reply");
+    }
 
     if (this._hangTurnsRemaining > 0) {
       this._hangTurnsRemaining--;
@@ -2139,12 +4502,81 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       }
     }
 
+    if (this._streamTextProviderError) {
+      const { statusCode, rethrow } = this._streamTextProviderError;
+      this._streamTextProviderError = null;
+      // A provider that answers with an HTTP error, behind `streamText`.
+      const model = {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "failing",
+        supportedUrls: {},
+        doGenerate: () => {
+          throw new Error("not used");
+        },
+        doStream: async () => {
+          if (statusCode === 0) {
+            // Anthropic's in-stream overload: a plain object, no status.
+            return {
+              stream: new ReadableStream({
+                start(controller) {
+                  controller.enqueue({
+                    type: "error",
+                    error: { type: "overloaded_error", message: "Overloaded" }
+                  });
+                  controller.close();
+                }
+              })
+            };
+          }
+          throw new APICallError({
+            message: "Rate limit reached for requests",
+            url: "https://api.example.com/v1/chat",
+            requestBodyValues: {},
+            statusCode
+          });
+        }
+      } as unknown as LanguageModel;
+      return streamText({
+        model,
+        prompt: "hi",
+        maxRetries: 0
+      }).toUIMessageStreamResponse(
+        rethrow
+          ? {
+              // Let the provider's error fail the stream, so the host
+              // reads its status, instead of masking it as text.
+              onError: (error) => {
+                if (APICallError.isInstance(error)) throw error;
+                return error instanceof Error
+                  ? error.message
+                  : JSON.stringify(error);
+              }
+            }
+          : undefined
+      );
+    }
+
     if (this._failingTurn) {
       this._failingReaderCalls++;
-      const { message, remaining, prelude } = this._failingTurn;
+      const { message, remaining, prelude, responseHeaders, statusCode } =
+        this._failingTurn;
       this._failingTurn =
-        remaining > 1 ? { message, remaining: remaining - 1, prelude } : null;
-      return makeFailingSSEResponse(message, prelude);
+        remaining > 1
+          ? {
+              message,
+              remaining: remaining - 1,
+              prelude,
+              responseHeaders,
+              statusCode
+            }
+          : null;
+      return makeFailingSSEResponse(
+        message,
+        prelude,
+        responseHeaders,
+        statusCode
+      );
     }
 
     if (this._emitStreamError) {
@@ -2154,6 +4586,105 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
         { type: "start" },
         { type: "error", errorText: this._emitStreamError }
       ]);
+    }
+
+    if (this._recordModelRequests) {
+      // The app's usual path: the request is built from `this.messages`.
+      const requests = this.modelRequests;
+      const rejectPrefill = this._rejectPrefill;
+      const model = {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "recording",
+        supportedUrls: {},
+        doGenerate: () => {
+          throw new Error("not used");
+        },
+        doStream: async (options: {
+          prompt: Array<{ role: string; content: unknown }>;
+        }) => {
+          requests.push(
+            options.prompt.map(
+              (message) =>
+                `${message.role}: ${
+                  typeof message.content === "string"
+                    ? message.content
+                    : (
+                        message.content as Array<{
+                          type: string;
+                          text?: string;
+                        }>
+                      )
+                        .map((part) => part.text ?? `[${part.type}]`)
+                        .join("")
+                }`
+            )
+          );
+          if (rejectPrefill && options.prompt.at(-1)?.role === "assistant") {
+            throw new APICallError({
+              message:
+                "This model does not support assistant message prefill. The conversation must end with a user message.",
+              url: "https://api.example.com/v1/messages",
+              requestBodyValues: {},
+              statusCode: 400
+            });
+          }
+          return {
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({ type: "text-start", id: "t" });
+                controller.enqueue({
+                  type: "text-delta",
+                  id: "t",
+                  delta: " and the rest."
+                });
+                controller.enqueue({ type: "text-end", id: "t" });
+                controller.enqueue({
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: undefined },
+                  usage: {
+                    inputTokens: {
+                      total: 1,
+                      noCache: 1,
+                      cacheRead: 0,
+                      cacheWrite: 0
+                    },
+                    outputTokens: { total: 1, text: 1, reasoning: 0 }
+                  }
+                });
+                controller.close();
+              }
+            })
+          };
+        }
+      } as unknown as LanguageModel;
+      const response = streamText({
+        model,
+        messages: await convertToModelMessages(this.messages)
+      }).toUIMessageStreamResponse();
+      // The chat reads the reply after `onChatMessage` has returned: what
+      // `this.messages` holds then is recorded at its first read.
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      let seen = false;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull: async (controller) => {
+              if (!seen) {
+                seen = true;
+                this.messageIdsAfterCalls.push(this.messages.map((m) => m.id));
+              }
+              const { done, value } = await reader.read();
+              if (done) controller.close();
+              else controller.enqueue(value);
+            },
+            cancel: (reason) => reader.cancel(reason)
+          },
+          { highWaterMark: 0 }
+        ),
+        { headers: response.headers }
+      );
     }
 
     const chunks: Array<Record<string, unknown>> = [];
@@ -2175,6 +4706,185 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
 
   private _emitStreamError: string | null = null;
 
+  private _throwFromNextTurn: string | null = null;
+  private _saveFromNextResponse = false;
+
+  /**
+   * A turn whose `onChatMessage` hits a platform transient before the model
+   * is called. Reports when its run is to be tried again, then makes that
+   * moment now and runs the alarm.
+   */
+  async turnAfterPlatformTransientForTest(): Promise<{
+    retryInMs: number | null;
+    alarmInMs: number | null;
+    claimed: boolean;
+    reply: boolean;
+  }> {
+    this._throwFromNextTurn = "Network connection lost.";
+    const before = Date.now();
+    void this.saveMessages((current) => [
+      ...current,
+      {
+        id: `u-${crypto.randomUUID()}`,
+        role: "user",
+        parts: [{ type: "text", text: "hello" }]
+      }
+    ]).catch(() => {});
+    // The chat turn's run, waiting out the backoff before its next attempt.
+    const run = () =>
+      this.sql<{
+        run_id: string;
+        generation: string | null;
+        next_at: number;
+      }>`SELECT run_id, generation, next_at FROM cf_agents_task_runs
+         WHERE status = 'pending' AND wait_reason = 'retry'
+           AND lane IS NOT NULL`[0];
+    // The transient was thrown once the fixture's switch is off again; the
+    // run then waits to be tried again.
+    const deadline = Date.now() + 10_000;
+    while (this._throwFromNextTurn !== null || run() === undefined) {
+      if (Date.now() > deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const waiting = run();
+    if (!waiting) {
+      return { retryInMs: null, alarmInMs: null, claimed: false, reply: false };
+    }
+    // The object's real alarm, before the test moves anything.
+    const alarm = await this.ctx.storage.getAlarm();
+    const due = Date.now() - 1;
+    this
+      .sql`UPDATE cf_agents_task_runs SET next_at = ${due} WHERE run_id = ${waiting.run_id}`;
+    this
+      .sql`UPDATE cf_agents_jobs SET time = ${due} WHERE id = ${`task:${waiting.run_id}`}`;
+    await this.lifecycle.alarm();
+    const replyDeadline = Date.now() + 10_000;
+    while (this.messages.at(-1)?.role !== "assistant") {
+      if (Date.now() > replyDeadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return {
+      retryInMs: waiting.next_at - before,
+      alarmInMs: alarm === null ? null : alarm - before,
+      claimed: waiting.generation !== null,
+      reply: this.messages.at(-1)?.role === "assistant"
+    };
+  }
+
+  /**
+   * The record ai-chat 0.12.x kept of the last turn that ended in an error
+   * (async KV key `cf:chat:last-terminal`), then a reset.
+   */
+  async leaveReleasedLastTerminalForTest(record: {
+    requestId: string;
+    body: string;
+  }): Promise<void> {
+    await this.ctx.storage.put("cf:chat:last-terminal", record);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: forced reset");
+  }
+
+  /** Whether that record is still stored. */
+  async hasReleasedLastTerminalForTest(): Promise<boolean> {
+    return (await this.ctx.storage.get("cf:chat:last-terminal")) !== undefined;
+  }
+
+  private _endedRequestIds: string[] = [];
+
+  /** The request ids of the turns that have ended, oldest first. */
+  endedRequestIdsForTest(): string[] {
+    return this._endedRequestIds;
+  }
+
+  protected override async onChatResponse(_result: ChatResponseResult) {
+    this._endedRequestIds.push(_result.requestId);
+    this._endedResponses.push({
+      requestId: _result.requestId,
+      status: _result.status,
+      parts: _result.message.parts.length
+    });
+    if (this._clearDuringResponseHook) {
+      this._clearDuringResponseHook = false;
+      this.resetTurnState();
+      return;
+    }
+    if (!this._saveFromNextResponse) return;
+    this._saveFromNextResponse = false;
+    const followUp = await this.saveMessages((messages) => [
+      ...messages,
+      {
+        id: `follow-up-${crypto.randomUUID()}`,
+        role: "user",
+        parts: [{ type: "text", text: "follow-up from onChatResponse" }]
+      }
+    ]);
+    this._followUpRequestId = followUp.requestId;
+  }
+
+  /**
+   * Store text (which stays buffered) then a tool call, and report how many
+   * chunks are in SQLite before and after the call.
+   */
+  async probeToolCallDurabilityForTest(): Promise<{
+    beforeCall: number;
+    afterCall: number;
+  }> {
+    const streamId = this["_released"].streams.start(
+      "req-tool-call-durability"
+    );
+    const store = (chunk: Record<string, unknown>) =>
+      storeStreamChunk(this, streamId, JSON.stringify(chunk));
+    const rawCount = (): number =>
+      this.sql<{ count: number }>`
+        SELECT COALESCE(MAX(seq_to), 0) as count FROM cf_agents_stream_blocks
+        WHERE stream_id = ${streamId}
+      `[0]?.count ?? 0;
+    await store({ type: "reasoning-delta", id: "r", delta: "Let me " });
+    await store({ type: "reasoning-delta", id: "r", delta: "look." });
+    const beforeCall = rawCount();
+    await store({
+      type: "tool-input-available",
+      toolCallId: "tc1",
+      toolName: "getWeather",
+      input: { city: "Paris" }
+    });
+    return { beforeCall, afterCall: rawCount() };
+  }
+
+  /** Holds the next onChatMessage call until released: the model is slow. */
+  private _turnHold: {
+    waiting: boolean;
+    released: Promise<void>;
+    release: () => void;
+  } | null = null;
+
+  holdNextTurnForTest(): void {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._turnHold = { waiting: false, released, release };
+  }
+
+  /**
+   * Reset this isolate; the first turn of the next one is held on the
+   * model as {@link holdNextTurnForTest} holds one (kept in storage).
+   */
+  async resetHoldingNextTurnForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hold-turn-after-reset", true);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: forced reset");
+  }
+
+  isTurnHeldForTest(): boolean {
+    return this._turnHold?.waiting ?? false;
+  }
+
+  releaseHeldTurnForTest(): void {
+    this._turnHold?.release();
+    this._turnHold = null;
+  }
+
   setStashData(data: unknown): void {
     this._stashData = data;
   }
@@ -2187,68 +4897,34 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this.includeReasoningInResponse = value;
   }
 
-  recoveryShouldThrow = false;
-  onExhaustedCalls = 0;
-  private _simulateSupersededIsolate = false;
-
-  /**
-   * Simulate the recovery continuation alarm firing on a SUPERSEDED isolate:
-   * the first storage op throws the catchable
-   * `Durable Object reset because its code was updated.` for the whole
-   * invocation. Used to reproduce the scheduled-callback abandonment path that
-   * #1615's `_beginChatRecoveryIncident` progress logic cannot reach.
-   */
-  _supersededThrows = 0;
-
-  /**
-   * Simulate the recovery continuation alarm firing inside a deploy-reset
-   * window where SQL ops fail with the `SqlError`-wrapped transient
-   * (`SQL query failed: <message>`, original error only in `cause`) rather
-   * than the verbatim reset message (#1730). Unlike the supersede simulation
-   * this shape keeps its in-process retries — the row must still be deferred
-   * (not consumed) once they exhaust.
-   */
-  _simulateTransientErrorMessage: string | null = null;
-
-  protected override async _chatRecoveryContinueDetached(
-    ...args: Parameters<AIChatAgent<Env>["_chatRecoveryContinue"]>
-  ): Promise<void> {
-    if (this._simulateSupersededIsolate) {
-      this._supersededThrows += 1;
-      throw new Error("Durable Object reset because its code was updated.");
-    }
-    if (this._simulateTransientErrorMessage) {
-      this._supersededThrows += 1;
-      throw new Error(
-        `SQL query failed: ${this._simulateTransientErrorMessage}`,
-        { cause: new Error(this._simulateTransientErrorMessage) }
-      );
-    }
-    return super._chatRecoveryContinueDetached(...args);
-  }
-
-  setSimulateSupersededIsolateForTest(value: boolean): void {
-    this._simulateSupersededIsolate = value;
-  }
-
-  setSimulateTransientErrorForTest(message: string | null): void {
-    this._simulateTransientErrorMessage = message;
-  }
-
-  getSupersededThrowsForTest(): number {
-    return this._supersededThrows;
-  }
-
   override async onChatRecovery(
     ctx: ChatRecoveryContext
   ): Promise<ChatRecoveryOptions> {
     this.recoveryContexts.push(ctx);
-    if (this.recoveryShouldThrow) {
-      throw new Error("onChatRecovery boom");
-    }
     if (this.recoveryOverride) return this.recoveryOverride;
-    return {};
+    return (
+      this.ctx.storage.kv.get<ChatRecoveryOptions>("test:recovery-answer") ?? {}
+    );
   }
+
+  /** What onChatRecovery answers from now on, across resets. */
+  answerRecoveryAcrossResetsForTest(answer: ChatRecoveryOptions): void {
+    this.ctx.storage.kv.put("test:recovery-answer", answer);
+  }
+
+  /** Every onChatResponse call this isolate made. */
+  endedResponsesForTest(): Array<{
+    requestId: string;
+    status: string;
+    parts: number;
+  }> {
+    return this._endedResponses;
+  }
+  private _endedResponses: Array<{
+    requestId: string;
+    status: string;
+    parts: number;
+  }> = [];
 
   getRecoveryContexts(): ChatRecoveryContext[] {
     return this.recoveryContexts;
@@ -2258,175 +4934,59 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this.recoveryOverride = options;
   }
 
-  setRecoveryShouldThrowForTest(shouldThrow: boolean): void {
-    this.recoveryShouldThrow = shouldThrow;
-  }
-
-  /** Configure recovery with a built-in `shouldKeepRecovering` predicate.
-   *  Functions can't cross the RPC boundary, so this sets the predicate in-DO
-   *  rather than accepting one through `setChatRecoveryConfigForTest`. */
-  setShouldKeepRecoveringForTest(keepRecovering: boolean): void {
-    this.chatRecovery = { shouldKeepRecovering: () => keepRecovering };
-  }
-
-  enableThrowingOnExhaustedForTest(
-    maxAttempts: number,
-    terminalMessage: string
-  ): void {
-    this.onExhaustedCalls = 0;
-    this.chatRecovery = {
-      maxAttempts,
-      terminalMessage,
-      onExhausted: () => {
-        this.onExhaustedCalls++;
-        throw new Error("onExhausted boom");
-      }
-    };
-  }
-
-  getOnExhaustedCallsForTest(): number {
-    return this.onExhaustedCalls;
-  }
-
-  /** Capture the `onExhausted` context for assertions (instead of throwing). */
-  enableExhaustedCaptureForTest(
-    maxAttempts: number,
-    terminalMessage?: string
-  ): void {
-    this.exhaustedContexts = [];
-    this.chatRecovery = {
-      maxAttempts,
-      ...(terminalMessage ? { terminalMessage } : {}),
-      onExhausted: (exhaustedCtx) => {
-        this.exhaustedContexts.push(exhaustedCtx);
-      }
-    };
-  }
-
-  getExhaustedContextsForTest(): ChatRecoveryExhaustedContext[] {
-    return this.exhaustedContexts;
-  }
-
   setChatRecoveryConfigForTest(config: ChatRecoveryConfig): void {
     this.chatRecovery = config;
   }
 
-  /** Stream content (which advances progress at production time) then re-persist
-   *  the same orphan, reading the recovery-progress counter at each step.
-   *  Proves progress advances on new content but NOT on a reconnect/recovery
-   *  re-persist (#1637 reconnect-immunity). */
-  async probeProgressReconnectImmunityForTest(): Promise<{
-    start: number;
-    afterFlush: number;
-    afterPersist: number;
+  /**
+   * A chat turn's run, cut off mid-attempt, that the alarm's memory-limit
+   * breaker then seals. Returns what the app and Tasks were left with.
+   */
+  async sealCutOffTurnForTest(requestId: string): Promise<{
+    exhausted: string[];
+    run: string | null;
+    responses: Array<{ requestId: string; status: string; parts: number }>;
   }> {
-    const self = this as unknown as {
-      _resumableStream: { start(id: string): string };
-      _storeStreamChunk(streamId: string, body: string): Promise<void>;
-      _persistOrphanedStream(streamId: string): Promise<void>;
+    const exhausted: string[] = [];
+    this.chatRecovery = {
+      terminalMessage: "Gave up.",
+      onExhausted: (context) => void exhausted.push(context.reason)
     };
-    const read = async (): Promise<number> =>
-      this._resumableStream.progressMarker();
-
-    const start = await read();
-    const streamId = self._resumableStream.start("req-progress-immunity");
-    await self._storeStreamChunk(
-      streamId,
-      JSON.stringify({ type: "text-start", id: "t" })
-    );
-    await self._storeStreamChunk(
-      streamId,
-      JSON.stringify({
-        type: "tool-input-available",
-        toolCallId: "tc1",
-        toolName: "x",
-        input: {}
-      })
-    );
-    await self._storeStreamChunk(
-      streamId,
-      JSON.stringify({
-        type: "tool-output-available",
-        toolCallId: "tc1",
-        output: { ok: true }
-      })
-    );
-    const afterFlush = await read();
-
-    // A recovery/reconnect persist of the same already-streamed content must
-    // NOT be miscounted as new forward progress.
-    await self._persistOrphanedStream(streamId);
-    const afterPersist = await read();
-
-    return { start, afterFlush, afterPersist };
-  }
-
-  async beginIncidentForTest(input: {
-    requestId: string;
-    recoveryRootRequestId?: string | null;
-    latestUserMessageId?: string | null;
-    recoveryKind: "retry" | "continue";
-    nowMs?: number;
-    /** Why the incident opens. Defaults to a stall, which counts nothing. */
-    trigger?: "interrupted" | "stalled";
-  }): Promise<{
-    incidentId: string;
-    attempt: number;
-    exhausted: boolean;
-    reason?: string;
-    interruptedAttempts?: number;
-  }> {
-    const { trigger = "stalled", ...identity } = input;
-    const self = this as unknown as {
-      _beginChatRecoveryIncident(
-        i: typeof identity & { trigger: "interrupted" | "stalled" }
-      ): Promise<{
-        incident: {
-          incidentId: string;
-          attempt: number;
-          reason?: string;
-          interruptedAttempts?: number;
-        };
-        exhausted: boolean;
-      }>;
-    };
-    const { incident, exhausted } = await self._beginChatRecoveryIncident({
-      ...identity,
-      trigger
+    await this.tasks.run("__cf_ai_chat_turn", { trigger: "server" } as never, {
+      runId: requestId,
+      lane: "chat",
+      start: "alarm"
     });
-    return {
-      incidentId: incident.incidentId,
-      attempt: incident.attempt,
-      exhausted,
-      reason: incident.reason,
-      interruptedAttempts: incident.interruptedAttempts
-    };
-  }
-
-  /** Push an incident's `lastAttemptAt` back so a subsequent real-time recovery
-   *  isn't collapsed by alarm-debounce (#1637). */
-  async ageIncidentForTest(incidentId: string, ms: number): Promise<void> {
-    const key = `cf:chat-recovery:incident:${encodeURIComponent(incidentId)}`;
-    const inc = await this.ctx.storage.get<{ lastAttemptAt: number }>(key);
-    if (!inc) return;
-    inc.lastAttemptAt -= ms;
-    await this.ctx.storage.put(key, inc);
-  }
-
-  async updateIncidentForTest(
-    incidentId: string,
-    status: string,
-    reason?: string
-  ): Promise<void> {
-    await (
-      this as unknown as {
-        _updateChatRecoveryIncident(
-          id: string,
-          status: string,
-          reason?: string
-        ): Promise<void>;
+    this.sql`
+      UPDATE cf_agents_task_runs
+      SET status = 'running', generation = 'dead-isolate', attempt = 2,
+          next_at = ${Date.now() + 60_000}
+      WHERE run_id = ${requestId}
+    `;
+    await this.tasks.onMemoryLimit({
+      sealed: true,
+      executing: {
+        id: `task:${requestId}`,
+        capability: "tasks",
+        fn: "wake",
+        time: Date.now() - 1_000,
+        payload: undefined,
+        retry: { maxAttempts: 1 },
+        singleflight: false,
+        exclusive: false,
+        recoveryLoop: false,
+        createdAt: Math.floor(Date.now() / 1000)
       }
-    )._updateChatRecoveryIncident(incidentId, status, reason);
+    } as never);
+    await this.waitUntilStable({ timeout: 5_000 });
+    return {
+      exhausted,
+      run:
+        this.sql<{ status: string }>`
+          SELECT status FROM cf_agents_task_runs WHERE run_id = ${requestId}
+        `[0]?.status ?? null,
+      responses: this._endedResponses
+    };
   }
 
   async seedIncidentForTest(incident: {
@@ -2442,28 +5002,15 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     progress?: number;
     workBaseline?: number;
     interruptedAttempts?: number;
+    scheduled?: {
+      callback: "_chatRecoveryContinue" | "_chatRecoveryRetry";
+      targetMessageId?: string;
+    };
   }): Promise<void> {
     await this.ctx.storage.put(
       `cf:chat-recovery:incident:${encodeURIComponent(incident.incidentId)}`,
       incident
     );
-  }
-
-  /**
-   * Leave the entry an attempt writes before its isolate dies: an
-   * `attemptsInFlight` entry from an isolate that no longer exists (#2613). A
-   * test isolate never dies, so this is how a test reproduces a real reset.
-   */
-  async simulateDeadAttemptForTest(incidentId: string): Promise<void> {
-    const key = `cf:chat-recovery:incident:${encodeURIComponent(incidentId)}`;
-    const incident = await this.ctx.storage.get<Record<string, unknown>>(key);
-    if (!incident) throw new Error(`No recovery incident ${incidentId}`);
-    await this.ctx.storage.put(key, {
-      ...incident,
-      attemptsInFlight: [
-        { isolate: `dead-${crypto.randomUUID()}`, token: crypto.randomUUID() }
-      ]
-    });
   }
 
   /** Run a recovery callback through its real entry point. */
@@ -2485,426 +5032,225 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     return [...entries.values()];
   }
 
-  /**
-   * #1730 layer 3: drive the stable-timeout give-up
-   * (`_exhaustRecoveryAfterStableTimeout`) while the durable terminal write
-   * (`_recordChatTerminal`, #1645) rejects with a platform transient — the
-   * exact window a give-up tends to run in. The FIRST give-up must re-throw
-   * (so `Agent._executeScheduleCallback` preserves the one-shot row) and must
-   * NOT seal the incident `exhausted` (a half-seal would make the deferred
-   * re-run a no-op and drop the durable terminal record). The SECOND give-up
-   * (the deferred re-run on a healthy isolate) must terminalize fully.
-   */
-  async testStableTimeoutSealTransientDefer(input: {
-    transientMessage: string;
-    terminalMessage: string;
-  }): Promise<{
-    firstThrew: boolean;
-    incidentStatusAfterFirst: string | undefined;
-    secondThrew: boolean;
-    incidentStatusAfterSecond: string | undefined;
-    terminalBroadcast: string | undefined;
-    exhaustedReasons: string[];
-  }> {
-    const captured: ChatRecoveryExhaustedContext[] = [];
-    this.chatRecovery = {
-      maxAttempts: 5,
-      terminalMessage: input.terminalMessage,
-      onExhausted: (ctx) => {
-        captured.push(ctx);
-      }
-    };
-
-    const requestId = `seal-transient-${crypto.randomUUID()}`;
-    const begun = await this.beginIncidentForTest({
-      requestId,
-      recoveryRootRequestId: requestId,
-      latestUserMessageId: null,
-      recoveryKind: "continue"
-    });
-
-    let terminalBroadcast: string | undefined;
-    const self = this as unknown as {
-      _broadcastChatMessage(
-        msg: { body?: string; error?: boolean; done?: boolean },
-        exclude?: string[]
-      ): void;
-      _recordChatTerminal(requestId: string, body: string): Promise<void>;
-      _exhaustRecoveryAfterStableTimeout(
-        callback: string,
-        data: unknown
-      ): Promise<void>;
-    };
-    const realBroadcast = self._broadcastChatMessage.bind(this);
-    self._broadcastChatMessage = (m, exclude) => {
-      if (m.error && m.done) terminalBroadcast = m.body;
-      realBroadcast(m, exclude);
-    };
-    const realRecordTerminal = self._recordChatTerminal.bind(this);
-    let failTerminalWriteOnce = true;
-    self._recordChatTerminal = async (reqId, body) => {
-      if (failTerminalWriteOnce) {
-        failTerminalWriteOnce = false;
-        throw new Error(`SQL query failed: ${input.transientMessage}`, {
-          cause: new Error(input.transientMessage)
-        });
-      }
-      await realRecordTerminal(reqId, body);
-    };
-
-    const data = {
-      incidentId: begun.incidentId,
-      originalRequestId: requestId
-    };
-    const readIncidentStatus = async (): Promise<string | undefined> => {
-      const incidents = await this.ctx.storage.list<{ status: string }>({
-        prefix: "cf:chat-recovery:incident:"
-      });
-      return [...incidents.values()][0]?.status;
-    };
-
-    let firstThrew = false;
-    try {
-      await self._exhaustRecoveryAfterStableTimeout(
-        "_chatRecoveryContinue",
-        data
-      );
-    } catch {
-      firstThrew = true;
-    }
-    const incidentStatusAfterFirst = await readIncidentStatus();
-
-    let secondThrew = false;
-    try {
-      await self._exhaustRecoveryAfterStableTimeout(
-        "_chatRecoveryContinue",
-        data
-      );
-    } catch {
-      secondThrew = true;
-    } finally {
-      self._broadcastChatMessage = realBroadcast;
-      self._recordChatTerminal = realRecordTerminal;
-    }
-    const incidentStatusAfterSecond = await readIncidentStatus();
-
-    return {
-      firstThrew,
-      incidentStatusAfterFirst,
-      secondThrew,
-      incidentStatusAfterSecond,
-      terminalBroadcast,
-      exhaustedReasons: captured.map((c) => c.reason)
-    };
-  }
-
-  /**
-   * The incident read is only for the re-entry guard. If it fails during the
-   * give-up window, ai-chat should synthesize an incident and still deliver the
-   * terminal UX instead of aborting terminalization.
-   */
-  async testStableTimeoutIncidentReadBestEffort(input: {
-    transientMessage: string;
-    terminalMessage: string;
-  }): Promise<{
-    threw: boolean;
-    terminalBroadcast: string | undefined;
-    exhaustedReasons: string[];
-    incidentStatus: string | undefined;
-  }> {
-    const captured: ChatRecoveryExhaustedContext[] = [];
-    this.chatRecovery = {
-      maxAttempts: 5,
-      terminalMessage: input.terminalMessage,
-      onExhausted: (ctx) => {
-        captured.push(ctx);
-      }
-    };
-
-    const requestId = `read-transient-${crypto.randomUUID()}`;
-    const begun = await this.beginIncidentForTest({
-      requestId,
-      recoveryRootRequestId: requestId,
-      latestUserMessageId: null,
-      recoveryKind: "continue"
-    });
-    const incidentKey = `cf:chat-recovery:incident:${encodeURIComponent(begun.incidentId)}`;
-
-    let terminalBroadcast: string | undefined;
-    const self = this as unknown as {
-      _broadcastChatMessage(
-        msg: { body?: string; error?: boolean; done?: boolean },
-        exclude?: string[]
-      ): void;
-      _exhaustRecoveryAfterStableTimeout(
-        callback: string,
-        data: unknown
-      ): Promise<void>;
-    };
-    const realBroadcast = self._broadcastChatMessage.bind(this);
-    self._broadcastChatMessage = (m, exclude) => {
-      if (m.error && m.done) terminalBroadcast = m.body;
-      realBroadcast(m, exclude);
-    };
-
-    const storage = this.ctx.storage as unknown as {
-      get<T>(key: string): Promise<T | undefined>;
-    };
-    const realGet = storage.get.bind(this.ctx.storage);
-    let failReadOnce = true;
-    storage.get = async <T>(key: string): Promise<T | undefined> => {
-      if (failReadOnce && key === incidentKey) {
-        failReadOnce = false;
-        throw new Error(`SQL query failed: ${input.transientMessage}`, {
-          cause: new Error(input.transientMessage)
-        });
-      }
-      return realGet<T>(key);
-    };
-
-    let threw = false;
-    try {
-      await self._exhaustRecoveryAfterStableTimeout("_chatRecoveryContinue", {
-        incidentId: begun.incidentId,
-        originalRequestId: requestId
-      });
-    } catch {
-      threw = true;
-    } finally {
-      self._broadcastChatMessage = realBroadcast;
-      storage.get = realGet;
-    }
-
-    const incidents = await this.ctx.storage.list<{ status: string }>({
-      prefix: "cf:chat-recovery:incident:"
-    });
-    return {
-      threw,
-      terminalBroadcast,
-      exhaustedReasons: captured.map((c) => c.reason),
-      incidentStatus: [...incidents.values()][0]?.status
-    };
-  }
-
-  /**
-   * Once terminalization succeeds, sealing the incident is best-effort. A seal
-   * write failure should not propagate back to the scheduler and cause an
-   * unnecessary re-delivery of the whole give-up.
-   */
-  async testStableTimeoutSealWriteBestEffort(input: {
-    transientMessage: string;
-    terminalMessage: string;
-  }): Promise<{
-    threw: boolean;
-    terminalBroadcast: string | undefined;
-    exhaustedReasons: string[];
-    incidentStatus: string | undefined;
-  }> {
-    const captured: ChatRecoveryExhaustedContext[] = [];
-    this.chatRecovery = {
-      maxAttempts: 5,
-      terminalMessage: input.terminalMessage,
-      onExhausted: (ctx) => {
-        captured.push(ctx);
-      }
-    };
-
-    const requestId = `seal-write-transient-${crypto.randomUUID()}`;
-    const begun = await this.beginIncidentForTest({
-      requestId,
-      recoveryRootRequestId: requestId,
-      latestUserMessageId: null,
-      recoveryKind: "continue"
-    });
-    const incidentKey = `cf:chat-recovery:incident:${encodeURIComponent(begun.incidentId)}`;
-
-    let terminalBroadcast: string | undefined;
-    const self = this as unknown as {
-      _broadcastChatMessage(
-        msg: { body?: string; error?: boolean; done?: boolean },
-        exclude?: string[]
-      ): void;
-      _exhaustRecoveryAfterStableTimeout(
-        callback: string,
-        data: unknown
-      ): Promise<void>;
-    };
-    const realBroadcast = self._broadcastChatMessage.bind(this);
-    self._broadcastChatMessage = (m, exclude) => {
-      if (m.error && m.done) terminalBroadcast = m.body;
-      realBroadcast(m, exclude);
-    };
-
-    const storage = this.ctx.storage as unknown as {
-      put(key: string, value: unknown): Promise<void>;
-    };
-    const realPut = storage.put.bind(this.ctx.storage);
-    let failSealWriteOnce = true;
-    storage.put = async (key, value): Promise<void> => {
-      if (
-        failSealWriteOnce &&
-        key === incidentKey &&
-        typeof value === "object" &&
-        value !== null &&
-        (value as { status?: string }).status === "exhausted"
-      ) {
-        failSealWriteOnce = false;
-        throw new Error(`SQL query failed: ${input.transientMessage}`, {
-          cause: new Error(input.transientMessage)
-        });
-      }
-      await realPut(key, value);
-    };
-
-    let threw = false;
-    try {
-      await self._exhaustRecoveryAfterStableTimeout("_chatRecoveryContinue", {
-        incidentId: begun.incidentId,
-        originalRequestId: requestId
-      });
-    } catch {
-      threw = true;
-    } finally {
-      self._broadcastChatMessage = realBroadcast;
-      storage.put = realPut;
-    }
-
-    const incidents = await this.ctx.storage.list<{ status: string }>({
-      prefix: "cf:chat-recovery:incident:"
-    });
-    return {
-      threw,
-      terminalBroadcast,
-      exhaustedReasons: captured.map((c) => c.reason),
-      incidentStatus: [...incidents.values()][0]?.status
-    };
-  }
-
   private _forceStableTimeout = false;
 
-  setForceStableTimeoutForTest(value: boolean): void {
-    this._forceStableTimeout = value;
+  /** A subclass's own answer to "is a client still to answer?". */
+  private _clientInteractionOverride: boolean | null = null;
+
+  protected override hasPendingClientInteraction(): boolean {
+    return (
+      this._clientInteractionOverride ?? super.hasPendingClientInteraction()
+    );
   }
+
+  /** Holds the next waitUntilStable until released, then times it out. */
+  private _stableHold: {
+    waiting: boolean;
+    released: Promise<void>;
+    release: () => void;
+  } | null = null;
+
+  /** The protected "cancel whatever is running". */
+  abortAllRequestsForTest(): void {
+    this.abortAllRequests();
+  }
+
+  /** Makes waitUntilStable throw, as a bug inside a recovery attempt would. */
+  private _stableWaitError: string | null = null;
 
   override async waitUntilStable(options?: {
     timeout?: number;
     pendingInteraction?: () => boolean;
   }): Promise<boolean> {
     if (this._forceStableTimeout) return false;
+    if (this._stableWaitError) throw new Error(this._stableWaitError);
+    const hold = this._stableHold;
+    if (hold && !hold.waiting) {
+      hold.waiting = true;
+      await hold.released;
+      return false;
+    }
     return super.waitUntilStable(options);
   }
 
-  async runChatRecoveryContinueDirectForTest(
-    data: Record<string, unknown>
-  ): Promise<void> {
-    await super._chatRecoveryContinueDetached(
-      data as Parameters<AIChatAgent<Env>["_chatRecoveryContinue"]>[0]
-    );
-  }
+  /**
+   * The chat turns' Task runs not yet settled: a turn a replay could
+   * recover. A run started only for a recovery attempt is not one.
+   */
+  private _startedFailingTurn: Promise<string> | null = null;
 
-  async runChatRecoveryRetryDirectForTest(
-    data: Record<string, unknown>
-  ): Promise<void> {
-    await super._chatRecoveryRetryDetached(
-      data as Parameters<AIChatAgent<Env>["_chatRecoveryRetry"]>[0]
-    );
-  }
-
-  /** Exercise platform failure ownership on either side of model handoff. */
-  async testRecoveryDispatchHandoffForTest(options: {
-    callback: "_chatRecoveryContinue" | "_chatRecoveryRetry";
-    phase: "before" | "after";
-  }): Promise<{ threw: boolean; tasks: number; schedules: number }> {
-    const data = { incidentId: crypto.randomUUID() };
-    if (options.callback === "_chatRecoveryContinue") {
-      await this.preScheduleRecoveryContinueForTest(data);
-    } else {
-      await this.preScheduleRecoveryRetryForTest(data);
-    }
-
-    type ContinueData = Parameters<
-      AIChatAgent<Env>["_chatRecoveryContinue"]
-    >[0];
-    type RetryData = Parameters<AIChatAgent<Env>["_chatRecoveryRetry"]>[0];
-    const host = this as unknown as {
-      _chatRecoveryContinueDetached(
-        data?: ContinueData,
-        onTurnStarted?: () => void
-      ): Promise<void>;
-      _chatRecoveryRetryDetached(
-        data?: RetryData,
-        onTurnStarted?: () => void
-      ): Promise<void>;
+  /**
+   * Start a turn whose reply fails with `message`, and return once its run
+   * waits for its next attempt (hold that wait with a `retry-after` header).
+   * Returns the turn's request id; `startedFailingTurnStatusForTest` gives
+   * how it ended.
+   */
+  async startFailingReaderTurnForTest(
+    message: string,
+    turns: number,
+    options: {
+      responseHeaders?: Record<string, string>;
+      /** How far ahead the next attempt must be for the turn to count as waiting. */
+      waitsAtLeastMs?: number;
+    } = {}
+  ): Promise<string> {
+    this._failingTurn = {
+      message,
+      remaining: turns,
+      prelude: "partial",
+      responseHeaders: options.responseHeaders
     };
-    const originalContinue = host._chatRecoveryContinueDetached.bind(this);
-    const originalRetry = host._chatRecoveryRetryDetached.bind(this);
-    const fail = async (onTurnStarted?: () => void): Promise<never> => {
-      if (options.phase === "after") {
-        onTurnStarted?.();
-        // Let the bounded wrapper observe handoff before the detached body
-        // rejects, matching a failure from the model turn itself.
-        await new Promise((resolve) => setTimeout(resolve, 0));
+    this._startedFailingTurn = this.saveMessages((current) => [
+      ...current,
+      {
+        id: `u-${crypto.randomUUID()}`,
+        role: "user",
+        parts: [{ type: "text", text: "tell me a long story" }]
       }
-      throw new Error("Network connection lost.");
-    };
-    host._chatRecoveryContinueDetached = (_data, onTurnStarted) =>
-      fail(onTurnStarted);
-    host._chatRecoveryRetryDetached = (_data, onTurnStarted) =>
-      fail(onTurnStarted);
-
-    let threw = false;
-    try {
-      if (options.callback === "_chatRecoveryContinue") {
-        await this._chatRecoveryContinue(data);
-      } else {
-        await this._chatRecoveryRetry(data);
+    ]).then(
+      (result) => result.status,
+      (error) => `threw: ${String(error)}`
+    );
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const [waiting] = this.sql<{ run_id: string }>`
+        SELECT run_id FROM cf_agents_task_runs
+        WHERE lane = 'chat' AND status IN ('pending', 'running')
+          AND next_at > ${Date.now() + (options.waitsAtLeastMs ?? 5_000)}
+      `;
+      if (waiting) return waiting.run_id;
+      if (Date.now() > deadline) {
+        throw new Error("the failing turn's run never waited for a retry");
       }
-    } catch (error) {
-      threw =
-        error instanceof Error &&
-        error.message.includes("Network connection lost");
-    } finally {
-      host._chatRecoveryContinueDetached = originalContinue;
-      host._chatRecoveryRetryDetached = originalRetry;
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
-
-    // The post-handoff catch enqueues asynchronously after the wrapper returns.
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    return {
-      threw,
-      ...this.getRecoveryTransportCountsForTest(options.callback)
-    };
   }
 
-  /** Simulate the not-yet-settled recovery Task currently dispatching. */
-  async preScheduleRecoveryContinueForTest(
-    data: Record<string, unknown>
-  ): Promise<void> {
-    const input = {
-      callback: "_chatRecoveryContinue" as const,
-      data,
-      delaySeconds: 60
-    };
-    await this.tasks.__DO_NOT_USE_WILL_BREAK__enqueue(
-      CHAT_RECOVERY_TASK_NAME,
-      input,
-      chatRecoveryTaskRunOptions(input, "redefer")
+  /** How the turn `startFailingReaderTurnForTest` started ended. */
+  async startedFailingTurnStatusForTest(): Promise<string> {
+    if (!this._startedFailingTurn) throw new Error("no turn was started");
+    return this._startedFailingTurn;
+  }
+
+  /**
+   * End the wait of every chat turn that waits for its next attempt: the
+   * attempt is made due and the alarm run. Returns how many waited.
+   */
+  async endRetryWaitsForTest(): Promise<number> {
+    const past = Date.now() - 1_000;
+    const waiting = this.sql<{ run_id: string }>`
+      SELECT run_id FROM cf_agents_task_runs
+      WHERE lane = 'chat' AND status IN ('pending', 'running')
+        AND next_at > ${Date.now() + 1_000}
+    `;
+    for (const { run_id } of waiting) {
+      this.sql`
+        UPDATE cf_agents_task_runs SET next_at = ${past}
+        WHERE run_id = ${run_id}
+      `;
+      this.sql`
+        UPDATE cf_agents_jobs SET time = ${past}
+        WHERE id = ${`task:${run_id}`}
+      `;
+    }
+    if (waiting.length > 0) await this.alarm();
+    return waiting.length;
+  }
+
+  /** Chat turn runs of the chat lane that have not ended. */
+  openChatLaneRunsForTest(): number {
+    return (
+      this.sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM cf_agents_task_runs
+        WHERE lane = 'chat' AND status IN ('pending', 'running')
+      `[0]?.count ?? 0
     );
   }
 
-  /** Retry-path twin of {@link preScheduleRecoveryContinueForTest}. */
-  async preScheduleRecoveryRetryForTest(
-    data: Record<string, unknown>
+  openChatTurnRunsForTest(): number {
+    return (
+      this.sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM cf_agents_task_runs
+        WHERE definition = '__cf_internal_chat_turn'
+          AND json_extract(metadata, '$.callback') IS NULL
+          AND status IN ('pending', 'running')
+      `[0]?.count ?? 0
+    );
+  }
+
+  isChatResponseDrainIdleForTest(): boolean {
+    return chatResponseDrainIdleForTest(this);
+  }
+
+  /**
+   * End the backoff of every chat-turn run that is waiting one out, and run
+   * it, as its wake would once the time had passed. A test holds a
+   * recovery's backoff by giving the failure a long `retry-after`, and ends
+   * it here when it wants the attempt to run.
+   *
+   * @returns How many runs were waiting.
+   */
+  async endRecoveryBackoffsForTest(): Promise<number> {
+    const past = Date.now() - 1_000;
+    const waiting = this.sql<{ run_id: string }>`
+      SELECT run_id FROM cf_agents_task_runs
+      WHERE definition = '__cf_internal_chat_turn'
+        AND status = 'pending' AND wait_reason = 'sleep'
+    `;
+    for (const { run_id } of waiting) {
+      this.sql`
+        UPDATE cf_agents_task_steps SET next_at = ${past}
+        WHERE run_id = ${run_id} AND kind = 'sleep' AND state = 'waiting'
+      `;
+      this.sql`
+        UPDATE cf_agents_task_runs SET next_at = ${past}
+        WHERE run_id = ${run_id}
+      `;
+      this.sql`
+        UPDATE cf_agents_jobs SET time = ${past}
+        WHERE id = ${`task:${run_id}`}
+      `;
+    }
+    if (waiting.length > 0) await this.alarm();
+    return waiting.length;
+  }
+
+  /**
+   * Leave a recovery run as the release enqueued it: a run of the recovery
+   * Task, with the options its `chatRecoveryTaskRunOptions` built for a
+   * first schedule.
+   */
+  async seedReleasedRecoveryRunForTest(
+    callback: "_chatRecoveryContinue" | "_chatRecoveryRetry",
+    data: Record<string, unknown>,
+    delaySeconds: number
   ): Promise<void> {
-    const input = {
-      callback: "_chatRecoveryRetry" as const,
-      data,
-      delaySeconds: 60
-    };
-    await this.tasks.__DO_NOT_USE_WILL_BREAK__enqueue(
+    const incidentId =
+      typeof data.incidentId === "string" ? data.incidentId : undefined;
+    await this.tasks.run(
       CHAT_RECOVERY_TASK_NAME,
-      input,
-      chatRecoveryTaskRunOptions(input, "redefer")
+      { callback, data, delaySeconds },
+      {
+        retain: false,
+        ...(incidentId && {
+          idempotencyKey: `chat-recovery:${callback}:${incidentId}${
+            typeof data.delivery === "number" ? `:${data.delivery}` : ""
+          }`
+        }),
+        metadata: { callback, ...(incidentId && { incidentId }) },
+        start: "alarm"
+      }
+    );
+  }
+
+  /** The open runs of the recovery Task, which only earlier versions enqueue. */
+  openReleasedRecoveryRunsForTest(): number {
+    return (
+      this.sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM cf_agents_task_runs
+        WHERE definition = ${CHAT_RECOVERY_TASK_NAME}
+          AND status IN ('pending', 'running')
+      `[0]?.count ?? 0
     );
   }
 
@@ -2912,29 +5258,6 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     return (
       (await this.ctx.storage.get<{ requestId?: string }>(
         "cf:chat:recovering"
-      )) ?? null
-    );
-  }
-
-  /** Build the on-connect "recovering…" replay frame (#1620), exactly as
-   *  `onConnect` does when no stream is active. `null` when nothing (or only a
-   *  stale record) is pending. Used to assert the on-connect convergence. */
-  getRecoveringConnectFrameForTest(): Promise<Record<string, unknown> | null> {
-    const self = this as unknown as {
-      _buildRecoveringConnectFrame(): Promise<Record<string, unknown> | null>;
-    };
-    return self._buildRecoveringConnectFrame();
-  }
-
-  /** Read the durable terminal record (#1645) so tests can assert it is
-   *  recorded on exhaustion and cleared once a later turn succeeds. */
-  async getPendingChatTerminalForTest(): Promise<{
-    requestId: string;
-    body: string;
-  } | null> {
-    return (
-      (await this.ctx.storage.get<{ requestId: string; body: string }>(
-        "cf:chat:last-terminal"
       )) ?? null
     );
   }
@@ -2968,39 +5291,21 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this._hangTurnsRemaining = hangTurns;
   }
 
-  private _blockNextAssistantPersist = false;
-  private _releaseBlockedPersist: (() => void) | null = null;
-
-  /** Hold the next persist that ends in an assistant message until released. */
-  blockNextAssistantPersistForTest(): void {
-    this._blockNextAssistantPersist = true;
-  }
-
-  isAssistantPersistBlockedForTest(): boolean {
-    return this._releaseBlockedPersist !== null;
-  }
-
-  releaseAssistantPersistForTest(): void {
-    this._releaseBlockedPersist?.();
-    this._releaseBlockedPersist = null;
-  }
-
   override async persistMessages(
     messages: ChatMessage[],
     excludeBroadcastIds: string[] = [],
     options?: { _deleteStaleRows?: boolean }
   ) {
-    if (
-      this._blockNextAssistantPersist &&
-      messages.at(-1)?.role === "assistant"
-    ) {
-      this._blockNextAssistantPersist = false;
-      await new Promise<void>((resolve) => {
-        this._releaseBlockedPersist = resolve;
-      });
+    await super.persistMessages(messages, excludeBroadcastIds, options);
+    // A stop that lands right after a turn's messages are stored.
+    if (this._abortAfterUserPersist && messages.at(-1)?.role === "user") {
+      const controller = this._abortAfterUserPersist;
+      this._abortAfterUserPersist = null;
+      controller.abort(new Error("stopped after the messages were stored"));
     }
-    return super.persistMessages(messages, excludeBroadcastIds, options);
   }
+
+  private _abortAfterUserPersist: AbortController | null = null;
 
   /**
    * Drive a turn whose model stream hangs after a partial, with a short stall
@@ -3029,11 +5334,48 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     message: string;
     remaining: number;
     prelude: FailingReaderPrelude;
+    responseHeaders?: Record<string, string>;
+    statusCode?: number;
   } | null = null;
   private _failingReaderCalls = 0;
+  private _streamTextProviderError: {
+    statusCode: number;
+    rethrow: boolean;
+  } | null = null;
+
+  /** Run one turn through `streamText` against a provider failing with `statusCode`. */
+  async driveStreamTextProviderErrorForTest(
+    statusCode: number,
+    rethrow: boolean
+  ): Promise<SaveMessagesResult["status"]> {
+    this._streamTextProviderError = { statusCode, rethrow };
+    const result = await this.saveMessages((current) => [
+      ...current,
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "hello" }]
+      }
+    ]);
+    return result.status;
+  }
 
   getFailingReaderCallsForTest(): number {
     return this._failingReaderCalls;
+  }
+
+  /**
+   * Make the next turn's first attempt stream a little and fail with a
+   * provider asking for a minute's wait: the turn waits to be recovered
+   * until `endRetryWaitsForTest()`.
+   */
+  armHeldFailingTurnForTest(message: string): void {
+    this._failingTurn = {
+      message,
+      remaining: 1,
+      prelude: "partial",
+      responseHeaders: { "retry-after": "60" }
+    };
   }
 
   /** Make the next turn's reader throw `message` after `prelude`. */
@@ -3052,7 +5394,12 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   async driveFailingReaderTurnForTest(
     message: string,
     turns = 1,
-    options: { prelude?: FailingReaderPrelude; priorAssistant?: boolean } = {}
+    options: {
+      prelude?: FailingReaderPrelude;
+      priorAssistant?: boolean;
+      responseHeaders?: Record<string, string>;
+      statusCode?: number;
+    } = {}
   ): Promise<SaveMessagesResult["status"]> {
     if (options.priorAssistant) {
       await this.persistMessages([
@@ -3071,7 +5418,9 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this._failingTurn = {
       message,
       remaining: turns,
-      prelude: options.prelude ?? "partial"
+      prelude: options.prelude ?? "partial",
+      responseHeaders: options.responseHeaders,
+      statusCode: options.statusCode
     };
     const result = await this.saveMessages((current) => [
       ...current,
@@ -3084,16 +5433,111 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     return result.status;
   }
 
-  /** Drive an ABORTED turn purely server-side (no client request), via a
-   *  pre-aborted external signal — the stream loop breaks immediately and the
-   *  pushed `ChatResponseResult.status` is `"aborted"`. Used to verify that an
-   *  aborted programmatic turn also supersedes a stale terminal record (#1645),
-   *  not just a completed one. */
-  async driveAbortedTurnForTest(): Promise<SaveMessagesResult["status"]> {
+  /**
+   * An agent-tool run on an agent that already holds a request body from
+   * its own client. With `recovered`, the run's reply is cut off once and
+   * chat recovery finishes it. Returns the stored body once the run is
+   * over.
+   */
+  async storedBodyAfterAgentToolRunForTest(recovered: boolean): Promise<{
+    status: string | undefined;
+    body: Record<string, unknown> | undefined;
+  }> {
+    await this._setRequestContext({ body: { theme: "dark" } });
+    const runId = crypto.randomUUID();
+    if (recovered) {
+      this._failingTurn = {
+        message: "Network connection lost.",
+        remaining: 1,
+        prelude: "partial"
+      };
+    }
+    await this.startAgentToolRun("the run's own input", { runId });
+    const deadline = Date.now() + 8000;
+    let inspection = await this.inspectAgentToolRun(runId);
+    while (inspection?.status === "running" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      inspection = await this.inspectAgentToolRun(runId);
+    }
+    await this.waitUntilStable({ pendingInteraction: () => false });
+    return { status: inspection?.status, body: this._lastBody };
+  }
+
+  /** The request id of the turn `onChatResponse` last started. */
+  private _followUpRequestId: string | undefined;
+
+  /**
+   * An agent-tool run on an agent whose `onChatResponse` starts a turn of
+   * its own once the run's reply completes. With `recovered`, the run's
+   * reply is cut off once and chat recovery finishes it. Returns which
+   * request the run's row names, and whose chunks the run reports.
+   */
+  async agentToolRunWithFollowUpTurnForTest(recovered: boolean): Promise<{
+    status: string | undefined;
+    rowIsFollowUp: boolean;
+    followUpRan: boolean;
+    followUpChunksInRun: number;
+  }> {
+    const runId = crypto.randomUUID();
+    if (recovered) {
+      this._failingTurn = {
+        message: "Network connection lost.",
+        remaining: 1,
+        prelude: "partial"
+      };
+    }
+    this._saveFromNextResponse = true;
+    this._followUpRequestId = undefined;
+    await this.startAgentToolRun("answer, then a follow-up follows", { runId });
+    const deadline = Date.now() + 8000;
+    let inspection = await this.inspectAgentToolRun(runId);
+    while (
+      (inspection?.status === "running" || !this._followUpRequestId) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      inspection = await this.inspectAgentToolRun(runId);
+    }
+    await this.waitUntilStable({ pendingInteraction: () => false });
+    const followUp = this._followUpRequestId;
+    const run = await this.inspectAgentToolRun(runId);
+    const followUpStream = followUp ? chatTurnStreamId(followUp) : undefined;
+    return {
+      status: inspection?.status,
+      rowIsFollowUp: followUp !== undefined && run?.requestId === followUp,
+      followUpRan: followUp !== undefined,
+      followUpChunksInRun:
+        followUpStream !== undefined &&
+        (await this.inspectAgentToolRun(runId))?.streamId === followUpStream
+          ? (await this.getAgentToolChunks(runId)).length
+          : 0
+    };
+  }
+
+  /**
+   * Drive an aborted turn purely server-side (no client request), through
+   * the caller's signal. `"after-store"` stops it once its messages are
+   * stored and before the model is called: the conversation moved, so the
+   * turn supersedes a stale terminal record (#1645). `"before"` passes a
+   * signal that is already aborted: the turn does nothing.
+   */
+  async driveAbortedTurnForTest(
+    when: "before" | "after-store" = "after-store"
+  ): Promise<{
+    status: SaveMessagesResult["status"];
+    userTexts: string[];
+    chatCalls: number;
+  }> {
     const controller = new AbortController();
-    controller.abort(new Error("pre-aborted"));
+    if (when === "before") {
+      controller.abort(new Error("pre-aborted"));
+    } else {
+      this._abortAfterUserPersist = controller;
+    }
+    const callsBefore = this.onChatMessageCallCount;
     const result = await this.saveMessages(
-      [
+      (messages) => [
+        ...messages,
         {
           id: `u-${crypto.randomUUID()}`,
           role: "user",
@@ -3102,7 +5546,18 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       ],
       { signal: controller.signal }
     );
-    return result.status;
+    this._abortAfterUserPersist = null;
+    return {
+      status: result.status,
+      userTexts: this.messages
+        .filter((message) => message.role === "user")
+        .map((message) =>
+          message.parts
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join("")
+        ),
+      chatCalls: this.onChatMessageCallCount - callsBefore
+    };
   }
 
   /** Drive a turn that ends in a terminal (non-recovered) stream error — the
@@ -3131,34 +5586,24 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     attempt: number;
     status: string;
     reason?: string;
+    startedDelivery?: number;
   } | null> {
     const incident = await this.ctx.storage.get<{
       attempt: number;
       status: string;
       reason?: string;
+      startedDelivery?: number;
     }>(`cf:chat-recovery:incident:${encodeURIComponent(incidentId)}`);
     return incident
       ? {
           attempt: incident.attempt,
           status: incident.status,
-          reason: incident.reason
+          reason: incident.reason,
+          ...(incident.startedDelivery !== undefined && {
+            startedDelivery: incident.startedDelivery
+          })
         }
       : null;
-  }
-
-  /**
-   * Simulate forward recovery progress by persisting one assistant message
-   * (what `_persistOrphanedStream` does after a partial). Used to exercise the
-   * progress-aware attempt-budget reset in `_beginChatRecoveryIncident`.
-   */
-  async addAssistantMessageForTest(id: string): Promise<void> {
-    const message = {
-      id,
-      role: "assistant" as const,
-      parts: [{ type: "text" as const, text: "progress" }]
-    };
-    this.messages = [...this.messages, message];
-    await this.persistMessages(this.messages);
   }
 
   /** Persist an assistant message parked on a tool's `input-available` orphan,
@@ -3167,81 +5612,26 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
    *  `setRequestContextForTest`. */
   async persistPendingToolCallForTest(
     messageId: string,
-    toolName: string
+    toolName: string,
+    options: { cutOff?: boolean } = {}
   ): Promise<void> {
-    await this.persistMessages([
-      {
-        id: messageId,
-        role: "assistant" as const,
-        parts: [
-          {
-            type: `tool-${toolName}`,
-            toolCallId: `call_${messageId}`,
-            state: "input-available",
-            input: {}
-          }
-        ] as ChatMessage["parts"]
-      }
-    ]);
-  }
-
-  /** Simulate recovery forward progress: advance the durable progress counter
-   *  exactly as `_persistOrphanedStream` does when it materializes a non-empty
-   *  partial. The recovery budget keys off this counter (not the live message
-   *  count), so this is how a test marks "the turn advanced". */
-  async bumpRecoveryProgressForTest(): Promise<void> {
-    // One explicit credit — the same unit a flushed segment or a forwarded
-    // child chunk adds to the derived marker.
-    this._resumableStream.creditProgress();
-  }
-
-  /** The recovery progress marker as the engine would read it now. */
-  async readProgressMarkerForTest(): Promise<number> {
-    return this._resumableStream.progressMarker();
-  }
-
-  /** Simulate a parent re-attach that forwards `chunks` of a child's stream by
-   *  driving the real `_forwardAgentToolStream` over a synthetic child stream.
-   *  The in-memory throttle is reset first so this models a fresh post-restart
-   *  isolate. Returns the durable recovery-progress counter before/after so a
-   *  test can assert forwarding child output credits the PARENT's progress
-   *  marker (N9) — and that a SILENT child (chunks = 0) does NOT. */
-  async forwardChildStreamProgressForTest(chunks: number): Promise<{
-    start: number;
-    after: number;
-  }> {
-    const self = this as unknown as {
-      _forwardAgentToolStream(
-        stream: ReadableStream<{ body: string }>,
-        parentToolCallId: string | undefined,
-        runId: string,
-        sequence: number
-      ): Promise<number>;
-      _lastAgentToolStreamProgressAt: number;
+    const reply: ChatMessage = {
+      id: messageId,
+      role: "assistant" as const,
+      parts: [
+        {
+          type: `tool-${toolName}`,
+          toolCallId: `call_${messageId}`,
+          state: "input-available",
+          input: {}
+        }
+      ] as ChatMessage["parts"]
     };
-    self._lastAgentToolStreamProgressAt = 0;
-    const read = async (): Promise<number> =>
-      this._resumableStream.progressMarker();
-    const start = await read();
-    const bodies = Array.from({ length: chunks }, (_, i) => ({
-      body: `chunk-${i}`
-    }));
-    const stream = new ReadableStream<{ body: string }>({
-      start(controller) {
-        for (const b of bodies) controller.enqueue(b);
-        controller.close();
-      }
-    });
-    await self._forwardAgentToolStream(stream, undefined, "n9-probe-run", 1);
-    const after = await read();
-    return { start, after };
-  }
-
-  /** Simulate compaction collapsing the transcript by dropping all assistant
-   *  messages from the live cache. Used to prove the recovery progress signal
-   *  is compaction-immune (#1628). */
-  async dropAssistantMessagesForTest(): Promise<void> {
-    this.messages = this.messages.filter((m) => m.role !== "assistant");
+    // A reply whose stream was cut off is settled before it is stored, the
+    // way `_reply` and the orphan path store one.
+    await this.persistMessages([
+      options.cutOff ? this["_released"].settleInterruptedReply(reply) : reply
+    ]);
   }
 
   getPersistedMessages(): Promise<ChatMessage[]> {
@@ -3249,16 +5639,12 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   getPartialText(streamId?: string) {
-    const id = streamId ?? this._resumableStream.activeStreamId ?? undefined;
+    const id =
+      streamId ?? this["_released"].streams.activeStreamId ?? undefined;
     if (!id) return { text: "", parts: [] };
-    return (
-      this as unknown as {
-        _getPartialStreamText(id: string): {
-          text: string;
-          parts: unknown[];
-        };
-      }
-    )._getPartialStreamText(id);
+    return aiSdkRecoveryCodec.toRecoveryPartial(
+      this["_released"].streams.getStreamChunks(id).map((chunk) => chunk.body)
+    );
   }
 
   async callContinueLastTurn(
@@ -3267,32 +5653,20 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     return this.continueLastTurn(body);
   }
 
-  async runRecoveryRetryForTest(options?: {
-    targetUserId?: string;
-    lastBody?: Record<string, unknown>;
-    lastClientTools?: ClientToolSchema[];
-  }): Promise<void> {
-    await this._chatRecoveryRetryDetached(options);
-  }
-
   private async _runQueuedRecoveryTaskForTest(
     callback: "_chatRecoveryContinue" | "_chatRecoveryRetry"
   ): Promise<boolean> {
-    const rows = this.sql<{ run_id: string }>`
-      SELECT run_id FROM cf_agents_task_runs
-      WHERE definition = ${CHAT_RECOVERY_TASK_NAME}
-        AND state IN ('pending', 'running', 'waiting')
-        AND json_extract(metadata, '$.callback') = ${callback}
-      ORDER BY created_at ASC
-      LIMIT 1
-    `;
-    const runId = rows[0]?.run_id;
+    const runId = pendingRecoveryRunIds(this.ctx.storage.sql, callback)[0];
     if (!runId) return false;
     const past = Date.now() - 1_000;
     this.sql`
       UPDATE cf_agents_task_runs
       SET next_at = ${past},
-          input = json_set(input, '$.delaySeconds', 0)
+          input = CASE
+            WHEN json_type(input, '$.attempt') = 'object'
+              THEN json_set(input, '$.attempt.delaySeconds', 0)
+            ELSE json_set(input, '$.delaySeconds', 0)
+          END
       WHERE run_id = ${runId}
     `;
     this.sql`
@@ -3304,35 +5678,8 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       WHERE id = ${`task:${runId}`}
     `;
     await this.alarm();
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
     return true;
-  }
-
-  /**
-   * Look up origin ids for the recovery successor from inside an open recovery
-   * scope, and for an unrelated request concurrently from outside it (#2280).
-   */
-  async probeRecoveryOriginScopeForTest(ids: string[]): Promise<{
-    successor: string[] | undefined;
-    unrelated: string[] | undefined;
-  }> {
-    const self = this as unknown as {
-      _chatRecoveryOriginIdsScope: {
-        run<R>(store: string[], fn: () => R): R;
-      };
-      _originMessageIdsFor(requestId: string): string[] | undefined;
-    };
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const scoped = self._chatRecoveryOriginIdsScope.run(ids, async () => {
-      await gate;
-      return self._originMessageIdsFor("successor");
-    });
-    const unrelated = self._originMessageIdsFor("unrelated");
-    release();
-    return { successor: await scoped, unrelated };
   }
 
   async runScheduledRecoveryRetryForTest(): Promise<void> {
@@ -3344,10 +5691,10 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       LIMIT 1
     `;
     if (!rows[0]) {
-      await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+      await this.waitUntilStable({ pendingInteraction: () => false });
       return;
     }
-    await this._chatRecoveryRetryDetached(
+    await this._chatRecoveryRetry(
       JSON.parse(rows[0].payload) as {
         targetUserId?: string;
         lastBody?: Record<string, unknown>;
@@ -3367,10 +5714,10 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       LIMIT 1
     `;
     if (!rows[0]) {
-      await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+      await this.waitUntilStable({ pendingInteraction: () => false });
       return;
     }
-    await this._chatRecoveryContinueDetached(
+    await this._chatRecoveryContinue(
       JSON.parse(rows[0].payload) as {
         targetAssistantId?: string;
         lastBody?: Record<string, unknown> | null;
@@ -3379,12 +5726,194 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     );
   }
 
-  setRequestContextForTest(
+  /** The request context stored for later turns. */
+  getRequestContextForTest(): {
+    body: Record<string, unknown> | undefined;
+    clientTools: ClientToolSchema[] | undefined;
+  } {
+    return { body: this._lastBody, clientTools: this._lastClientTools };
+  }
+
+  async setRequestContextForTest(
     body?: Record<string, unknown>,
     clientTools?: ClientToolSchema[]
-  ): void {
-    this._lastBody = body;
-    this._lastClientTools = clientTools;
+  ): Promise<void> {
+    await this._setRequestContext({ body, clientTools });
+  }
+
+  /**
+   * The statements that write, issued by this class's steps of the release
+   * migration over the release's four tables holding NO row, at a root or
+   * in a sub-agent (the flag a sub-agent's storage carries).
+   */
+  emptyMigrationWritesForTest(facet: boolean): string[] {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_request_context (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL DEFAULT 0)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, started_at INTEGER NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_milestones (run_id TEXT NOT NULL, sequence INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run_id, sequence))"
+    );
+    const writes: string[] = [];
+    const recording = {
+      exec: (query: string, ...bindings: unknown[]) => {
+        if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
+        }
+        return sql.exec(query, ...bindings);
+      }
+    };
+    const kv = {
+      get: (key: string) =>
+        facet && key === "cf_agents_is_facet" ? true : undefined
+    };
+    // SAFETY: the steps use `sql.exec` and `kv.get` only.
+    const storage = { sql: recording, kv } as unknown as {
+      sql: SqlStorage;
+      kv: SyncKvStorage;
+    };
+    for (const step of this._releaseMigrationSteps()) step(storage);
+    return writes;
+  }
+
+  /**
+   * Leave the request context the way an earlier release did: rows in
+   * `cf_ai_chat_request_context` and no session value. Reset the isolate
+   * next, so the start reads them the way it does after an upgrade.
+   */
+  async seedLegacyRequestContextForTest(
+    lastClientTools: string | null,
+    lastBody: string | null
+  ): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_request_context (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    // Null for both: the empty table every earlier release created.
+    if (lastClientTools !== null && lastBody !== null)
+      sql.exec(
+        "INSERT OR REPLACE INTO cf_ai_chat_request_context (key, value) VALUES ('lastClientTools', ?), ('lastBody', ?)",
+        lastClientTools,
+        lastBody
+      );
+    await this.sessions
+      .session()
+      .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts: what tells this
+    // version the release ran here, so its storage is migrated.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** Reset this agent's isolate, as an eviction does. */
+  async resetIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
+
+  /**
+   * The request context ai-chat 0.12.3 would read from its table now, with
+   * its own statement (index.ts `_restoreRequestContext`).
+   */
+  releaseRequestContextRowsForTest(): Record<string, string> {
+    return Object.fromEntries(
+      this.ctx.storage.sql
+        .exec<{
+          key: string;
+          value: string;
+        }>("select key, value from cf_ai_chat_request_context")
+        .toArray()
+        .map((row) => [row.key, row.value])
+    );
+  }
+
+  /** This version's request context cleared, as a chat clear leaves it. */
+  async clearRequestContextForTest(): Promise<void> {
+    await this.sessions
+      .session()
+      .internal_setConfig("transcript:chat:request", null);
+  }
+
+  /** What this isolate holds, what is stored, and whether the old table is left. */
+  async requestContextStateForTest(): Promise<{
+    clientTools: string[] | null;
+    body: string | null;
+    stored: string | null;
+    tableLeft: boolean;
+  }> {
+    await untilRequestContextCarried(this.ctx.storage);
+    return {
+      clientTools: this._lastClientTools?.map((tool) => tool.name) ?? null,
+      body: JSON.stringify(this._lastBody ?? null),
+      stored: await this.sessions
+        .session()
+        .internal_config("transcript:chat:request"),
+      tableLeft:
+        this.ctx.storage.sql
+          .exec(
+            "SELECT name FROM sqlite_master WHERE name = 'cf_ai_chat_request_context'"
+          )
+          .toArray().length > 0
+    };
+  }
+
+  /** The next turn's response reader throws `message` after a partial. */
+  armFailingReaderForTest(message: string): void {
+    this._failingTurn = { message, remaining: 1, prelude: "partial" };
+  }
+
+  private _endBeforeReply: "nothing" | "throw" | null = null;
+
+  /** The stored request context: what the chat's next turn would run with. */
+  getStoredRequestContextForTest(): {
+    body: Record<string, unknown> | null;
+    clientTools: string[] | null;
+  } {
+    return {
+      body: this._lastBody ?? null,
+      clientTools: this._lastClientTools?.map((tool) => tool.name) ?? null
+    };
+  }
+
+  private _pinnedTurnForTest: Promise<SaveMessagesResult> | null = null;
+
+  /** Start a turn whose caller pins its own body, as an agent-tool run does. */
+  startPinnedTurnForTest(body: Record<string, unknown>): void {
+    // A server turn that brings its own body and no client tools (as an
+    // agent-tool run's turn does): the chat module's turn on the lane.
+    this._pinnedTurnForTest = (
+      this as unknown as {
+        _turns: {
+          serverTurn(input: ChatTurnInput): Promise<SaveMessagesResult>;
+        };
+      }
+    )._turns.serverTurn({
+      trigger: "server",
+      messages: [
+        {
+          id: `pinned-${crypto.randomUUID()}`,
+          role: "user",
+          parts: [{ type: "text", text: "pinned turn" }]
+        }
+      ],
+      body,
+      clientTools: []
+    });
+  }
+
+  async awaitPinnedTurnForTest(): Promise<string> {
+    return (await this._pinnedTurnForTest)?.status ?? "none";
+  }
+
+  private _clearDuringResponseHook = false;
+
+  /** A clear lands while the next `onChatResponse` runs. */
+  clearDuringNextResponseHookForTest(): void {
+    this._clearDuringResponseHook = true;
   }
 
   async saveSyntheticUserMessage(
@@ -3408,69 +5937,28 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     return this.onChatMessageBodies;
   }
 
+  /**
+   * Turns go to a model that records each request it receives. With
+   * `rejectPrefill` it refuses a request that ends in an assistant message
+   * with a 400, as Claude 4.6 and later do.
+   */
+  recordModelRequestsForTest(rejectPrefill = false): void {
+    this._recordModelRequests = true;
+    this._rejectPrefill = rejectPrefill;
+  }
+
+  /** Each request the recording model received: its messages, as `role: text`. */
+  getModelRequests(): string[][] {
+    return this.modelRequests;
+  }
+
+  /** What `this.messages` held when the chat first read each reply. */
+  getMessageIdsAfterCalls(): string[][] {
+    return this.messageIdsAfterCalls;
+  }
+
   getOnChatMessageClientTools(): Array<ClientToolSchema[] | undefined> {
     return this.onChatMessageClientTools;
-  }
-
-  getRecoveryTransportCountsForTest(callback: string): {
-    tasks: number;
-    schedules: number;
-  } {
-    const schedules = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_jobs
-      WHERE capability = 'scheduler' AND fn = ${callback}
-    `;
-    const tasks = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
-      WHERE definition = ${CHAT_RECOVERY_TASK_NAME}
-        AND state IN ('pending', 'running', 'waiting')
-        AND json_extract(metadata, '$.callback') = ${callback}
-    `;
-    return {
-      tasks: tasks[0]?.count ?? 0,
-      schedules: schedules[0]?.count ?? 0
-    };
-  }
-
-  private _recoveryTaskKeyed: boolean[] = [];
-
-  /** Record whether each recovery enqueued from now on has an idempotency key. */
-  trackRecoveryTaskKeysForTest(): void {
-    const self = this as unknown as {
-      _enqueueChatRecovery(
-        callback: Parameters<typeof chatRecoveryTaskRunOptions>[0]["callback"],
-        data: Record<string, unknown>,
-        reason: Parameters<typeof chatRecoveryTaskRunOptions>[1],
-        delaySeconds: number,
-        dedupeKey?: string
-      ): Promise<void>;
-    };
-    const original = self._enqueueChatRecovery.bind(this);
-    self._enqueueChatRecovery = (callback, data, reason, delaySeconds, key) => {
-      this._recoveryTaskKeyed.push(
-        chatRecoveryTaskRunOptions(
-          { callback, data, delaySeconds },
-          reason,
-          key
-        ).idempotencyKey !== undefined
-      );
-      return original(callback, data, reason, delaySeconds, key);
-    };
-  }
-
-  getRecoveryTaskKeyedForTest(): boolean[] {
-    return this._recoveryTaskKeyed;
-  }
-
-  /** Make the next routing into recovery throw (an incident write failure). */
-  failNextIncidentBeginForTest(): void {
-    const self = this as unknown as {
-      _beginChatRecoveryIncident(...args: unknown[]): Promise<unknown>;
-    };
-    self._beginChatRecoveryIncident = async () => {
-      Reflect.deleteProperty(self, "_beginChatRecoveryIncident");
-      throw new Error("incident write failed");
-    };
   }
 
   getScheduleCountForCallback(callback: string): number {
@@ -3478,50 +5966,35 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       SELECT COUNT(*) as count FROM cf_agents_jobs
       WHERE capability = 'scheduler' AND fn = ${callback}
     `;
-    const tasks = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
-      WHERE definition = ${CHAT_RECOVERY_TASK_NAME}
-        AND state IN ('pending', 'running', 'waiting')
-        AND json_extract(metadata, '$.callback') = ${callback}
-    `;
+    const tasks = [
+      { count: pendingRecoveryRunIds(this.ctx.storage.sql, callback).length }
+    ];
     return (scheduled[0]?.count ?? 0) + (tasks[0]?.count ?? 0);
   }
 
   getRunFiberCountForTest(): number {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) as count FROM cf_agents_runs
+      SELECT COUNT(*) AS count FROM cf_agents_task_runs
+      WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
+        AND status IN ('pending', 'running')
     `;
     return rows[0]?.count ?? 0;
   }
 
-  /**
-   * Run the real DO alarm handler (schedule dispatch + one-shot row delete).
-   * Swallows a thrown alarm the way the platform does — workerd absorbs a
-   * rejected alarm and retries it later under the at-least-once guarantee — so
-   * tests can inspect the post-alarm state.
-   */
-  async runAlarmForTest(): Promise<void> {
-    try {
-      await (this as unknown as { alarm(): Promise<void> }).alarm();
-    } catch {
-      // Platform absorbs and retries; intentionally swallowed for inspection.
-    }
-  }
-
   async waitForIdleForTest(): Promise<void> {
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
   }
 
   async triggerInterruptedStreamCheck(): Promise<void> {
-    if (
-      !this._resumableStream.hasActiveStream() ||
-      this._resumableStream.isLive
-    ) {
+    // SAFETY: a test reads whether the restored stream has a reader.
+    const live = (this["_released"].streams as unknown as { _isLive: boolean })
+      ._isLive;
+    if (!this["_released"].streams.hasActiveStream() || live) {
       return;
     }
 
-    const streamId = this._resumableStream.activeStreamId!;
-    const requestId = this._resumableStream.activeRequestId ?? "";
+    const streamId = this["_released"].streams.activeStreamId!;
+    const requestId = this["_released"].streams.activeRequestId ?? "";
 
     const partial = this.getPartialText(streamId);
 
@@ -3549,40 +6022,95 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       })) ?? {};
 
     if (options.persist !== false) {
-      await this._persistOrphanedStream(streamId);
+      await this["_released"].persistOrphanedStream(streamId);
     }
 
-    this._resumableStream.complete(streamId);
+    this["_released"].streams.complete(streamId);
 
     if (options.continue !== false) {
       const targetId = this.messages
         .slice()
         .reverse()
         .find((m) => m.role === "assistant")?.id;
+      // As a release scheduled it: under the request it continues.
       await this.schedule(
         0,
         "_chatRecoveryContinue",
-        targetId ? { targetAssistantId: targetId } : undefined,
+        {
+          originalRequestId: requestId,
+          ...(targetId && { targetAssistantId: targetId })
+        },
         { idempotent: true }
       );
     }
   }
 
-  async insertInterruptedFiber(
-    name: string,
-    snapshot?: unknown
+  /**
+   * Leave an interrupted turn: a chat turn (`CHAT_FIBER_NAME:<requestId>`)
+   * as a chat-turn Task run, anything else as a fiber row.
+   */
+  /**
+   * A chat turn's lane run an isolate left: `began` when its model call had
+   * begun (its envelope and `stash` in the checkpoint), or still queued.
+   */
+  async insertInterruptedLaneTurn(
+    requestId: string,
+    began: boolean,
+    stash?: unknown
   ): Promise<void> {
-    const id = `fiber-${crypto.randomUUID()}`;
+    const nonce = crypto.randomUUID();
+    const runId = `chat_${nonce}`;
+    await this.tasks.get(runId);
+    const checkpoint = began
+      ? JSON.stringify({
+          snapshot: { __cfAIChatFiberSnapshot: null, user: null },
+          ...(stash !== undefined && { stash })
+        })
+      : null;
+    const now = Date.now();
     this.sql`
-      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
-      VALUES (${id}, ${name}, ${snapshot ? JSON.stringify(snapshot) : null}, ${Date.now()})
+      INSERT INTO cf_agents_task_runs
+        (run_id, definition, input, status, metadata, idempotency_key, retain,
+         attempt, next_at, cancel_requested, created_at, updated_at, lane, seq,
+         checkpoint)
+      VALUES
+        (${runId}, ${AIChatAgent.CHAT_FIBER_NAME},
+         ${JSON.stringify({ requestId, continuation: false, nonce, lane: true })},
+         'pending', ${JSON.stringify({ requestId })},
+         NULL, 0, ${began ? 1 : 0}, ${now}, 0, ${now}, ${now}, 'chat', 1,
+         ${checkpoint})
     `;
   }
 
+  async insertInterruptedFiber(
+    name: string,
+    snapshot?: unknown,
+    legacySnapshot?: boolean
+  ): Promise<void> {
+    await insertInterruptedTurnForTest(
+      this,
+      this.ctx.storage,
+      name,
+      snapshot,
+      legacySnapshot
+    );
+  }
+
+  /** Replay every interrupted turn, as a wake does. */
   async triggerFiberRecovery(): Promise<void> {
-    await (
-      this as unknown as { _checkRunFibers(): Promise<void> }
-    )._checkRunFibers();
+    await recoverInterruptedTurnsForTest(this);
+  }
+
+  /** Leave a chat turn's fiber row, as a version before Tasks did. */
+  insertLegacyChatFiberForTest(requestId: string, snapshot?: unknown): void {
+    createLegacyFiberTableForTest(this.ctx.storage);
+
+    this.sql`
+      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+      VALUES (${`fiber-${crypto.randomUUID()}`},
+              ${`${AIChatAgent.CHAT_FIBER_NAME}:${requestId}`},
+              ${snapshot ? JSON.stringify(snapshot) : null}, ${Date.now()})
+    `;
   }
 
   insertInterruptedStream(
@@ -3590,13 +6118,14 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     requestId: string,
     chunks: Array<{ body: string; index: number }>,
     ageMs = 0,
-    metadata?: { messageId?: string }
+    metadata?: { messageId?: string; continuation?: boolean }
   ): void {
     const createdAt = Date.now() - ageMs;
     // Omitting `metadata.messageId` leaves the field out of the stream
     // metadata, simulating a stream row written before message-id tracking.
     const streamMetadata: Record<string, unknown> = { cfChat: 1 };
     if (metadata?.messageId) streamMetadata.messageId = metadata.messageId;
+    if (metadata?.continuation) streamMetadata.isContinuation = 1;
     this.sql`
       insert into cf_agents_streams
         (stream_id, state, tag, metadata, chunk_count, created_at, updated_at)
@@ -3612,81 +6141,16 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
                 ${body}, ${createdAt}, ${createdAt})
       `;
     }
-    this._resumableStream.restore();
+    this["_released"].streams.restore();
   }
 
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT id, name FROM cf_agents_runs
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs
+      WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
-  }
-
-  /**
-   * Seed an in-flight (running) `cf_ai_chat_agent_tool_runs` row, as if this
-   * facet were running as an agent-tool child whose turn was interrupted before
-   * completing. Used to assert the recovery continuation re-binds the row's
-   * `request_id` so the parent's re-attach tail keeps attributing frames.
-   */
-  async seedAgentToolChildRunForTest(
-    runId: string,
-    requestId: string,
-    startedAt: number = Date.now()
-  ): Promise<void> {
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs
-        (run_id, request_id, status, input_json, started_at)
-      values (${runId}, ${requestId}, 'running', '{}', ${startedAt})
-    `;
-  }
-
-  /**
-   * Seed a SETTLED (terminal) child-run row — `completed` with `completed_at`
-   * set — to assert the rebind is a no-op for already-finished runs.
-   */
-  async seedSettledAgentToolChildRunForTest(
-    runId: string,
-    requestId: string
-  ): Promise<void> {
-    const now = Date.now();
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs
-        (run_id, request_id, status, input_json, started_at, completed_at)
-      values (${runId}, ${requestId}, 'completed', '{}', ${now}, ${now})
-    `;
-  }
-
-  /** Directly invoke the rebind helper (bypassing the full recovery flow). */
-  async rebindAgentToolChildRunRequestIdForTest(
-    requestId: string
-  ): Promise<void> {
-    (
-      this as unknown as {
-        _rebindAgentToolChildRunRequestId(requestId: string): void;
-      }
-    )._rebindAgentToolChildRunRequestId(requestId);
-  }
-
-  /** The `request_id` currently bound to an agent-tool child run row. */
-  async getAgentToolChildRunRequestIdForTest(
-    runId: string
-  ): Promise<string | null> {
-    const rows = this.sql<{ request_id: string | null }>`
-      select request_id from cf_ai_chat_agent_tool_runs where run_id = ${runId}
-    `;
-    return rows[0]?.request_id ?? null;
-  }
-
-  /** Resolve which agent-tool run a request id is attributed to (frame routing). */
-  async resolveAgentToolRunForRequestForTest(
-    requestId: string
-  ): Promise<string | null> {
-    return (
-      this as unknown as {
-        _agentToolRunForRequest(requestId: string): string | null;
-      }
-    )._agentToolRunForRequest(requestId);
   }
 }
 
@@ -3738,7 +6202,8 @@ export class NonChatRecoveryTestAgent extends AIChatAgent<Env> {
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT id, name FROM cf_agents_runs
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs
+      WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
   }
@@ -3750,7 +6215,7 @@ export class NonChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   async waitForIdleForTest(): Promise<void> {
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
   }
 }
 
@@ -3766,6 +6231,15 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
     if (this._shouldThrow) {
       throw new Error("Simulated onChatMessage error");
     }
+    if (this._rateLimited) {
+      // A provider's rate limit, thrown out of the app's own code.
+      throw Object.assign(new Error("Too Many Requests"), {
+        name: "AI_APICallError",
+        statusCode: 429,
+        isRetryable: true,
+        responseHeaders: { "retry-after": "0" }
+      });
+    }
     return makeSSEChunkResponse([
       { type: "text-start" },
       { type: "text-delta", delta: "Success response." },
@@ -3776,6 +6250,76 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
 
   setShouldThrow(value: boolean): void {
     this._shouldThrow = value;
+  }
+
+  private _rateLimited = false;
+
+  setRateLimited(value: boolean): void {
+    this._rateLimited = value;
+  }
+
+  callCount(): number {
+    return this.onChatMessageCallCount;
+  }
+
+  private _onErrorSeen: string[] = [];
+
+  override onError(connectionOrError: unknown, error?: unknown): void {
+    const cause = error ?? connectionOrError;
+    const message = cause instanceof Error ? cause.message : String(cause);
+    this._onErrorSeen.push(message);
+    throw new Error(`onError(${message})`);
+  }
+
+  async callContinueLastTurn(): Promise<{ requestId: string; status: string }> {
+    return this.continueLastTurn();
+  }
+
+  /**
+   * Drive `continueLastTurn` while `onChatMessage` throws, and report what
+   * the caller sees and what the turn left behind.
+   */
+  async testContinueLastTurnWhileThrowing(): Promise<{
+    thrown: string | null;
+    onErrorSeen: string[];
+    liveRecoveryTurns: number;
+    checkpointEntries: number;
+    fibers: number;
+    abortControllers: number;
+    queueIdle: boolean;
+  }> {
+    await this.persistMessages([
+      { id: "u1", role: "user", parts: [{ type: "text", text: "Hello" }] },
+      { id: "a1", role: "assistant", parts: [{ type: "text", text: "Hi" }] }
+    ]);
+    this._shouldThrow = true;
+    this._onErrorSeen = [];
+    let thrown: string | null = null;
+    try {
+      await this.continueLastTurn();
+    } catch (error) {
+      thrown = error instanceof Error ? error.message : String(error);
+    } finally {
+      this._shouldThrow = false;
+    }
+    // The chat module's state once the turn ended: no open turn, no run
+    // holding a checkpoint.
+    const open = (
+      this as unknown as {
+        _openChatTurns(): readonly { status: string }[];
+      }
+    )._openChatTurns();
+    return {
+      thrown,
+      onErrorSeen: [...this._onErrorSeen],
+      liveRecoveryTurns: open.length,
+      checkpointEntries: this.sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE checkpoint IS NOT NULL
+      `[0].n,
+      fibers: this.getActiveFibers().length,
+      abortControllers: open.filter((run) => run.status === "running").length,
+      queueIdle: open.length === 0
+    };
   }
 
   getOnChatMessageCallCount(): number {
@@ -3789,21 +6333,102 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT id, name FROM cf_agents_runs
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs
+      WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
   }
 
   getAbortControllerCount(): number {
-    return (
-      this as unknown as {
-        _abortRegistry: { size: number };
-      }
-    )._abortRegistry.size;
+    return this._openChatTurns().filter((run) => run.status === "running")
+      .length;
   }
 
   async waitForIdleForTest(): Promise<void> {
-    await (this as unknown as { waitForIdle(): Promise<void> }).waitForIdle();
+    await this.waitUntilStable({ pendingInteraction: () => false });
+  }
+}
+
+/** An app whose `onStart` waits for a turn of its own. */
+export class OnStartTurnAgent extends TestChatAgent {
+  override async onStart(): Promise<void> {
+    if (this.messages.length > 0) return;
+    await this.saveMessages([
+      { id: "on-start", role: "user", parts: [{ type: "text", text: "hi" }] }
+    ]);
+  }
+
+  rolesForTest(): string[] {
+    return this.messages.map((message) => message.role);
+  }
+}
+
+/**
+ * An app whose `onStart` takes a while and whose turns need it done: a
+ * request replayed after a reset must not run before the app has started.
+ */
+export class AsyncStartAdmissionAgent extends SlowStreamAgent {
+  private _ready = false;
+
+  override async onStart(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    this._ready = true;
+    // Opted in by a test: onStart waits for a turn of its own.
+    if (this.ctx.storage.kv.get("onStartTurn") === true) {
+      this.ctx.storage.kv.delete("onStartTurn");
+      await this.saveMessages((messages) => [
+        ...messages,
+        { id: "on-start", role: "user", parts: [{ type: "text", text: "hi" }] }
+      ]);
+    }
+  }
+
+  /** The next start's onStart waits for a turn of its own. */
+  turnInNextOnStartForTest(): void {
+    this.ctx.storage.kv.put("onStartTurn", true);
+  }
+
+  override async onChatMessage(
+    onFinish: GenerateTextOnFinishCallback<ToolSet>,
+    options?: OnChatMessageOptions
+  ) {
+    if (!this._ready) {
+      return new Response("not started", {
+        headers: { "Content-Type": "text/plain" }
+      });
+    }
+    return super.onChatMessage(onFinish, options);
+  }
+
+  /**
+   * Store a user message and the record of the request that stored it, as
+   * a reset leaves them when it lands before the request's turn started.
+   */
+  async seedQueuedRequestForTest(requestId: string): Promise<void> {
+    const id = `u-${requestId}`;
+    await this.tasks.get(requestId);
+    // A request waiting on the chat's lane, as a reset leaves it before it
+    // started: its turn run, with the question it stores when it starts.
+    const input: ChatTurnInput = {
+      trigger: "submit-message",
+      questionId: id,
+      messages: [
+        { id, role: "user", parts: [{ type: "text", text: requestId }] }
+      ],
+      body: { format: "sse", chunkCount: 3, chunkDelayMs: 10 }
+    };
+    const now = Date.now();
+    this.sql`
+      INSERT INTO cf_agents_task_runs
+        (run_id, definition, input, status, metadata, idempotency_key, retain,
+         attempt, next_at, cancel_requested, created_at, updated_at, lane, seq)
+      VALUES
+        (${requestId}, ${CHAT_TURN_DEFINITION},
+         ${JSON.stringify(input)}, 'pending', NULL,
+         NULL, 0, 0, ${now}, 0, ${now}, ${now}, 'chat',
+         (SELECT coalesce(MAX(seq), 0) + 1 FROM cf_agents_task_runs
+          WHERE lane = 'chat'))
+    `;
   }
 }
 
@@ -3815,106 +6440,10 @@ export class RecoverySlowStreamAgent extends SlowStreamAgent {
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT id, name FROM cf_agents_runs
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs
+      WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
-  }
-
-  /**
-   * Regression seam for issue #1406: simulates the internal chat fiber
-   * wrapper throwing before it invokes its callback (e.g. SQLite error
-   * inserting the fiber row). Verifies that the external-signal listener
-   * attached by `linkExternal` is still detached and the registry entry is
-   * still removed even when the fiber start path fails.
-   */
-  async testSaveMessagesWithRunFiberFailure(text: string): Promise<{
-    threw: boolean;
-    abortRegistrySize: number;
-    listenerRemovedFromExternal: boolean;
-  }> {
-    const controller = new AbortController();
-    const signal = controller.signal;
-
-    let attached = 0;
-    let removed = 0;
-    type AddListener = typeof signal.addEventListener;
-    type RemoveListener = typeof signal.removeEventListener;
-    const originalAdd = signal.addEventListener.bind(signal) as AddListener;
-    const originalRemove = signal.removeEventListener.bind(
-      signal
-    ) as RemoveListener;
-    signal.addEventListener = ((
-      type: Parameters<AddListener>[0],
-      listener: Parameters<AddListener>[1],
-      options?: Parameters<AddListener>[2]
-    ) => {
-      if (type === "abort") attached++;
-      (originalAdd as (...args: unknown[]) => void)(type, listener, options);
-    }) as AddListener;
-    signal.removeEventListener = ((
-      type: Parameters<RemoveListener>[0],
-      listener: Parameters<RemoveListener>[1],
-      options?: Parameters<RemoveListener>[2]
-    ) => {
-      if (type === "abort") removed++;
-      (originalRemove as (...args: unknown[]) => void)(type, listener, options);
-    }) as RemoveListener;
-
-    type RunFiberWithStashWrapper = (
-      name: string,
-      fn: unknown,
-      options: unknown
-    ) => Promise<unknown>;
-    const fiberMethods = this as unknown as {
-      _runFiberWithStashWrapper: RunFiberWithStashWrapper;
-    };
-    const originalRunFiberWithStashWrapper =
-      fiberMethods._runFiberWithStashWrapper.bind(
-        this
-      ) as RunFiberWithStashWrapper;
-    fiberMethods._runFiberWithStashWrapper = (() => {
-      throw new Error("simulated runFiber failure");
-    }) as RunFiberWithStashWrapper;
-
-    // Root turns now start on the tasks capability; stub its internal start
-    // path the same way so the simulated failure covers the migrated engine.
-    type RunAttached = (...args: unknown[]) => Promise<unknown>;
-    const tasksInternal = this.tasks as unknown as {
-      __DO_NOT_USE_WILL_BREAK__runAttached: RunAttached;
-    };
-    const originalRunAttached =
-      tasksInternal.__DO_NOT_USE_WILL_BREAK__runAttached.bind(
-        this.tasks
-      ) as RunAttached;
-    tasksInternal.__DO_NOT_USE_WILL_BREAK__runAttached = (() => {
-      throw new Error("simulated runFiber failure");
-    }) as RunAttached;
-
-    let threw = false;
-    try {
-      await this.saveMessages(
-        [
-          ...this.messages,
-          {
-            id: `runfiber-fail-${crypto.randomUUID()}`,
-            role: "user",
-            parts: [{ type: "text", text }]
-          }
-        ],
-        { signal }
-      );
-    } catch {
-      threw = true;
-    } finally {
-      fiberMethods._runFiberWithStashWrapper = originalRunFiberWithStashWrapper;
-      tasksInternal.__DO_NOT_USE_WILL_BREAK__runAttached = originalRunAttached;
-    }
-
-    return {
-      threw,
-      abortRegistrySize: this.getAbortControllerCount(),
-      listenerRemovedFromExternal: attached > 0 && attached === removed
-    };
   }
 }
 
@@ -3938,18 +6467,31 @@ function delayWithAbort(ms: number, signal?: AbortSignal) {
 function makeDelayedSSEChunkResponse(
   chunks: ReadonlyArray<Record<string, unknown>>,
   delayMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** Held before the stream ends, so it stays live until released. */
+  beforeEnd?: TestGate | null
 ) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
       try {
         for (const chunk of chunks) {
+          // A pause, as a tool that takes its time leaves between steps.
+          if (typeof chunk.pauseMs === "number") {
+            await delayWithAbort(chunk.pauseMs, signal);
+            continue;
+          }
+          // A gate the test releases: the stream stays open until then.
+          if (chunk.gate instanceof TestGate) {
+            await chunk.gate.pass();
+            continue;
+          }
           await delayWithAbort(delayMs, signal);
           controller.enqueue(
             encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`)
           );
         }
+        if (beforeEnd) await beforeEnd.pass();
         controller.enqueue(encoder.encode("data: [DONE]\n\n"));
         controller.close();
       } catch (error) {
@@ -3973,15 +6515,62 @@ type AgentToolInput = {
   delayMs?: number;
   chunkDelayMs?: number;
   structured?: boolean;
+  /** Echoed by `getAgentToolOutput` as whether it is still a `Date`. */
+  probeDate?: Date;
+  /** `getAgentToolOutput` returns a value JSON cannot hold. */
+  circularOutput?: boolean;
   streamError?: string;
   /** Text streamed (and persisted) before `streamError`'s error chunk. */
   streamErrorText?: string;
+  /** Answer in two steps: a tool call and its output, then text. */
+  toolThenText?: boolean;
+  /** Report a milestone this long into the reply. */
+  milestoneAfterMs?: number;
 };
 
 const FACET_OOM_TEST_TASK_NAME = "__cf_test_facetRecoveryOom";
 const FACET_SLOW_OOM_TEST_TASK_NAME = "__cf_test_facetRecoverySlowOom";
 
 export class AIChatAgentToolChild extends AIChatAgent<Env> {
+  /**
+   * Released agent-tool rows this sub-agent kept on an earlier version,
+   * carried as it starts: the run as a parent reads it, and the tables.
+   */
+  async carryReleasedRowsInFacetForTest(): Promise<{
+    status: string | undefined;
+    tablesLeft: string[];
+    rowsLeft: number;
+  }> {
+    this.sql`
+      CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (
+        run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL,
+        input_json TEXT, output_json TEXT, summary TEXT, error_message TEXT,
+        started_at INTEGER NOT NULL, completed_at INTEGER,
+        progress_json TEXT, last_signal_at INTEGER, event_delivery TEXT
+      )
+    `;
+    this
+      .sql`CREATE INDEX IF NOT EXISTS idx_ai_chat_agent_tool_request_id ON cf_ai_chat_agent_tool_runs(request_id)`;
+    this.sql`
+      INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, summary, started_at, completed_at)
+      VALUES ('facet-done', 'req-facet-done', 'completed', 'done', ${Date.now()}, ${Date.now()})
+    `;
+    await this["_released"].carryForwardAgentToolChildRuns();
+    const tablesLeft = this.sql<{ name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table'
+        AND name = 'cf_ai_chat_agent_tool_runs'
+    `.map((row) => row.name);
+    const rowsLeft =
+      this.sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM cf_ai_chat_agent_tool_runs
+      `[0]?.n ?? 0;
+    return {
+      status: (await this.inspectAgentToolRun("facet-done"))?.status,
+      tablesLeft,
+      rowsLeft
+    };
+  }
+
   constructor(ctx: AgentContext, env: Env) {
     super(ctx, env);
     // Test-only routed Task definition that deterministically reaches the
@@ -4011,6 +6600,104 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     });
   }
 
+  /** Reset this agent's isolate, as an eviction does. */
+  async resetIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
+
+  /** Create the pre-capability chat stream tables with one stream in them. */
+  /** Old request-context rows, as an earlier release kept them, and no session value. */
+  async seedLegacyRequestContextForTest(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_request_context (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO cf_ai_chat_request_context (key, value) VALUES ('lastBody', ?)",
+      JSON.stringify({ theme: "dark" })
+    );
+    await this.sessions
+      .session()
+      .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** Whether the old request-context table is left, the rows in it, and the stored value. */
+  async legacyRequestContextForTest(): Promise<{
+    tableLeft: boolean;
+    rowsLeft: number;
+    stored: string | null;
+  }> {
+    await untilRequestContextCarried(this.ctx.storage);
+    const sql = this.ctx.storage.sql;
+    const tableLeft =
+      sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE name = 'cf_ai_chat_request_context'"
+        )
+        .toArray().length > 0;
+    return {
+      tableLeft,
+      rowsLeft: tableLeft
+        ? sql.exec("SELECT 1 FROM cf_ai_chat_request_context").toArray().length
+        : 0,
+      stored: await this.sessions
+        .session()
+        .internal_config("transcript:chat:request")
+    };
+  }
+
+  seedLegacyChatTablesForTest(): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "CREATE TABLE cf_ai_chat_stream_metadata (id TEXT PRIMARY KEY, request_id TEXT, status TEXT, created_at INTEGER, completed_at INTEGER)"
+    );
+    sql.exec(
+      "CREATE TABLE cf_ai_chat_stream_chunks (id TEXT PRIMARY KEY, stream_id TEXT, body TEXT, chunk_index INTEGER, created_at INTEGER)"
+    );
+    sql.exec(
+      "CREATE INDEX idx_legacy_chat_chunks ON cf_ai_chat_stream_chunks(stream_id, chunk_index)"
+    );
+    sql.exec(
+      "INSERT INTO cf_ai_chat_stream_metadata VALUES ('legacy-stream', 'legacy-req', 'completed', ?, ?)",
+      Date.now(),
+      Date.now()
+    );
+    sql.exec(
+      "INSERT INTO cf_ai_chat_stream_chunks VALUES ('c1', 'legacy-stream', '{\"type\":\"text\"}', 0, ?)",
+      Date.now()
+    );
+  }
+
+  /**
+   * The pre-capability chat stream tables that still exist, the rows left
+   * in them, and the chunks of the seeded stream now in Streams.
+   */
+  legacyChatTablesForTest(): {
+    tables: string[];
+    rowsLeft: number;
+    importedChunks: number;
+  } {
+    const sql = this.ctx.storage.sql;
+    const tables = sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'cf_ai_chat_stream_%' ORDER BY name"
+      )
+      .toArray()
+      .map((row) => row.name);
+    let rowsLeft = 0;
+    for (const table of tables) {
+      rowsLeft += sql.exec(`SELECT 1 FROM ${table}`).toArray().length;
+    }
+    return {
+      tables,
+      rowsLeft,
+      importedChunks:
+        this["_released"].streams.getStreamChunks("legacy-stream").length
+    };
+  }
+
   /**
    * Seed one active incident and its routed recovery Task run, mirrored as
    * one wake job on the root's queue, and wait for its natural first
@@ -4037,20 +6724,56 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
         lastAttemptAt: now
       }
     );
-    const receipt = await this.tasks.__DO_NOT_USE_WILL_BREAK__enqueue(
+    const receipt = await this.tasks.run(
       definition,
       { incidentId },
-      { retain: false }
+      { retain: false, start: "alarm" }
     );
     for (let i = 0; i < 50; i++) {
       const run = await this.tasks.get(receipt.runId);
-      if (run?.state === "waiting") break;
+      if (run?.status === "pending" && run.waitReason !== undefined) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     return receipt.runId;
   }
 
   /** Force this facet's own run row due now, past its journaled sleep. */
+  /**
+   * Move one Task run's wake in this sub-agent's own queue (due now by
+   * default), optionally with banked memory-limit strikes, and tell the
+   * root, as any queue change does.
+   */
+  async dueTaskForTest(
+    runId: string,
+    time = Date.now() - 1_000,
+    strikes?: number
+  ): Promise<void> {
+    this.sql`
+      UPDATE cf_agents_jobs SET time = ${time}
+      WHERE capability = 'tasks' AND json_extract(payload, '$.runId') = ${runId}
+    `;
+    if (strikes !== undefined) {
+      await this.ctx.storage.put("cf_agents:oom_alarm_strikes", strikes);
+    }
+    await this.lifecycle.rearmAlarm();
+  }
+
+  taskWakeTimeForTest(runId: string): number | null {
+    return (
+      this.sql<{ time: number }>`
+        SELECT time FROM cf_agents_jobs
+        WHERE capability = 'tasks' AND json_extract(payload, '$.runId') = ${runId}
+      `[0]?.time ?? null
+    );
+  }
+
+  async oomStrikesForTest(): Promise<number | null> {
+    return (
+      (await this.ctx.storage.get<number>("cf_agents:oom_alarm_strikes")) ??
+      null
+    );
+  }
+
   async armFacetRecoveryOomForTest(runId: string): Promise<void> {
     const now = Date.now();
     // The run row's own deadline AND its journaled sleep step's deadline
@@ -4068,16 +6791,16 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
 
   /** This facet's own run row state, to check a routed strike reached it. */
   getFacetRecoveryOomRunStateForTest(runId: string): {
-    state: string;
+    status: string;
     generation: string | null;
     next_at: number | null;
   } | null {
     const rows = this.sql<{
-      state: string;
+      status: string;
       generation: string | null;
       next_at: number | null;
     }>`
-      SELECT state, generation, next_at FROM cf_agents_task_runs
+      SELECT status, generation, next_at FROM cf_agents_task_runs
       WHERE run_id = ${runId}
     `;
     return rows[0] ?? null;
@@ -4093,34 +6816,52 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     return incident?.status ?? null;
   }
 
-  /** Insert a fiber-ledger row so `_checkRunFibers` finds it interrupted. */
+  /** Leave an interrupted turn on this facet (see `insertInterruptedTurnForTest`). */
   async insertInterruptedFiber(
     name: string,
     snapshot?: unknown
   ): Promise<void> {
-    const id = `fiber-${crypto.randomUUID()}`;
-    this.sql`
-      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
-      VALUES (${id}, ${name}, ${snapshot ? JSON.stringify(snapshot) : null}, ${Date.now()})
-    `;
+    await insertInterruptedTurnForTest(this, this.ctx.storage, name, snapshot);
   }
 
-  /** Drive this facet's own fiber-recovery scan, exactly as a real wake would. */
+  /** Replay this facet's interrupted turns, as a wake does. */
   async triggerFiberRecovery(): Promise<void> {
-    await (
-      this as unknown as { _checkRunFibers(): Promise<void> }
-    )._checkRunFibers();
+    await recoverInterruptedTurnsForTest(this);
   }
 
-  /** Count this facet's own non-terminal recovery Task runs for `callback`. */
-  getChatRecoveryTaskRunCountForTest(callback: string): number {
-    const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
-      WHERE definition = ${CHAT_RECOVERY_TASK_NAME}
-        AND state IN ('pending', 'running', 'waiting')
-        AND json_extract(metadata, '$.callback') = ${callback}
-    `;
-    return rows[0]?.count ?? 0;
+  /**
+   * Once this facet's chat lane has no open run: the stored transcript and
+   * how many chat-turn runs an earlier version's definitions still hold.
+   */
+  async carriedTurnForTest(): Promise<{
+    roles: string[];
+    lastText: string;
+    releasedRuns: number;
+  }> {
+    const open = () =>
+      this.sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM cf_agents_task_runs
+        WHERE lane = 'chat' AND status IN ('pending', 'running')
+      `[0]?.count ?? 0;
+    const deadline = Date.now() + 10_000;
+    while (open() > 0) {
+      if (Date.now() > deadline)
+        throw new Error("the carried turn never ended");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const last = this.messages.at(-1);
+    return {
+      roles: this.messages.map((message) => message.role),
+      lastText: (last?.parts ?? [])
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join(""),
+      releasedRuns:
+        this.sql<{ count: number }>`
+          SELECT COUNT(*) AS count FROM cf_agents_task_runs
+          WHERE definition IN ('__cf_internal_chat_turn', '__cf_internal_chat_recovery')
+            AND status IN ('pending', 'running')
+        `[0]?.count ?? 0
+    };
   }
 
   override formatAgentToolInput(
@@ -4138,6 +6879,14 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     request: { runId: string; input: AgentToolInput },
     messagesAfterStart: readonly ChatMessage[]
   ): unknown {
+    if (request.input.circularOutput) {
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      return circular;
+    }
+    if (request.input.probeDate !== undefined) {
+      return { inputIsDate: request.input.probeDate instanceof Date };
+    }
     if (request.input.structured) {
       return {
         handledPrompt: request.input.prompt,
@@ -4174,8 +6923,45 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
         .map((part) => part.text)
         .join("") ?? "";
 
+    this._chatCallsForTest.push(prompt);
+    this._turnStoresForTest.push(this._turnStoreCountsForTest());
     const bodyText = `AIChat child handled: ${prompt}`;
     await delayWithAbort(Number(input?.delayMs ?? 0), options?.abortSignal);
+    if (input?.milestoneAfterMs !== undefined) {
+      setTimeout(() => {
+        // Progress (transient), then a milestone (kept).
+        void this.reportProgress({ message: "looking" });
+        void this.reportProgress({ milestone: "found", data: { n: 1 } });
+      }, input.milestoneAfterMs);
+    }
+    if (input?.toolThenText) {
+      return makeDelayedSSEChunkResponse(
+        [
+          { type: "start-step" },
+          {
+            type: "tool-input-available",
+            toolCallId: "lookup-1",
+            toolName: "lookup",
+            input: { q: prompt }
+          },
+          {
+            type: "tool-output-available",
+            toolCallId: "lookup-1",
+            output: { found: true }
+          },
+          { type: "finish-step" },
+          { pauseMs: 1500 },
+          { type: "start-step" },
+          { type: "text-start" },
+          { type: "text-delta", delta: bodyText },
+          { type: "text-end" },
+          { type: "finish-step" },
+          { type: "finish" }
+        ],
+        Number(input?.chunkDelayMs ?? 0),
+        options?.abortSignal
+      );
+    }
     if (input?.streamError) {
       return makeDelayedSSEChunkResponse(
         [
@@ -4202,12 +6988,281 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
         { type: "finish" }
       ],
       Number(input?.chunkDelayMs ?? 0),
-      options?.abortSignal
+      options?.abortSignal,
+      this._injectionHold
     );
   }
 
   listMessagesForTest(): ChatMessage[] {
     return this.messages;
+  }
+
+  /** The prompt of every `onChatMessage` call, in order. */
+  private _chatCallsForTest: string[] = [];
+
+  /** Where each running turn was stored, read inside `onChatMessage`. */
+  private _turnStoresForTest: Array<{ taskRuns: number; fibers: number }> = [];
+
+  private _turnStoreCountsForTest(): { taskRuns: number; fibers: number } {
+    const taskRuns = this.sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM cf_agents_task_runs
+      WHERE definition = ${CHAT_TURN_DEFINITION}
+        AND status IN ('pending', 'running')
+    `;
+    const fibers = this.sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM cf_agents_task_runs
+      WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
+        AND status IN ('pending', 'running')
+    `;
+    return {
+      taskRuns: taskRuns[0]?.count ?? 0,
+      fibers: fibers[0]?.count ?? 0
+    };
+  }
+
+  /** Chat-turn recoveries this facet ran, by request id. */
+  private _turnRecoveriesForTest: string[] = [];
+
+  /** Leave a chat-turn Task run whose isolate died (no live closure). */
+  async seedOrphanChatTurnRunForTest(requestId: string): Promise<string> {
+    const self = this["_released"];
+    const original = self.recoverTurn.bind(self);
+    self.recoverTurn = async (turn) => {
+      this._turnRecoveriesForTest.push(turn.requestId);
+      return original(turn);
+    };
+    const receipt = await this.tasks.run(
+      AIChatAgent.CHAT_FIBER_NAME,
+      { requestId, continuation: false, nonce: `gone-${requestId}` },
+      { metadata: { requestId }, start: "alarm" }
+    );
+    return receipt.runId;
+  }
+
+  getTurnRecoveriesForTest(): string[] {
+    return this._turnRecoveriesForTest;
+  }
+
+  /**
+   * Turn a seeded chat-turn run into one whose attempt was running when the
+   * isolate died: claimed under a generation no isolate holds, with its claim
+   * deadline (the only durable wake) a full claim window out.
+   */
+  markRunInterruptedForTest(runId: string, deadline: number): void {
+    this.sql`
+      UPDATE cf_agents_task_runs
+      SET status = 'running', generation = 'dead-isolate', attempt = 1,
+          next_at = ${deadline}
+      WHERE run_id = ${runId}
+    `;
+  }
+
+  getTaskRunStateForTest(runId: string): string | null {
+    return (
+      this.sql<{ status: string }>`
+        SELECT status FROM cf_agents_task_runs WHERE run_id = ${runId}
+      `[0]?.status ?? null
+    );
+  }
+
+  getTurnStoresForTest(): Array<{ taskRuns: number; fibers: number }> {
+    return this._turnStoresForTest;
+  }
+
+  private async _waitForRunTerminalForTest(
+    runId: string
+  ): Promise<AgentToolRunInspection | null> {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const inspection = await this.inspectAgentToolRun(runId);
+      if (
+        (inspection && inspection.status !== "running") ||
+        Date.now() > deadline
+      ) {
+        return inspection;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  /** Resolve once no run's lifecycle is left in this isolate. */
+  private async _waitForRunsSettledForTest(): Promise<void> {
+    await this.waitUntilStable({ pendingInteraction: () => false });
+  }
+
+  private _userTextsForTest(): string[] {
+    return this.messages
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        message.parts
+          .map((part) => (part.type === "text" ? part.text : ""))
+          .join("")
+      );
+  }
+
+  /** The output hook of a run started here gets the input as it was passed. */
+  async runWithDateInputForTest(): Promise<unknown> {
+    const runId = crypto.randomUUID();
+    await this.startAgentToolRun(
+      { prompt: "typed input", probeDate: new Date(0) },
+      { runId }
+    );
+    return (await this._waitForRunTerminalForTest(runId))?.output;
+  }
+
+  /** A run whose output hook returns a value JSON cannot hold. */
+  async runWithCircularOutputForTest(): Promise<{
+    status: string | undefined;
+    output: unknown;
+  }> {
+    const runId = crypto.randomUUID();
+    await this.startAgentToolRun(
+      { prompt: "circular output", circularOutput: true },
+      { runId }
+    );
+    const inspection = await this._waitForRunTerminalForTest(runId);
+    return { status: inspection?.status, output: inspection?.output };
+  }
+
+  /** A chat reset lands while the run's reply streams. */
+  async resetWhileRunStreamsForTest(): Promise<AgentToolRunInspection | null> {
+    const runId = crypto.randomUUID();
+    await this.startAgentToolRun(
+      { prompt: "reset probe", chunkDelayMs: 60 },
+      { runId }
+    );
+    await this._waitForLiveTurnForTest(runId);
+    this.resetTurnState();
+    return this._waitForRunTerminalForTest(runId);
+  }
+
+  /**
+   * A run is cancelled while its turn waits in the queue behind another
+   * run's turn, optionally followed by a chat reset.
+   */
+  async cancelQueuedRunForTest(thenReset: boolean): Promise<{
+    queued: AgentToolRunInspection | null;
+    userTexts: string[];
+    chatCalls: string[];
+  }> {
+    const first = crypto.randomUUID();
+    const queued = crypto.randomUUID();
+    await this.startAgentToolRun(
+      { prompt: "first run", delayMs: 150 },
+      { runId: first }
+    );
+    const deadline = Date.now() + 2000;
+    while (!this._chatCallsForTest.includes("first run")) {
+      if (Date.now() > deadline) throw new Error("first run never started");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await this.startAgentToolRun({ prompt: "queued run" }, { runId: queued });
+    await this.cancelAgentToolRun(queued, "stop");
+    if (thenReset) this.resetTurnState();
+    await this._waitForRunsSettledForTest();
+    return {
+      queued: await this.inspectAgentToolRun(queued),
+      userTexts: this._userTextsForTest(),
+      chatCalls: [...this._chatCallsForTest]
+    };
+  }
+
+  /**
+   * A run started with the parent's signal is stopped through that signal
+   * while its turn waits in the queue behind another run's turn.
+   */
+  async signalCancelsQueuedRunForTest(): Promise<{
+    atAbort: AgentToolRunInspection | null;
+    userTexts: string[];
+    chatCalls: string[];
+  }> {
+    const first = crypto.randomUUID();
+    const queued = crypto.randomUUID();
+    await this.startAgentToolRun(
+      { prompt: "first run", delayMs: 150 },
+      { runId: first }
+    );
+    const deadline = Date.now() + 2000;
+    while (!this._chatCallsForTest.includes("first run")) {
+      if (Date.now() > deadline) throw new Error("first run never started");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const parent = new AbortController();
+    await this.startAgentToolRun(
+      { prompt: "queued run" },
+      { runId: queued, signal: parent.signal }
+    );
+    parent.abort(new Error("parent stopped"));
+    // Read while the first run still holds the queue.
+    const atAbort = await this.inspectAgentToolRun(queued);
+    await this._waitForRunsSettledForTest();
+    return {
+      atAbort,
+      userTexts: this._userTextsForTest(),
+      chatCalls: [...this._chatCallsForTest]
+    };
+  }
+
+  /**
+   * Three runs started together on one agent. Each turn must run with its
+   * own run's input as body, and a run still waiting in the queue must not
+   * change the stored request context of the turn that is running.
+   */
+  async queuedRunsKeepTheirOwnBodyForTest(): Promise<{
+    storedWhileQueued: unknown;
+    second: { status: string | undefined; error: string | undefined };
+  }> {
+    await this.startAgentToolRun(
+      { prompt: "a", delayMs: 150 },
+      { runId: "body-a" }
+    );
+    const deadline = Date.now() + 2000;
+    while (!this._chatCallsForTest.includes("a")) {
+      if (Date.now() > deadline) throw new Error("first run never started");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await this.startAgentToolRun(
+      { prompt: "b", streamError: "boom" },
+      { runId: "body-b" }
+    );
+    await this.startAgentToolRun({ prompt: "c" }, { runId: "body-c" });
+    // Both runs are queued by now; the first is still running.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const storedWhileQueued = (
+      this._lastBody as { agentToolInput?: { prompt?: string } } | undefined
+    )?.agentToolInput?.prompt;
+    await this._waitForRunsSettledForTest();
+    const second = await this.inspectAgentToolRun("body-b");
+    return {
+      storedWhileQueued,
+      second: { status: second?.status, error: second?.error }
+    };
+  }
+
+  /** A cancel for a run that already finished must not touch other turns. */
+  async cancelFinishedRunForTest(): Promise<{
+    status: string | undefined;
+    after: string | undefined;
+    nextTurn: string;
+  }> {
+    const runId = crypto.randomUUID();
+    await this.startAgentToolRun({ prompt: "quick run" }, { runId });
+    const finished = await this._waitForRunTerminalForTest(runId);
+    await this._waitForRunsSettledForTest();
+    await this.cancelAgentToolRun(runId, "late cancel");
+    // The cancel names the run's own turn only: the next turn runs.
+    const next = await this.saveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "after the late cancel" }]
+      }
+    ]);
+    return {
+      status: finished?.status,
+      after: (await this.inspectAgentToolRun(runId))?.status,
+      nextTurn: next.status
+    };
   }
 
   private _attachRaceInjection: { runId: string; body: string } | null = null;
@@ -4221,6 +7276,24 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
    */
   armAttachRaceInjectionForTest(runId: string, body: string): void {
     this._attachRaceInjection = { runId, body };
+    this._injectionHold = new TestGate();
+  }
+
+  /**
+   * Keeps the child's reply live (before its end) until an armed injection
+   * has landed: a reply that ended first would have closed the parent's
+   * tail, and the injected frames would reach no one.
+   */
+  private _injectionHold: TestGate | null = null;
+
+  private _releaseInjectionHold(): void {
+    this._injectionHold?.release();
+    this._injectionHold = null;
+  }
+
+  /** From the test, however it ends: an injection that never landed. */
+  releaseInjectionHoldForTest(): void {
+    this._releaseInjectionHold();
   }
 
   private _progressInjection: {
@@ -4243,6 +7316,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     milestoneBody: string
   ): void {
     this._progressInjection = { runId, progressBody, milestoneBody };
+    this._injectionHold = new TestGate();
   }
 
   /**
@@ -4253,18 +7327,23 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
    */
   private async _waitForLiveTurnForTest(
     runId: string
-  ): Promise<{ requestId: string; streamId: string } | null> {
-    const deadline = Date.now() + 2000;
+  ): Promise<{ requestId: string; streamId: string }> {
+    // A bound for a slow machine, not an ordering: the turn comes up once
+    // the child's model call starts.
+    const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
-      const row = this["_getAgentToolRunRow"](runId);
-      const requestId = row?.request_id ?? undefined;
-      if (requestId) {
-        const streamId = this["_getAgentToolStreamId"](requestId);
-        if (streamId) return { requestId, streamId };
+      const requestId = `agent-tool:${runId}`;
+      {
+        // The chat module's stream of the run's turn, once it is open.
+        const streamId = chatTurnStreamId(requestId);
+        if (this.streams.__DO_NOT_USE_WILL_BREAK__sync().getStream(streamId)) {
+          return { requestId, streamId };
+        }
       }
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
-    return null;
+    // Injecting nothing would let the test pass without its race.
+    throw new Error(`The live child turn of ${runId} never came up`);
   }
 
   override async getAgentToolChunks(
@@ -4272,7 +7351,24 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     options?: { afterSequence?: number }
   ): Promise<AgentToolStoredChunk[]> {
     const chunks = await super.getAgentToolChunks(runId, options);
+    await this._fireArmedInjectionForTest(runId);
+    return chunks;
+  }
 
+  /**
+   * The parent follows the run through its tail: an armed injection lands
+   * once the tail is attached, while the reply is still live.
+   */
+  override async tailAgentToolRun(
+    runId: string,
+    options?: { afterSequence?: number; signal?: AbortSignal }
+  ): Promise<ReadableStream<AgentToolStoredChunk>> {
+    const tail = await super.tailAgentToolRun(runId, options);
+    void this._fireArmedInjectionForTest(runId);
+    return tail;
+  }
+
+  private async _fireArmedInjectionForTest(runId: string): Promise<void> {
     const race = this._attachRaceInjection;
     if (race && race.runId === runId) {
       this._attachRaceInjection = null;
@@ -4282,15 +7378,14 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
       // the attach window. With the #1589 fix the forwarder is already attached,
       // so the chunk is buffered and replayed in order instead of being dropped.
       const live = await this._waitForLiveTurnForTest(runId);
-      if (live) {
-        await this["_storeStreamChunk"](live.streamId, race.body);
-        this["_broadcastChatMessage"]({
-          body: race.body,
-          done: false,
-          id: live.requestId,
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-        });
-      }
+      await storeTurnStreamChunk(this, live.streamId, race.body);
+      this["_frames"].broadcast({
+        body: race.body,
+        done: false,
+        id: live.requestId,
+        type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
+      });
+      this._releaseInjectionHold();
     }
 
     const progress = this._progressInjection;
@@ -4302,607 +7397,12 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
       // forwarded. Sourcing the forward sequence from the stored chunk count
       // would collide them with the last stored chunk and the tail's high-water
       // dedupe would silently drop them — the regression this guards against.
+      // `reportProgress` puts its frames on the run's live reply.
       const live = await this._waitForLiveTurnForTest(runId);
-      if (live) {
-        this["_broadcastChatMessage"]({
-          body: progress.progressBody,
-          done: false,
-          id: live.requestId,
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-        });
-        this["_broadcastChatMessage"]({
-          body: progress.milestoneBody,
-          done: false,
-          id: live.requestId,
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-        });
-      }
+      await storeTurnStreamChunk(this, live.streamId, progress.progressBody);
+      await storeTurnStreamChunk(this, live.streamId, progress.milestoneBody);
+      this._releaseInjectionHold();
     }
-
-    return chunks;
-  }
-
-  /**
-   * Reproduce the post-restart cold-counter realign (Devin review on #1827,
-   * the hibernation / chat-recovery re-attach path). Seeds a RUNNING run with a
-   * stored backlog 0..N, wipes the in-memory live sequence (as a child DO
-   * restart / hibernation wake would), then tails it directly. After the drain
-   * the live counter must realign to N+1 so a NEW broadcast — the recovered
-   * turn's next chunk — forwards at N+1 instead of restarting at 0 and being
-   * silently dropped by `emit`'s high-water dedupe.
-   *
-   * Returns the drained backlog sequences, the live counter after the drain,
-   * and the forwarded post-restart chunk (null if it was dropped — the pre-fix
-   * behaviour).
-   */
-  async coldCounterReattachForwardsForTest(afterSequence = -1): Promise<{
-    drained: number[];
-    liveSequenceAfterDrain: number | undefined;
-    postRestart: { sequence: number; body: string } | null;
-  }> {
-    const runId = "cold-realign-run";
-    const requestId = "cold-realign-req";
-    const streamId = this["_resumableStream"].start(requestId);
-    const backlog = [
-      JSON.stringify({ type: "text-start" }),
-      JSON.stringify({ type: "text-delta", delta: "a" }),
-      JSON.stringify({ type: "text-delta", delta: "b" })
-    ];
-    for (const body of backlog) {
-      await this["_storeStreamChunk"](streamId, body);
-    }
-    this["_resumableStream"].flushBuffer();
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs (run_id, request_id, status, input_json, started_at)
-      values (${runId}, ${requestId}, 'running', '{}', ${Date.now()})
-    `;
-    // Simulate a restart / hibernation wake: the in-memory live sequence map is
-    // cold; only the durable stored backlog survives.
-    this["_agentToolLiveSequences"].delete(runId);
-
-    const stream = (await this.tailAgentToolRun(runId, {
-      afterSequence
-    })) as unknown as ReadableStream<Uint8Array>;
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const readLine = async (timeoutMs: number): Promise<string | null> => {
-      const deadline = Date.now() + timeoutMs;
-      for (;;) {
-        const nl = buffer.indexOf("\n");
-        if (nl >= 0) {
-          const line = buffer.slice(0, nl);
-          buffer = buffer.slice(nl + 1);
-          if (line) return line;
-          continue;
-        }
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) return null;
-        const next = await Promise.race([
-          reader.read(),
-          new Promise<"timeout">((resolve) =>
-            setTimeout(() => resolve("timeout"), remaining)
-          )
-        ]);
-        if (next === "timeout" || next.done) return null;
-        buffer += decoder.decode(next.value, { stream: true });
-      }
-    };
-
-    const drained: number[] = [];
-    for (let i = afterSequence + 1; i < backlog.length; i++) {
-      const line = await readLine(2000);
-      if (line === null) break;
-      drained.push((JSON.parse(line) as { sequence: number }).sequence);
-    }
-
-    // Wait (bounded) for the post-drain realign to run.
-    const deadline = Date.now() + 2000;
-    while (
-      this["_agentToolLiveSequences"].get(runId) !== backlog.length &&
-      Date.now() < deadline
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    const liveSequenceAfterDrain = this["_agentToolLiveSequences"].get(runId);
-
-    // The recovered turn now broadcasts a NEW chunk (not in the backlog).
-    const postBody = JSON.stringify({
-      type: "tool-output-available",
-      toolCallId: "post-restart",
-      output: "ok"
-    });
-    this["_broadcastChatMessage"]({
-      body: postBody,
-      done: false,
-      id: requestId,
-      type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-    });
-
-    const postLine = await readLine(2000);
-    const postRestart =
-      postLine === null
-        ? null
-        : (JSON.parse(postLine) as { sequence: number; body: string });
-    await reader.cancel();
-    return { drained, liveSequenceAfterDrain, postRestart };
-  }
-
-  /**
-   * A warm run that already broadcast a progress frame, then a tail attaching
-   * while a progress frame and a chunk (stored before the attach) are
-   * broadcast during its drain. Returns every body the tail forwarded.
-   */
-  async progressDuringDrainForTest(): Promise<string[]> {
-    const runId = "progress-drain-run";
-    const requestId = "progress-drain-req";
-    const streamId = this["_resumableStream"].start(requestId);
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs (run_id, request_id, status, input_json, started_at)
-      values (${runId}, ${requestId}, 'running', '{}', ${Date.now()})
-    `;
-    this["_agentToolRunsByRequestId"].set(requestId, runId);
-    this["_agentToolLiveSequences"].set(runId, 0);
-    const broadcast = (body: string) =>
-      this["_broadcastChatMessage"]({
-        body,
-        done: false,
-        id: requestId,
-        type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-      });
-    const progress = (message: string) =>
-      JSON.stringify({
-        type: "data-agent-progress",
-        transient: true,
-        data: { message }
-      });
-
-    const stored = [
-      JSON.stringify({ type: "text-start", id: "t" }),
-      JSON.stringify({ type: "text-delta", id: "t", delta: "a" }),
-      JSON.stringify({ type: "text-delta", id: "t", delta: "b" })
-    ];
-    for (const body of stored.slice(0, 2)) {
-      await this["_storeStreamChunk"](streamId, body);
-      broadcast(body);
-    }
-    broadcast(progress("before-attach"));
-    await this["_storeStreamChunk"](streamId, stored[2]);
-    this["_resumableStream"].flushBuffer();
-
-    const tail = this.tailAgentToolRun(runId, { afterSequence: -1 });
-    broadcast(progress("during-drain"));
-    broadcast(stored[2]);
-    const reader = (
-      (await tail) as unknown as ReadableStream<Uint8Array>
-    ).getReader();
-
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const deadline = Date.now() + 500;
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      const next = await Promise.race([
-        reader.read(),
-        new Promise<"timeout">((resolve) =>
-          setTimeout(() => resolve("timeout"), remaining)
-        )
-      ]);
-      if (next === "timeout" || next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-    }
-    await reader.cancel();
-    this["_agentToolRunsByRequestId"].delete(requestId);
-    this["_agentToolLiveSequences"].delete(runId);
-    return buffer
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => (JSON.parse(line) as { body: string }).body);
-  }
-
-  /**
-   * A warm run that streamed a chunk too large to store, then a tail
-   * re-attaching while a stored chunk is broadcast during its drain, followed
-   * by another oversized chunk and a stored one. Returns what the tail
-   * forwarded (oversized deltas summarized).
-   */
-  async skippedChunkReattachForTest(): Promise<
-    Array<{ sequence: number; delta?: string; unstored: boolean }>
-  > {
-    const runId = "skipped-chunk-run";
-    const requestId = "skipped-chunk-req";
-    const streamId = this["_resumableStream"].start(requestId);
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs (run_id, request_id, status, input_json, started_at)
-      values (${runId}, ${requestId}, 'running', '{}', ${Date.now()})
-    `;
-    this["_agentToolRunsByRequestId"].set(requestId, runId);
-    this["_agentToolLiveSequences"].set(runId, 0);
-    const broadcast = (body: string) =>
-      this["_broadcastChatMessage"]({
-        body,
-        done: false,
-        id: requestId,
-        type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-      });
-    const send = async (body: string) => {
-      await this["_storeStreamChunk"](streamId, body);
-      broadcast(body);
-    };
-    const delta = (value: string) =>
-      JSON.stringify({ type: "text-delta", id: "t", delta: value });
-    const oversized = delta("x".repeat(1_900_000));
-
-    await send(JSON.stringify({ type: "text-start", id: "t" }));
-    await send(delta("a"));
-    await send(oversized);
-    await this["_storeStreamChunk"](streamId, delta("c"));
-    this["_resumableStream"].flushBuffer();
-
-    const tail = this.tailAgentToolRun(runId, { afterSequence: -1 });
-    broadcast(delta("c"));
-    const reader = (
-      (await tail) as unknown as ReadableStream<Uint8Array>
-    ).getReader();
-    await send(oversized);
-    await send(delta("d"));
-
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const deadline = Date.now() + 500;
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      const next = await Promise.race([
-        reader.read(),
-        new Promise<"timeout">((resolve) =>
-          setTimeout(() => resolve("timeout"), remaining)
-        )
-      ]);
-      if (next === "timeout" || next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-    }
-    await reader.cancel();
-    this["_agentToolRunsByRequestId"].delete(requestId);
-    this["_agentToolLiveSequences"].delete(runId);
-    return buffer
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const chunk = JSON.parse(line) as AgentToolStoredChunk;
-        const body = JSON.parse(chunk.body) as { delta?: string };
-        return {
-          sequence: chunk.sequence,
-          ...(body.delta !== undefined
-            ? { delta: body.delta.length > 10 ? "<oversized>" : body.delta }
-            : {}),
-          unstored: chunk.unstoredId !== undefined
-        };
-      });
-  }
-
-  /**
-   * A running run with a cold live counter (as after a restart) and a stored
-   * backlog 0..2, tailed while the recovered turn broadcasts a new chunk during
-   * the tail's post-drain inspection. Returns the forwarded sequences and the
-   * new chunk (null if dropped).
-   */
-  async broadcastDuringInspectionForTest(): Promise<{
-    drained: number[];
-    postRestart: { sequence: number; body: string } | null;
-  }> {
-    const runId = "inspect-pending-run";
-    const requestId = "inspect-pending-req";
-    const streamId = this["_resumableStream"].start(requestId);
-    const backlog = ["a", "b", "c"].map((delta) =>
-      JSON.stringify({ type: "text-delta", id: "t", delta })
-    );
-    for (const body of backlog) {
-      await this["_storeStreamChunk"](streamId, body);
-    }
-    this["_resumableStream"].flushBuffer();
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs (run_id, request_id, status, input_json, started_at)
-      values (${runId}, ${requestId}, 'running', '{}', ${Date.now()})
-    `;
-    this["_agentToolLiveSequences"].delete(runId);
-
-    const self = this as unknown as {
-      inspectAgentToolRun: (runId: string) => Promise<unknown>;
-    };
-    const original = self.inspectAgentToolRun;
-    let reached!: () => void;
-    const atInspection = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    self.inspectAgentToolRun = async (id: string) => {
-      reached();
-      await gate;
-      return original.call(this, id);
-    };
-
-    try {
-      const reader = (
-        (await this.tailAgentToolRun(runId, {
-          afterSequence: -1
-        })) as unknown as ReadableStream<Uint8Array>
-      ).getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const readLine = async (timeoutMs: number): Promise<string | null> => {
-        const deadline = Date.now() + timeoutMs;
-        for (;;) {
-          const nl = buffer.indexOf("\n");
-          if (nl >= 0) {
-            const line = buffer.slice(0, nl);
-            buffer = buffer.slice(nl + 1);
-            if (line) return line;
-            continue;
-          }
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) return null;
-          const next = await Promise.race([
-            reader.read(),
-            new Promise<"timeout">((resolve) =>
-              setTimeout(() => resolve("timeout"), remaining)
-            )
-          ]);
-          if (next === "timeout" || next.done) return null;
-          buffer += decoder.decode(next.value, { stream: true });
-        }
-      };
-
-      const drained: number[] = [];
-      for (let i = 0; i < backlog.length; i++) {
-        const line = await readLine(2000);
-        if (line === null) break;
-        drained.push((JSON.parse(line) as { sequence: number }).sequence);
-      }
-      await atInspection;
-      const postBody = JSON.stringify({
-        type: "text-delta",
-        id: "t",
-        delta: "post-restart"
-      });
-      await this["_storeStreamChunk"](streamId, postBody);
-      this["_broadcastChatMessage"]({
-        body: postBody,
-        done: false,
-        id: requestId,
-        type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-      });
-      release();
-      const postLine = await readLine(500);
-      await reader.cancel();
-      return {
-        drained,
-        postRestart:
-          postLine === null
-            ? null
-            : (JSON.parse(postLine) as { sequence: number; body: string })
-      };
-    } finally {
-      release();
-      self.inspectAgentToolRun = original;
-      this["_agentToolLiveSequences"].delete(runId);
-    }
-  }
-
-  /**
-   * Inspect a stale `running` run row (no live run, no recovery) with
-   * `reconcile: false`. Returns the reported and the stored status afterwards.
-   */
-  async inspectStaleRunReadOnlyForTest(): Promise<{
-    reported: string | undefined;
-    stored: string | undefined;
-  }> {
-    const runId = crypto.randomUUID();
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs (run_id, status, input_json, started_at)
-      values (${runId}, 'running', '{}', ${Date.now()})
-    `;
-    const inspection = await this.inspectAgentToolRun(runId, {
-      reconcile: false
-    });
-    return {
-      reported: inspection?.status,
-      stored: this["_getAgentToolRunRow"](runId)?.status
-    };
-  }
-
-  private _finalizeGateForTest: {
-    reached: () => void;
-    released: Promise<void>;
-  } | null = null;
-
-  override async saveMessages(
-    ...args: Parameters<AIChatAgent<Env>["saveMessages"]>
-  ): Promise<SaveMessagesResult> {
-    const result = await super.saveMessages(...args);
-    const gate = this._finalizeGateForTest;
-    if (gate) {
-      this._finalizeGateForTest = null;
-      gate.reached();
-      await gate.released;
-    }
-    return result;
-  }
-
-  /**
-   * A child turn that streams error text, then an error chunk, and persists its
-   * assistant reply — but is "evicted" before `startAgentToolRun`'s finalizer
-   * seals the row `error`. Holds the finalizer at the point the turn returns,
-   * drops the run's in-memory state as an eviction would, then inspects
-   * (reconciling the stale `running` row).
-   */
-  async reconcileEvictedErroredRunForTest(): Promise<{
-    before: string | null;
-    assistantText: string;
-    inspection: AgentToolRunInspection | null;
-  }> {
-    const runId = crypto.randomUUID();
-    let reached!: () => void;
-    let release!: () => void;
-    const reachedGate = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    this._finalizeGateForTest = {
-      reached,
-      released: new Promise<void>((resolve) => {
-        release = resolve;
-      })
-    };
-    await this.startAgentToolRun(
-      {
-        prompt: "fail midway",
-        streamError: "model exploded",
-        streamErrorText: "Sorry, something went wrong."
-      },
-      { runId }
-    );
-    await reachedGate;
-    try {
-      this["_agentToolAbortControllers"].delete(runId);
-      this["_agentToolLastErrors"].delete(runId);
-      this["_agentToolLiveSequences"].delete(runId);
-      this["_agentToolPreTurnAssistantIds"].delete(runId);
-      this["_agentToolRunsByRequestId"].clear();
-      const before = this._readChildRunStatusForTest(runId);
-      const assistantText = this.messages
-        .filter((message) => message.role === "assistant")
-        .flatMap((message) => message.parts)
-        .map((part) => (part.type === "text" ? part.text : ""))
-        .join("");
-      const inspection = await this.inspectAgentToolRun(runId);
-      return { before, assistantText, inspection };
-    } finally {
-      release();
-    }
-  }
-
-  /**
-   * Rebind an in-flight `eventDelivery: "terminal"` run the way a recovered
-   * turn does, then close its tailers the way a settled recovered turn does.
-   * Returns whether the run is still in the terminal-only set.
-   */
-  terminalOnlyRunAfterRecoveredTurnForTest(): {
-    afterRebind: boolean;
-    afterClose: boolean;
-  } {
-    const runId = "terminal-only-recovered-run";
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs
-        (run_id, request_id, status, input_json, started_at, event_delivery)
-      values (${runId}, 'old-req', 'running', '{}', ${Date.now()}, 'terminal')
-    `;
-    this["_rebindAgentToolChildRunRequestId"]("recovery-req");
-    const afterRebind = this["_agentToolTerminalOnlyRuns"].has(runId);
-    this["_closeAgentToolTailers"](runId);
-    return {
-      afterRebind,
-      afterClose: this["_agentToolTerminalOnlyRuns"].has(runId)
-    };
-  }
-
-  /**
-   * Reproduce the cancelled-tailer-starves-siblings bug (Devin review on #1827).
-   * Two parents tail the SAME run; tailer A's consumer cancels its reader. With
-   * an empty `cancel` handler and an unguarded `controller.close()`, A's stale
-   * forwarder stays registered, and the next broadcast throws while emitting to
-   * A (enqueue on a cancelled stream → `close()` → `controller.close()` throws),
-   * which propagates out of `interceptAgentToolBroadcast`'s forward loop and
-   * starves sibling tailer B of that chunk. With the fix A is detached on cancel
-   * and `controller.close()` is guarded, so B still receives the chunk.
-   */
-  async cancelledTailerStarvationForTest(): Promise<{
-    siblingBodyAfterCancel: string | null;
-  }> {
-    const runId = "starve-run";
-    const requestId = "starve-req";
-    const streamId = this["_resumableStream"].start(requestId);
-    await this["_storeStreamChunk"](
-      streamId,
-      JSON.stringify({ type: "text-start" })
-    );
-    this["_resumableStream"].flushBuffer();
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs (run_id, request_id, status, input_json, started_at)
-      values (${runId}, ${requestId}, 'running', '{}', ${Date.now()})
-    `;
-    // One stored chunk (index 0) ⇒ live counter sits at 1, in lockstep.
-    this["_agentToolLiveSequences"].set(runId, 1);
-
-    // afterSequence: 0 ⇒ the drain skips the stored backlog, so both tailers go
-    // live immediately. A is registered first (iterated first in the broadcast).
-    const a = (await this.tailAgentToolRun(runId, {
-      afterSequence: 0
-    })) as unknown as ReadableStream<Uint8Array>;
-    const b = (await this.tailAgentToolRun(runId, {
-      afterSequence: 0
-    })) as unknown as ReadableStream<Uint8Array>;
-    const readerA = a.getReader();
-    const readerB = b.getReader();
-
-    // Wait until both forwarders are registered and live (drain complete).
-    const regDeadline = Date.now() + 2000;
-    while (
-      (this["_agentToolForwarders"].get(runId)?.size ?? 0) < 2 &&
-      Date.now() < regDeadline
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    // A's consumer detaches.
-    await readerA.cancel();
-
-    // A new chunk is broadcast for the run.
-    const body = JSON.stringify({
-      type: "tool-output-available",
-      toolCallId: "sibling",
-      output: "ok"
-    });
-    this["_broadcastChatMessage"]({
-      body,
-      done: false,
-      id: requestId,
-      type: MessageType.CF_AGENT_USE_CHAT_RESPONSE
-    });
-
-    // B must still receive it.
-    const decoder = new TextDecoder();
-    let buf = "";
-    let siblingBodyAfterCancel: string | null = null;
-    const deadline = Date.now() + 2000;
-    for (;;) {
-      const nl = buf.indexOf("\n");
-      if (nl >= 0) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        if (line) {
-          siblingBodyAfterCancel = (JSON.parse(line) as { body: string }).body;
-          break;
-        }
-        continue;
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      const next = await Promise.race([
-        readerB.read(),
-        new Promise<"timeout">((resolve) =>
-          setTimeout(() => resolve("timeout"), remaining)
-        )
-      ]);
-      if (next === "timeout" || next.done) break;
-      buf += decoder.decode(next.value, { stream: true });
-    }
-    await readerB.cancel();
-    return { siblingBodyAfterCancel };
   }
 
   /**
@@ -4920,146 +7420,6 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
         body: "unrelated turn failure"
       })
     );
-  }
-
-  /**
-   * #1575: number of live request-id → run-id cache entries. Used to assert
-   * the negative cache (null entries for unrelated turns) does not leak past
-   * a run's lifetime.
-   */
-  agentToolRunsByRequestIdSizeForTest(): number {
-    // Bracket access: the field is private on the base AIChatAgent, and this
-    // test-only subclass deliberately peeks at it without widening the
-    // published API.
-    return this["_agentToolRunsByRequestId"].size;
-  }
-
-  /**
-   * #1575: simulate a DO restart mid-run — the in-memory request-id map is
-   * empty (wiped by the restart), but the run row persisted its `request_id`
-   * at turn start. `_agentToolRunForRequest` must still attribute a frame to
-   * the run via the SQL fallback, and an unknown request resolves to null.
-   */
-  resolveAgentToolRunAfterRestartForTest(
-    runId: string,
-    requestId: string
-  ): { running: string | null; unknown: string | null } {
-    this.sql`
-      insert into cf_ai_chat_agent_tool_runs
-        (run_id, request_id, status, input_json, started_at)
-      values (${runId}, ${requestId}, 'running', '{}', ${Date.now()})
-    `;
-    // Cold in-memory map, as after a restart.
-    this["_agentToolRunsByRequestId"].clear();
-    return {
-      running: this["_agentToolRunForRequest"](requestId),
-      unknown: this["_agentToolRunForRequest"]("no-such-request")
-    };
-  }
-
-  private _readChildRunStatusForTest(runId: string): string | null {
-    const rows = this.sql<{ status: string }>`
-      SELECT status FROM cf_ai_chat_agent_tool_runs WHERE run_id = ${runId}
-    `;
-    return rows[0]?.status ?? null;
-  }
-
-  /**
-   * P1 (#1630): a child facet evicted mid agent-tool run strands its
-   * `cf_ai_chat_agent_tool_runs` row `running`. Its own durable chat-recovery
-   * settles the turn OUTSIDE `startAgentToolRun`'s finalizer, so the `finally`
-   * of BOTH recovery entrypoints must reconcile the stranded row — otherwise a
-   * re-attached parent waits out a full no-progress window for an already-
-   * settled child. Drives each entrypoint into a benign no-op path (no real
-   * inference) that still runs its `finally`, and asserts the row finalized:
-   * `completed` when a recovered assistant turn exists, else `error`.
-   */
-  async reconcileStaleChildRunViaRecoveryForTest(
-    path: "continue" | "retry",
-    withAssistantTurn: boolean
-  ): Promise<{ before: string | null; after: string | null }> {
-    if (withAssistantTurn) {
-      // Persist a settled assistant turn directly (no streaming) so the
-      // reconcile recognises a recovered turn. `persistMessages` writes the
-      // message store without opening a resumable stream — a real recovered
-      // turn's stream is already closed before its `finally` reconcile runs, so
-      // this matches that settled state (a streamed seed would leave the stream
-      // "active" with no client to ACK it in a headless test, and the reconcile
-      // correctly defers while a stream is active).
-      await this.persistMessages([
-        {
-          id: `seed-user-${crypto.randomUUID()}`,
-          role: "user",
-          parts: [{ type: "text", text: "seed prompt" }]
-        },
-        {
-          id: `seed-assistant-${crypto.randomUUID()}`,
-          role: "assistant",
-          parts: [{ type: "text", text: "recovered answer" }]
-        }
-      ]);
-    }
-    const runId = crypto.randomUUID();
-    // The child-run table (`cf_ai_chat_agent_tool_runs`) is created in the
-    // AIChatAgent constructor, so strand a `running` row with no live abort
-    // controller — exactly the post-eviction shape the reconcile repairs. A
-    // valid `input_json` is required because the completed branch re-derives
-    // output via `getAgentToolOutput(input, ...)`, which this child reads.
-    this.sql`
-      INSERT INTO cf_ai_chat_agent_tool_runs (run_id, status, input_json, started_at)
-      VALUES (${runId}, 'running', ${JSON.stringify({ prompt: "recovered" })}, ${Date.now()})
-    `;
-    const before = this._readChildRunStatusForTest(runId);
-    const recovery = this as unknown as {
-      _chatRecoveryContinueDetached(d?: {
-        targetAssistantId?: string;
-      }): Promise<void>;
-      _chatRecoveryRetryDetached(d?: Record<string, never>): Promise<void>;
-    };
-    if (path === "continue") {
-      // A non-leaf `targetAssistantId` → benign "conversation_changed" skip
-      // that still reaches the `finally`.
-      await recovery._chatRecoveryContinueDetached({
-        targetAssistantId: "no-such-leaf"
-      });
-    } else {
-      // A non-user leaf (or empty transcript) → benign "no_unanswered_user_
-      // message" skip that still reaches the `finally`.
-      await recovery._chatRecoveryRetryDetached({});
-    }
-    return { before, after: this._readChildRunStatusForTest(runId) };
-  }
-
-  /**
-   * P4 (#1630): `cancelAgentToolRun` must abort not just the original in-isolate
-   * run but any in-flight chat-recovery turn driving this child facet — which
-   * runs outside `startAgentToolRun` and registers a request controller in the
-   * `AbortRegistry` — so a torn-down child stops grinding instead of finishing
-   * an orphaned recovered turn. Registers a request signal exactly as a live
-   * turn does, then asserts cancel aborts it and seals the row `aborted`.
-   */
-  async cancelAgentToolRunAbortsRecoveryForTest(): Promise<{
-    abortedBefore: boolean;
-    abortedAfter: boolean;
-    childStatus: string | null;
-  }> {
-    const runId = crypto.randomUUID();
-    this.sql`
-      INSERT INTO cf_ai_chat_agent_tool_runs (run_id, status, started_at)
-      VALUES (${runId}, 'running', ${Date.now()})
-    `;
-    const signal = (
-      this as unknown as {
-        _abortRegistry: { getSignal(id: string): AbortSignal | undefined };
-      }
-    )._abortRegistry.getSignal("recovered-request");
-    const abortedBefore = signal?.aborted ?? false;
-    await this.cancelAgentToolRun(runId, "parent gave up re-attaching");
-    return {
-      abortedBefore,
-      abortedAfter: signal?.aborted ?? false,
-      childStatus: this._readChildRunStatusForTest(runId)
-    };
   }
 }
 
@@ -5095,6 +7455,47 @@ type AgentToolFinishForTest = {
 };
 
 export class AIChatAgentToolParent extends Agent<Env> {
+  /** A sub-agent that kept released agent-tool rows carries them. */
+  async childFacetCarryForTest() {
+    const child = await this.subAgent(
+      AIChatAgentToolChild,
+      `facet-carry-${crypto.randomUUID()}`
+    );
+    return child.carryReleasedRowsInFacetForTest();
+  }
+
+  async seedChildLegacyRequestContextForTest(childName: string): Promise<void> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    await child.seedLegacyRequestContextForTest();
+  }
+
+  async childLegacyRequestContextForTest(childName: string): Promise<{
+    tableLeft: boolean;
+    rowsLeft: number;
+    stored: string | null;
+  }> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    return child.legacyRequestContextForTest();
+  }
+
+  async seedChildLegacyChatTablesForTest(childName: string): Promise<void> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    await child.seedLegacyChatTablesForTest();
+  }
+
+  async childLegacyChatTablesForTest(
+    childName: string
+  ): Promise<{ tables: string[]; rowsLeft: number; importedChunks: number }> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    return child.legacyChatTablesForTest();
+  }
+
+  /** Reset one sub-agent's isolate, as its root's reset does. */
+  async resetChildForTest(childName: string): Promise<void> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    await child.resetIsolateForTest().catch(() => {});
+  }
+
   private events: AgentToolEventMessage[] = [];
   private finishes: AgentToolFinishForTest[] = [];
   private finishRunIdsToThrow = new Set<string>();
@@ -5128,13 +7529,8 @@ export class AIChatAgentToolParent extends Agent<Env> {
     // past its journaled sleep, so this alarm cycle drives it and leaves
     // the pending one untouched.
     await executingChild.armFacetRecoveryOomForTest(executingRunId);
-    this.sql`
-      UPDATE cf_agents_jobs
-      SET time = ${Date.now() - 1_000}
-      WHERE capability = 'tasks'
-        AND json_extract(payload, '$.runId') = ${executingRunId}
-    `;
-    await this.ctx.storage.put("cf_agents:oom_alarm_strikes", 2);
+    // The run and its breaker live in the sub-agent; two strikes banked.
+    await executingChild.dueTaskForTest(executingRunId, undefined, 2);
     await this.alarm();
     return [executingRunId, pendingRunId];
   }
@@ -5155,14 +7551,9 @@ export class AIChatAgentToolParent extends Agent<Env> {
     );
     const runId = await child.seedFacetRecoveryOomForTest(executing.incidentId);
     await child.armFacetRecoveryOomForTest(runId);
-    this.sql`
-      UPDATE cf_agents_jobs
-      SET time = ${Date.now() - 1_000}
-      WHERE capability = 'tasks' AND json_extract(payload, '$.runId') = ${runId}
-    `;
     // One strike under the 3-strike seal threshold (#1825): the breaker
     // backs off without sealing.
-    await this.ctx.storage.put("cf_agents:oom_alarm_strikes", 0);
+    await child.dueTaskForTest(runId, undefined, 0);
     await this.alarm();
     return runId;
   }
@@ -5188,14 +7579,9 @@ export class AIChatAgentToolParent extends Agent<Env> {
       "__cf_test_facetRecoverySlowOom"
     );
     await child.armFacetRecoveryOomForTest(runId);
-    this.sql`
-      UPDATE cf_agents_jobs
-      SET time = ${Date.now() - 1_000}
-      WHERE capability = 'tasks' AND json_extract(payload, '$.runId') = ${runId}
-    `;
     // Two strikes already banked: the slow run's eventual (delayed)
     // failure is the third, sealing strike (#1825).
-    await this.ctx.storage.put("cf_agents:oom_alarm_strikes", 2);
+    await child.dueTaskForTest(runId, undefined, 2);
     await this.alarm();
     return runId;
   }
@@ -5205,7 +7591,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
     childName: string,
     runId: string
   ): Promise<{
-    state: string;
+    status: string;
     generation: string | null;
     next_at: number | null;
   } | null> {
@@ -5214,12 +7600,13 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 
   /** Whether a routed Task run still has a wake job mirrored on this root. */
-  rootHasRoutedTaskWakeForTest(runId: string): boolean {
-    const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_jobs
-      WHERE capability = 'tasks' AND json_extract(payload, '$.runId') = ${runId}
-    `;
-    return (rows[0]?.count ?? 0) > 0;
+  /** Whether a sub-agent still holds a wake for one of its Task runs. */
+  async childHasTaskWakeForTest(
+    childName: string,
+    runId: string
+  ): Promise<boolean> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    return (await child.taskWakeTimeForTest(runId)) !== null;
   }
 
   /** Read a child facet's durable recovery incident after root sealing. */
@@ -5231,48 +7618,29 @@ export class AIChatAgentToolParent extends Agent<Env> {
     return child.facetRecoveryIncidentStatusForTest(incidentId);
   }
 
-  /** Whether a root-owned schedule row still exists. */
-  rootHasScheduleForTest(scheduleId: string): boolean {
-    const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_jobs WHERE id = ${scheduleId}
-    `;
-    return (rows[0]?.count ?? 0) > 0;
-  }
-
   /**
-   * Drive real fiber-interruption recovery detection on a routed child and
-   * report where the continuation landed: the Task run stays on the child
-   * (its storage owns the run and step journal), mirrored as one routed wake
-   * job on this root's queue (`owner_path` set) — the alarm this root
-   * actually owns. `schedules` pins that the retired Scheduler bridge stays
-   * dead. Pins `_enqueueChatRecovery` against the real detection path, not a
-   * manually seeded row.
+   * A sub-agent holds a chat turn an earlier version left cut off (its
+   * fiber row). Replay it, as a wake does, and report the turn once its
+   * lane is empty.
    */
-  async driveFacetChatRecoveryDetectionForTest(childName: string): Promise<{
-    taskRunOnChild: number;
-    routedWakeOnRoot: number;
-    schedules: number;
+  async carryReleasedTurnInFacetForTest(childName: string): Promise<{
+    roles: string[];
+    lastText: string;
+    releasedRuns: number;
   }> {
     const child = await this.subAgent(AIChatAgentToolChild, childName);
+    // A reply to continue: the carried turn continues the latest reply.
+    await child.persistMessages([
+      { id: "u-facet", role: "user", parts: [{ type: "text", text: "Hi" }] },
+      {
+        id: "a-facet",
+        role: "assistant",
+        parts: [{ type: "text", text: "Partial" }]
+      }
+    ]);
     await child.insertInterruptedFiber("__cf_internal_chat_turn:req-facet");
     await child.triggerFiberRecovery();
-    const taskRunOnChild = await child.getChatRecoveryTaskRunCountForTest(
-      "_chatRecoveryContinue"
-    );
-    const schedules = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_jobs
-      WHERE capability = 'scheduler' AND fn = '_chatRecoveryContinue'
-    `;
-    const routedWakeOnRoot = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_jobs
-      WHERE capability = 'tasks'
-        AND json_extract(payload, '$.owner_path') IS NOT NULL
-    `;
-    return {
-      taskRunOnChild,
-      routedWakeOnRoot: routedWakeOnRoot[0]?.count ?? 0,
-      schedules: schedules[0]?.count ?? 0
-    };
+    return child.carriedTurnForTest();
   }
 
   override broadcast(
@@ -5303,6 +7671,102 @@ export class AIChatAgentToolParent extends Agent<Env> {
     }
   }
 
+  /**
+   * Leave a facet chat turn interrupted the way a root reset leaves it: the
+   * run claimed on the facet, and this root's mirror of its wake a full
+   * claim window out. Returns the run id.
+   */
+  async seedInterruptedFacetTurnForTest(childName: string): Promise<string> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    const runId = await child.seedOrphanChatTurnRunForTest("req-root-reset");
+    const deadline = Date.now() + 330_000;
+    await child.markRunInterruptedForTest(runId, deadline);
+    await child.dueTaskForTest(runId, deadline);
+    // Let a drive the child's report started finish first: a drive cut off
+    // by the reset would hold the wake back as a crashed one.
+    await this.facetDrivesSettledForTest();
+    // A root reset takes its facets down with it.
+    await child.resetIsolateForTest().catch(() => {});
+    return runId;
+  }
+
+  /** Wait until no drive of a sub-agent from this root is unreplied. */
+  async facetDrivesSettledForTest(): Promise<void> {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const open = [
+        ...this.ctx.storage.kv.list({ prefix: "cf_agents:facet_drives:" })
+      ];
+      if (open.length === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error("A drive of a sub-agent is still unreplied after 2 s");
+  }
+
+  /** A sub-agent's alarm memory-limit strike count, or null when none. */
+  async childOomStrikesForTest(childName: string): Promise<number | null> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    return child.oomStrikesForTest();
+  }
+
+  /**
+   * The root's wake for one sub-agent, read from the root alone (a call to
+   * the sub-agent would start it).
+   */
+  facetWakeTimeForTest(childName: string): number | null {
+    return (
+      this.sql<{ time: number }>`
+        SELECT time FROM cf_agents_jobs
+        WHERE substr(id, 1, 6) = 'facet:'
+          AND substr(id, -length(${`/AIChatAgentToolChild:${encodeURIComponent(childName)}`})) = ${`/AIChatAgentToolChild:${encodeURIComponent(childName)}`}
+      `[0]?.time ?? null
+    );
+  }
+
+  async facetRunStateForTest(
+    childName: string,
+    runId: string
+  ): Promise<string | null> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    return child.getTaskRunStateForTest(runId);
+  }
+
+  /** Replay an interrupted facet chat turn from the root's alarm. */
+  async facetOrphanTurnReplayForTest(childName: string): Promise<{
+    mirrored: number;
+    recoveries: string[];
+    state: string | null;
+  }> {
+    const child = await this.subAgent(AIChatAgentToolChild, childName);
+    const runId = await child.seedOrphanChatTurnRunForTest("req-orphan");
+    const mirrored = this.facetWakeTimeForTest(childName) === null ? 0 : 1;
+    await child.dueTaskForTest(runId);
+    await this.alarm();
+    for (let i = 0; i < 100; i++) {
+      const state = await child.getTaskRunStateForTest(runId);
+      if (state === "completed" || state === "error") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return {
+      mirrored,
+      recoveries: await child.getTurnRecoveriesForTest(),
+      state: await child.getTaskRunStateForTest(runId)
+    };
+  }
+
+  /** Run a child, and say where the child stored its running turn. */
+  async runChildTurnStoresForTest(): Promise<{
+    status: string;
+    stores: Array<{ taskRuns: number; fibers: number }>;
+  }> {
+    const runId = crypto.randomUUID();
+    const result = await this.runChild({ prompt: "where" }, runId);
+    const child = await this.subAgent(AIChatAgentToolChild, runId);
+    return {
+      status: result.status,
+      stores: await child.getTurnStoresForTest()
+    };
+  }
+
   async runChild(
     input: AgentToolInput,
     runId = crypto.randomUUID()
@@ -5315,6 +7779,522 @@ export class AIChatAgentToolParent extends Agent<Env> {
       input,
       inputPreview: input.prompt
     });
+  }
+
+  /**
+   * The parent forwards five chunks of the run's first turn, then its tail
+   * breaks. The recovered turn has a stream of its own, which holds two
+   * chunks when the parent re-attaches and gets two more. Returns the
+   * sequence the parent broadcast each chunk under.
+   */
+  async runChildRecoveredOnAShorterStreamForTest(): Promise<{
+    status: string;
+    sequences: number[];
+  }> {
+    const runId = crypto.randomUUID();
+    const running: AgentToolRunInspection = {
+      runId,
+      status: "running",
+      startedAt: Date.now()
+    };
+    const line = (sequence: number, body: string) =>
+      new TextEncoder().encode(`${JSON.stringify({ sequence, body })}\n`);
+    const chunk = (text: string) =>
+      JSON.stringify({ type: "text-delta", id: "t", delta: text });
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let tails = 0;
+    let done = false;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => running,
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () =>
+        done ? { ...running, status: "completed", summary: "ok" } : running,
+      // The run's current stream: the recovered turn's, two chunks so far.
+      getAgentToolChunks: async () => [
+        { sequence: 0, body: chunk("r0") },
+        { sequence: 1, body: chunk("r1") }
+      ],
+      tailAgentToolRun: async () => {
+        const first = ++tails === 1;
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          // One chunk per read: an errored stream drops what is queued.
+          pull(controller) {
+            if (first) {
+              if (sent < 5) {
+                controller.enqueue(line(sent, chunk(`a${sent}`)));
+                sent++;
+                return;
+              }
+              controller.error(
+                new Error(
+                  "ReadableStream received over RPC disconnected prematurely."
+                )
+              );
+              return;
+            }
+            if (sent < 2) {
+              controller.enqueue(line(2 + sent, chunk(`r${2 + sent}`)));
+              sent++;
+              return;
+            }
+            done = true;
+            controller.close();
+          }
+        });
+      }
+    });
+    this.events = [];
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "recovers on a shorter stream" },
+        inputPreview: "recovers on a shorter stream"
+      });
+      return {
+        status: result.status,
+        sequences: this.events
+          .filter((message) => message.event.kind === "chunk")
+          .map((message) => message.sequence)
+      };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
+   * As {@link runChildRecoveredOnAShorterStreamForTest}, with what a tab
+   * is sent: the frames broadcast while the run went on, and the replay a
+   * tab connecting afterwards gets. The first turn's stream (`s1`) holds
+   * a0..a4; the recovered turn's (`s2`) holds r0, r1 when the parent
+   * re-attaches, r2 and r3 after, and is all the child keeps at the end.
+   */
+  async runChildRecoveredOnANewStreamThenReplayForTest(): Promise<{
+    status: string;
+    runId: string;
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+  }> {
+    const runId = crypto.randomUUID();
+    const line = (sequence: number, body: string) =>
+      new TextEncoder().encode(`${JSON.stringify({ sequence, body })}\n`);
+    const chunk = (text: string) =>
+      JSON.stringify({ type: "text-delta", id: "t", delta: text });
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+      _replayAgentToolRuns(connection: unknown): Promise<void>;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let tails = 0;
+    let done = false;
+    // The first turn's stream broke: the child's turn is recovered into s2.
+    let recovered = false;
+    const inspection = (): AgentToolRunInspection =>
+      ({
+        runId,
+        status: done ? "completed" : "running",
+        startedAt: Date.now(),
+        ...(done ? { summary: "ok" } : {}),
+        streamId: recovered ? "s2" : "s1"
+      }) as AgentToolRunInspection;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => inspection(),
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => inspection(),
+      getAgentToolChunks: async () =>
+        (done ? ["r0", "r1", "r2", "r3"] : ["r0", "r1"]).map(
+          (text, sequence) => ({ sequence, body: chunk(text) })
+        ),
+      tailAgentToolRun: async () => {
+        const first = ++tails === 1;
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (first) {
+              if (sent < 5) {
+                controller.enqueue(line(sent, chunk(`a${sent}`)));
+                sent++;
+                return;
+              }
+              recovered = true;
+              controller.error(
+                new Error(
+                  "ReadableStream received over RPC disconnected prematurely."
+                )
+              );
+              return;
+            }
+            if (sent < 2) {
+              controller.enqueue(line(2 + sent, chunk(`r${2 + sent}`)));
+              sent++;
+              return;
+            }
+            done = true;
+            controller.close();
+          }
+        });
+      }
+    });
+    this.events = [];
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "recovers on a new stream" },
+        inputPreview: "recovers on a new stream"
+      });
+      const live = [...this.events];
+      const replay: AgentToolEventMessage[] = [];
+      await self._replayAgentToolRuns({
+        id: "replay-capture",
+        send(body: string | ArrayBuffer | ArrayBufferView) {
+          if (typeof body !== "string") return;
+          const message = JSON.parse(body) as AgentToolEventMessage;
+          if (message.type === "agent-tool-event") replay.push(message);
+        }
+      });
+      return { status: result.status, runId, live, replay };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
+   * The child's tail breaks right after a PROGRESS frame, in one stream
+   * (`s1` throughout): a0 and a1 are stored at places 0 and 1, the progress
+   * frame took place 2 and is not stored, and the turn goes on with a2 and
+   * a3 at places 3 and 4. Returns what a tab is sent.
+   */
+  async runChildCutAfterAProgressFrameForTest(
+    /** False: the child gives its stream no name, as an adapter may. */
+    named = true
+  ): Promise<{
+    status: string;
+    runId: string;
+    live: AgentToolEventMessage[];
+  }> {
+    const runId = crypto.randomUUID();
+    const line = (sequence: number, body: string) =>
+      new TextEncoder().encode(`${JSON.stringify({ sequence, body })}\n`);
+    const chunk = (text: string) =>
+      JSON.stringify({ type: "text-delta", id: "t", delta: text });
+    const progress = JSON.stringify({
+      type: "data-agent-progress",
+      id: "p1",
+      transient: true,
+      data: { message: "working", at: 1 }
+    });
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let tails = 0;
+    let done = false;
+    const inspection = (): AgentToolRunInspection =>
+      ({
+        runId,
+        status: done ? "completed" : "running",
+        startedAt: Date.now(),
+        ...(done ? { summary: "ok" } : {}),
+        ...(named ? { streamId: "s1" } : {})
+      }) as AgentToolRunInspection;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => inspection(),
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => inspection(),
+      // The store: the progress frame's place (2) is not in it.
+      getAgentToolChunks: async () =>
+        (done
+          ? [
+              [0, "a0"],
+              [1, "a1"],
+              [3, "a2"],
+              [4, "a3"]
+            ]
+          : [
+              [0, "a0"],
+              [1, "a1"]
+            ]
+        ).map(([sequence, text]) => ({
+          sequence: sequence as number,
+          body: chunk(text as string)
+        })),
+      tailAgentToolRun: async () => {
+        const first = ++tails === 1;
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (first) {
+              if (sent < 2) {
+                controller.enqueue(line(sent, chunk(`a${sent}`)));
+                sent++;
+                return;
+              }
+              if (sent === 2) {
+                controller.enqueue(line(2, progress));
+                sent++;
+                return;
+              }
+              controller.error(
+                new Error(
+                  "ReadableStream received over RPC disconnected prematurely."
+                )
+              );
+              return;
+            }
+            if (sent < 2) {
+              controller.enqueue(line(3 + sent, chunk(`a${2 + sent}`)));
+              sent++;
+              return;
+            }
+            done = true;
+            controller.close();
+          }
+        });
+      }
+    });
+    this.events = [];
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "cut after a progress frame" },
+        inputPreview: "cut after a progress frame"
+      });
+      return { status: result.status, runId, live: [...this.events] };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
+   * The child never closes the parent's tail and never sends anything
+   * through it. Its run is over by the second time the parent asks.
+   */
+  async runChildWhoseTailNeverClosesForTest(): Promise<{
+    status: string;
+    inspections: number;
+    parentRow: string | null;
+  }> {
+    const runId = crypto.randomUUID();
+    const running: AgentToolRunInspection = {
+      runId,
+      status: "running",
+      startedAt: Date.now()
+    };
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+    };
+    const { _resolvedOptions: options } = this as unknown as {
+      _resolvedOptions: { agentToolReattachNoProgressTimeoutMs: number };
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    const budget = options.agentToolReattachNoProgressTimeoutMs;
+    let inspections = 0;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => running,
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () =>
+        ++inspections < 2
+          ? running
+          : { ...running, status: "aborted", error: "stopped on the child" },
+      getAgentToolChunks: async () => [],
+      tailAgentToolRun: async () => new ReadableStream({})
+    });
+    options.agentToolReattachNoProgressTimeoutMs = 50;
+    try {
+      const result = await Promise.race([
+        this.runAgentTool(AIChatAgentToolChild, {
+          runId,
+          parentToolCallId: "test-tool-call",
+          input: { prompt: "never closes" },
+          inputPreview: "never closes"
+        }),
+        new Promise<{ status: string }>((resolve) =>
+          setTimeout(() => resolve({ status: "still waiting" }), 3000)
+        )
+      ]);
+      return {
+        status: result.status,
+        inspections,
+        parentRow: this.getParentAgentToolStatusForTest(runId)
+      };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+      options.agentToolReattachNoProgressTimeoutMs = budget;
+    }
+  }
+
+  /**
+   * The parent's tail breaks and the child keeps reporting the run as
+   * running without ever producing anything: the parent's no-progress
+   * budget runs out.
+   */
+  async runChildThatNeverRecoversForTest(): Promise<{
+    status: string;
+    reason?: string;
+    childStillRunning?: boolean;
+    parentRow: string | null;
+  }> {
+    const runId = crypto.randomUUID();
+    const running: AgentToolRunInspection = {
+      runId,
+      status: "running",
+      startedAt: Date.now()
+    };
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+    };
+    const { _resolvedOptions: options } = this as unknown as {
+      _resolvedOptions: { agentToolReattachNoProgressTimeoutMs: number };
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    const budget = options.agentToolReattachNoProgressTimeoutMs;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => running,
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => running,
+      getAgentToolChunks: async () => [],
+      tailAgentToolRun: async () => {
+        throw new Error(
+          "ReadableStream received over RPC disconnected prematurely."
+        );
+      }
+    });
+    options.agentToolReattachNoProgressTimeoutMs = 50;
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "never recovers" },
+        inputPreview: "never recovers"
+      });
+      return {
+        status: result.status,
+        reason: result.reason,
+        childStillRunning: result.childStillRunning,
+        parentRow: this.getParentAgentToolStatusForTest(runId)
+      };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+      options.agentToolReattachNoProgressTimeoutMs = budget;
+    }
+  }
+
+  /**
+   * The child's isolate goes away under the `startAgentToolRun` call, so
+   * the call fails. With `childHasRun`, the child had inserted the run
+   * before it went and finishes it afterwards. Without, it never heard of
+   * the run.
+   */
+  async runChildWhoseStartCallFailsForTest(childHasRun: boolean): Promise<{
+    result: { status: string; error?: string } | { threw: string };
+    parentRow: string | null;
+  }> {
+    const runId = crypto.randomUUID();
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let inspections = 0;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => {
+        throw new Error("test: forced reset");
+      },
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => {
+        if (!childHasRun) return null;
+        return {
+          runId,
+          status: ++inspections < 2 ? "running" : "completed",
+          summary: "done after all",
+          startedAt: 1
+        };
+      },
+      getAgentToolChunks: async () => [],
+      tailAgentToolRun: async () =>
+        new ReadableStream<Uint8Array>({
+          start: (controller) => controller.close()
+        })
+    });
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "start call fails" },
+        inputPreview: "start call fails"
+      }).then(
+        (value) => ({ status: value.status, error: value.error }),
+        (error) => ({
+          threw: error instanceof Error ? error.message : String(error)
+        })
+      );
+      return { result, parentRow: this.getParentAgentToolStatusForTest(runId) };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
+   * The child's isolate resets while the parent waits on its run. Returns
+   * what the parent's `runAgentTool` handed back and what the child's row
+   * says once its chat recovery has finished the turn.
+   */
+  async runChildThroughResetForTest(): Promise<{
+    result: { status: string; error?: string };
+    parentRow: string | null;
+    child: { status: string; error?: string } | null;
+  }> {
+    const runId = crypto.randomUUID();
+    const running = this.runAgentTool(AIChatAgentToolChild, {
+      runId,
+      parentToolCallId: "test-tool-call",
+      input: { prompt: "work through a reset", chunkDelayMs: 100 },
+      inputPreview: "work through a reset"
+    });
+    const child = await this.subAgent(AIChatAgentToolChild, runId);
+    // Reset once the run's reply is streaming: a turn that had not
+    // started cannot be recovered.
+    const streaming = Date.now() + 5000;
+    while (
+      (await child.getAgentToolChunks(runId)).length === 0 &&
+      Date.now() < streaming
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await child.resetIsolateForTest().catch(() => {});
+    const result = await running;
+    const deadline = Date.now() + 10_000;
+    let inspection: { status: string; error?: string } | null = null;
+    while (Date.now() < deadline) {
+      const fresh = await this.subAgent(AIChatAgentToolChild, runId);
+      inspection = await fresh.inspectAgentToolRun(runId);
+      if (
+        inspection &&
+        inspection.status !== "running" &&
+        inspection.status !== "starting"
+      ) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return {
+      result: { status: result.status, error: result.error },
+      parentRow: this.getParentAgentToolStatusForTest(runId),
+      child: inspection
+        ? { status: inspection.status, error: inspection.error }
+        : null
+    };
+  }
+
+  /** Release the tool child's reply if its injection never landed. */
+  async releaseChildInjectionHoldForTest(runId: string): Promise<void> {
+    const child = await this.subAgent(AIChatAgentToolChild, runId);
+    await child.releaseInjectionHoldForTest();
   }
 
   /**
@@ -5347,6 +8327,14 @@ export class AIChatAgentToolParent extends Agent<Env> {
    * live-forwarding handoff (they have no stored chunk_index, so the in-memory
    * live sequence counter is load-bearing for forwarding them).
    */
+  /** The types of the chunks a child's finished run hands a later reader. */
+  async childStoredChunkTypesForTest(runId: string): Promise<string[]> {
+    const child = await this.subAgent(AIChatAgentToolChild, runId);
+    return (await child.getAgentToolChunks(runId)).map(
+      (chunk) => (JSON.parse(chunk.body) as { type: string }).type
+    );
+  }
+
   async runChildWithProgressInjectionForTest(
     input: AgentToolInput,
     progressBody: string,
@@ -5364,99 +8352,6 @@ export class AIChatAgentToolParent extends Agent<Env> {
       inputPreview: input.prompt
     });
     return { result, events: this.events };
-  }
-
-  /**
-   * Drive the child's post-restart cold-counter realign probe (Devin review on
-   * #1827). Routed through `subAgent` so the child runs in its SQL-enabled DO.
-   */
-  async coldCounterChildReattachForTest(afterSequence?: number): Promise<{
-    drained: number[];
-    liveSequenceAfterDrain: number | undefined;
-    postRestart: { sequence: number; body: string } | null;
-  }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.coldCounterReattachForwardsForTest(afterSequence);
-  }
-
-  async progressDuringChildDrainForTest(): Promise<string[]> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.progressDuringDrainForTest();
-  }
-
-  async skippedChunkChildReattachForTest(): Promise<
-    Array<{ sequence: number; delta?: string; unstored: boolean }>
-  > {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.skippedChunkReattachForTest();
-  }
-
-  async broadcastDuringChildInspectionForTest(): Promise<{
-    drained: number[];
-    postRestart: { sequence: number; body: string } | null;
-  }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.broadcastDuringInspectionForTest();
-  }
-
-  async inspectStaleChildRunReadOnlyForTest(): Promise<{
-    reported: string | undefined;
-    stored: string | undefined;
-  }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.inspectStaleRunReadOnlyForTest();
-  }
-
-  async reconcileEvictedErroredChildForTest(): Promise<{
-    before: string | null;
-    assistantText: string;
-    inspection: AgentToolRunInspection | null;
-  }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.reconcileEvictedErroredRunForTest();
-  }
-
-  async terminalOnlyChildAfterRecoveredTurnForTest(): Promise<{
-    afterRebind: boolean;
-    afterClose: boolean;
-  }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.terminalOnlyRunAfterRecoveredTurnForTest();
-  }
-
-  /**
-   * Drive the cancelled-tailer-starves-siblings probe (Devin review on #1827).
-   * Routed through `subAgent` so the child runs in its SQL-enabled DO.
-   */
-  async cancelledTailerStarvationChildForTest(): Promise<{
-    siblingBodyAfterCancel: string | null;
-  }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.cancelledTailerStarvationForTest();
   }
 
   async runChildWithDelayedAbort(
@@ -5485,10 +8380,6 @@ export class AIChatAgentToolParent extends Agent<Env> {
 
   getEventsForTest(): AgentToolEventMessage[] {
     return this.events;
-  }
-
-  getFinishesForTest(): AgentToolFinishForTest[] {
-    return this.finishes;
   }
 
   /**
@@ -5521,31 +8412,35 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 
   /**
-   * #1575: read the child's live request-id cache size after a run, to assert
-   * negatively-cached entries for unrelated turns were swept on completion.
-   */
-  async childAgentToolRunsMapSizeForTest(runId: string): Promise<number> {
-    const child = await this.subAgent(AIChatAgentToolChild, runId);
-    return child.agentToolRunsByRequestIdSizeForTest();
-  }
-
-  /**
-   * #1575: resolve a run via the child's request-id SQL fallback after the
-   * in-memory map is cleared (post-restart attribution).
-   */
-  async childResolveAfterRestartForTest(
-    runId: string,
-    requestId: string
-  ): Promise<{ running: string | null; unknown: string | null }> {
-    const child = await this.subAgent(AIChatAgentToolChild, runId);
-    return child.resolveAgentToolRunAfterRestartForTest(runId, requestId);
-  }
-
-  /**
    * #1575: start a child run directly — no tailer/forwarder is ever
    * attached — and wait for its terminal inspection. Terminal status must
    * come from the child turn's own result, not from tailing side effects.
    */
+  /**
+   * Three runs on one child, started together: a slow one, one whose input
+   * asks for a stream error, and a third. Returns the second run's outcome.
+   */
+  async startThreeChildRunsForTest(): Promise<AgentToolRunInspection> {
+    const child = await this.subAgent(
+      AIChatAgentToolChild,
+      crypto.randomUUID()
+    );
+    const errorRunId = crypto.randomUUID();
+    await child.startAgentToolRun(
+      { prompt: "first", delayMs: 200 },
+      { runId: crypto.randomUUID() }
+    );
+    await child.startAgentToolRun(
+      { prompt: "second", streamError: "boom" },
+      { runId: errorRunId }
+    );
+    await child.startAgentToolRun(
+      { prompt: "third" },
+      { runId: crypto.randomUUID() }
+    );
+    return this.waitForTerminalInspectionForTest(child, errorRunId);
+  }
+
   async startChildWithoutTailForTest(
     input: AgentToolInput,
     runId = crypto.randomUUID()
@@ -5562,6 +8457,8 @@ export class AIChatAgentToolParent extends Agent<Env> {
     startedAt: number,
     status: "starting" | "running" = "running"
   ): void {
+    ensureReleasedAgentToolTable(this.ctx.storage.sql);
+
     this.sql`
       INSERT INTO cf_agent_tool_runs (
         run_id, parent_tool_call_id, agent_type, input_preview,
@@ -5612,44 +8509,31 @@ export class AIChatAgentToolParent extends Agent<Env> {
     return this.waitForTerminalInspectionForTest(child, runId);
   }
 
+  /**
+   * What a restart does with the parent rows a released version left: carry
+   * them into their tasks (startup), then run the interrupted attempts (here
+   * at once, instead of from their wake) and wait for each to settle.
+   * `options` stand in for the agent's re-attach budget meanwhile.
+   */
   private async reconcileAgentToolRunsForTest(options?: {
-    deferFinishHooks?: boolean;
-    childInspectionTimeoutMs?: number;
     reattachTimeoutMs?: number;
-  }): Promise<Array<() => Promise<void>>> {
-    return (
-      this as unknown as {
-        _reconcileAgentToolRuns(options?: {
-          deferFinishHooks?: boolean;
-          childInspectionTimeoutMs?: number;
-          reattachTimeoutMs?: number;
-        }): Promise<Array<() => Promise<void>>>;
-      }
-    )._reconcileAgentToolRuns(options);
-  }
-
-  private async scheduleAgentToolRunRecoveryForTest(options?: {
-    childInspectionTimeoutMs?: number;
+    afterStartup?: () => void;
   }): Promise<void> {
-    await (
-      this as unknown as {
-        _scheduleAgentToolRunRecovery(options?: {
-          childInspectionTimeoutMs?: number;
-        }): Promise<void>;
-      }
-    )._scheduleAgentToolRunRecovery(options);
-  }
-
-  private async runDeferredAgentToolFinishHooksForTest(
-    hooks: Array<() => Promise<void>>
-  ): Promise<void> {
-    await (
-      this as unknown as {
-        _runDeferredAgentToolFinishHooks(
-          hooks: Array<() => Promise<void>>
-        ): Promise<void>;
-      }
-    )._runDeferredAgentToolFinishHooks(hooks);
+    const self = this as unknown as {
+      _resolvedOptions: { agentToolReattachNoProgressTimeoutMs: number };
+    };
+    const before = self._resolvedOptions.agentToolReattachNoProgressTimeoutMs;
+    if (options?.reattachTimeoutMs !== undefined) {
+      self._resolvedOptions.agentToolReattachNoProgressTimeoutMs =
+        options.reattachTimeoutMs;
+    }
+    try {
+      await migrateReleasedAgentToolRunsForTest(this);
+      options?.afterStartup?.();
+      await runAgentToolChecksForTest(this);
+    } finally {
+      self._resolvedOptions.agentToolReattachNoProgressTimeoutMs = before;
+    }
   }
 
   async reconcileCompletedChildForTest(
@@ -5787,7 +8671,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
     this.events = [];
     this.finishes = [];
     const startedAt = Date.now();
-    await this.reconcileAgentToolRunsForTest({ childInspectionTimeoutMs: 10 });
+    await this.reconcileAgentToolRunsForTest();
     return {
       events: this.events,
       finishes: this.finishes,
@@ -5812,9 +8696,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
 
     this.events = [];
     this.finishes = [];
-    await this.scheduleAgentToolRunRecoveryForTest({
-      childInspectionTimeoutMs: 10
-    });
+    await this.reconcileAgentToolRunsForTest();
     return {
       events: this.events,
       finishes: this.finishes,
@@ -5838,12 +8720,8 @@ export class AIChatAgentToolParent extends Agent<Env> {
 
     this.events = [];
     this.finishes = [];
-    const first = this.scheduleAgentToolRunRecoveryForTest({
-      childInspectionTimeoutMs: 10
-    });
-    const second = this.scheduleAgentToolRunRecoveryForTest({
-      childInspectionTimeoutMs: 10
-    });
+    const first = this.reconcileAgentToolRunsForTest();
+    const second = this.reconcileAgentToolRunsForTest();
     await Promise.all([first, second]);
     return {
       events: this.events,
@@ -5853,10 +8731,13 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 
   getParentAgentToolStatusForTest(runId: string): string | null {
-    const rows = this.sql<{ status: string }>`
-      SELECT status FROM cf_agent_tool_runs WHERE run_id = ${runId} LIMIT 1
-    `;
-    return rows[0]?.status ?? null;
+    return (
+      (
+        agentToolsOf(this) as {
+          _readAgentToolRun(runId: string): { status: string } | null;
+        }
+      )._readAgentToolRun(runId)?.status ?? null
+    );
   }
 
   async reconcileCompletedChildWithDeferredFinishForTest(
@@ -5873,12 +8754,14 @@ export class AIChatAgentToolParent extends Agent<Env> {
     this.finishes = [];
     this.lifecycleOrder = [];
 
-    const hooks = await this.reconcileAgentToolRunsForTest({
-      deferFinishHooks: true
+    // The recovered attempt runs from its wake, after startup.
+    let finishesBeforeDrain = -1;
+    await this.reconcileAgentToolRunsForTest({
+      afterStartup: () => {
+        finishesBeforeDrain = this.finishes.length;
+        this.lifecycleOrder.push("after-on-start");
+      }
     });
-    const finishesBeforeDrain = this.finishes.length;
-    this.lifecycleOrder.push("after-on-start");
-    await this.runDeferredAgentToolFinishHooksForTest(hooks);
 
     return {
       events: this.events,
@@ -5894,31 +8777,31 @@ export class AIChatAgentToolParent extends Agent<Env> {
   ): Promise<{
     events: AgentToolEventMessage[];
     finishes: AgentToolFinishForTest[];
-    deferredHookCount: number;
     lifecycleOrder: string[];
+    statusAfterFailedStart: string | null;
+    finishesAfterFailedStart: number;
   }> {
     await this.prepareCompletedChildForRecoveryTest(input, runId);
     this.events = [];
     this.finishes = [];
     this.lifecycleOrder = [];
 
-    const hooks = await this.reconcileAgentToolRunsForTest({
-      deferFinishHooks: true
-    });
-
-    try {
-      this.lifecycleOrder.push("on-start-error");
-      throw new Error("test startup failure");
-    } catch {
-      // Mirrors the Agent startup contract: recovered finish hooks are only
-      // drained after successful user startup.
-    }
+    // Startup carried the row into its task, then the user's onStart
+    // threw. The job driver dispatches no job of an object whose start
+    // failed, so the run's wake does not run: nothing settles, no hook.
+    await migrateReleasedAgentToolRunsForTest(this);
+    this.lifecycleOrder.push("on-start-error");
+    const statusAfterFailedStart = this.getParentAgentToolStatusForTest(runId);
+    const finishesAfterFailedStart = this.finishes.length;
+    // The next start that succeeds runs the wake.
+    await this.reconcileAgentToolRunsForTest();
 
     return {
       events: this.events,
       finishes: this.finishes,
-      deferredHookCount: hooks.length,
-      lifecycleOrder: this.lifecycleOrder
+      lifecycleOrder: this.lifecycleOrder,
+      statusAfterFailedStart,
+      finishesAfterFailedStart
     };
   }
 
@@ -5940,11 +8823,11 @@ export class AIChatAgentToolParent extends Agent<Env> {
       replay?: true,
       connection?: unknown
     ) => Promise<number>;
-    const self = this as unknown as {
+    const self = agentToolsOf(this) as {
       _broadcastAgentToolStoredChunksFromAdapter: BroadcastStoredChunksFromAdapter;
     };
     const original = self._broadcastAgentToolStoredChunksFromAdapter.bind(
-      this
+      self
     ) as BroadcastStoredChunksFromAdapter;
     self._broadcastAgentToolStoredChunksFromAdapter = async () => {
       throw new Error("test replay failure");
@@ -5977,10 +8860,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
     this.finishes = [];
     this.lifecycleOrder = [];
     this.finishRunIdsToThrow = new Set([firstRunId]);
-    const hooks = await this.reconcileAgentToolRunsForTest({
-      deferFinishHooks: true
-    });
-    await this.runDeferredAgentToolFinishHooksForTest(hooks);
+    await this.reconcileAgentToolRunsForTest();
     this.finishRunIdsToThrow.clear();
 
     return { finishes: this.finishes, lifecycleOrder: this.lifecycleOrder };
@@ -6014,33 +8894,38 @@ export class AIChatAgentToolParent extends Agent<Env> {
     return child.inspectAgentToolRun(runId);
   }
 
-  // P1/P4 (#1630): the child-side seams must run on the child AS A FACET of this
-  // parent (its `cf_agent_tool_child_runs` table only has SQL when created via
-  // `subAgent`, not when addressed standalone), so route through the parent.
-  async childReconcileStaleRunViaRecoveryForTest(
-    path: "continue" | "retry",
-    withAssistantTurn: boolean
-  ): Promise<{ before: string | null; after: string | null }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.reconcileStaleChildRunViaRecoveryForTest(
-      path,
-      withAssistantTurn
-    );
+  private async _freshChildForTest() {
+    return this.subAgent(AIChatAgentToolChild, crypto.randomUUID());
   }
 
-  async childCancelAgentToolRunAbortsRecoveryForTest(): Promise<{
-    abortedBefore: boolean;
-    abortedAfter: boolean;
-    childStatus: string | null;
-  }> {
-    const child = await this.subAgent(
-      AIChatAgentToolChild,
-      crypto.randomUUID()
-    );
-    return child.cancelAgentToolRunAbortsRecoveryForTest();
+  async childRunWithDateInputForTest() {
+    return (await this._freshChildForTest()).runWithDateInputForTest();
+  }
+
+  async childRunWithCircularOutputForTest() {
+    return (await this._freshChildForTest()).runWithCircularOutputForTest();
+  }
+
+  async childResetWhileRunStreamsForTest() {
+    return (await this._freshChildForTest()).resetWhileRunStreamsForTest();
+  }
+
+  async childCancelQueuedRunForTest(thenReset: boolean) {
+    return (await this._freshChildForTest()).cancelQueuedRunForTest(thenReset);
+  }
+
+  async childCancelFinishedRunForTest() {
+    return (await this._freshChildForTest()).cancelFinishedRunForTest();
+  }
+
+  async childSignalCancelsQueuedRunForTest() {
+    return (await this._freshChildForTest()).signalCancelsQueuedRunForTest();
+  }
+
+  async childQueuedRunsKeepTheirOwnBodyForTest() {
+    return (
+      await this._freshChildForTest()
+    ).queuedRunsKeepTheirOwnBodyForTest();
   }
 
   async runChildWithTrackedAbortListener(
@@ -6103,7 +8988,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
     controller.abort("already aborted");
 
     await (
-      this as unknown as { _forwardAgentToolStream: ForwardAgentToolStream }
+      agentToolsOf(this) as { _forwardAgentToolStream: ForwardAgentToolStream }
     )._forwardAgentToolStream(
       stream,
       "test-tool-call",
@@ -6146,7 +9031,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
     });
 
     await (
-      this as unknown as { _forwardAgentToolStream: ForwardAgentToolStream }
+      agentToolsOf(this) as { _forwardAgentToolStream: ForwardAgentToolStream }
     )._forwardAgentToolStream(
       stream as unknown as ReadableStream<AgentToolStoredChunk>,
       "test-tool-call",
@@ -6155,6 +9040,78 @@ export class AIChatAgentToolParent extends Agent<Env> {
     );
 
     return this.events;
+  }
+}
+
+/** Who a `ReadonlyTurnAgent` turn ran for, and whether it could write state. */
+export type ReadonlyTurnSeen = { caller: string | null; setState: string };
+
+/**
+ * Viewers (`?role=viewer`) are readonly, and each member carries who it is
+ * in its connection state. A turn waits until the test lets it go, then
+ * tries to write state.
+ */
+export class ReadonlyTurnAgent extends AIChatAgent<
+  Env,
+  { lastActor: string | null }
+> {
+  initialState = { lastActor: null };
+
+  private _gates = new Map<string, TestGate>();
+  private _seen: Record<string, ReadonlyTurnSeen> = {};
+
+  shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  onConnect(connection: Connection, ctx: { request: Request }) {
+    const url = new URL(ctx.request.url);
+    connection.setState({
+      caller: `${url.searchParams.get("user")}:${url.searchParams.get("role")}`
+    });
+  }
+
+  private _gate(requestId: string): TestGate {
+    let gate = this._gates.get(requestId);
+    if (!gate) this._gates.set(requestId, (gate = new TestGate()));
+    return gate;
+  }
+
+  async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
+    const requestId = options?.requestId ?? "";
+    await this._gate(requestId).pass();
+    const state = getCurrentAgent().connection?.state as
+      | { caller: string }
+      | null
+      | undefined;
+    const caller = state?.caller ?? null;
+    let setState = "ok";
+    try {
+      this.setState({ lastActor: caller });
+    } catch (error) {
+      setState = `blocked: ${(error as Error).message}`;
+    }
+    this._seen[requestId] = { caller, setState };
+    return new Response("done");
+  }
+
+  turnReachedForTest(requestId: string): boolean {
+    return this._gates.get(requestId)?.reached ?? false;
+  }
+
+  releaseTurnForTest(requestId: string): void {
+    this._gate(requestId).release();
+  }
+
+  seenForTest(requestId: string): ReadonlyTurnSeen | undefined {
+    return this._seen[requestId];
+  }
+
+  connectionCountForTest(): number {
+    return [...this.getConnections()].length;
   }
 }
 
@@ -6180,3 +9137,157 @@ export default {
     // Bring this in when we write tests for the complete email handler flow
   }
 };
+
+/** One answer of `ToolHistoryAgent`'s model: text, or one tool call. */
+export type ToolHistoryStep =
+  | { text: string }
+  | { call: { toolName: string; toolCallId: string; target: string } };
+
+/**
+ * A chat whose model answers from a script (text by default), with two
+ * server tools the model calls only when the script says so: `runAction`
+ * runs as soon as it is called, and `guardedAction` asks for approval
+ * first. `askTab` is a client tool: the tab gives its result. A tool that
+ * runs without a scripted call was called by something other than the
+ * model.
+ */
+export class ToolHistoryAgent extends AIChatAgent<Env> {
+  private _runs: string[] = [];
+  private _script: ToolHistoryStep[] = [];
+  private _prompts: string[] = [];
+  private _runGate: TestGate | null = null;
+  private readonly _handledMessageTypes = recordHandledMessages(this);
+
+  handledMessageCountForTest(type: string): number {
+    return this._handledMessageTypes.filter((handled) => handled === type)
+      .length;
+  }
+
+  async onChatMessage() {
+    const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+    const script = this._script;
+    const prompts = this._prompts;
+    const scripted = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "scripted",
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      async doStream(options: { prompt: unknown }) {
+        prompts.push(JSON.stringify(options.prompt));
+        const step = script.shift() ?? { text: "ok" };
+        const chunks =
+          "text" in step
+            ? [
+                { type: "text-start", id: "t" },
+                { type: "text-delta", id: "t", delta: step.text },
+                { type: "text-end", id: "t" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage
+                }
+              ]
+            : [
+                {
+                  type: "tool-call",
+                  toolCallId: step.call.toolCallId,
+                  toolName: step.call.toolName,
+                  input: JSON.stringify({ target: step.call.target })
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                  usage
+                }
+              ];
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            }
+          })
+        };
+      }
+    };
+    const input = jsonSchema<{ target: string }>({
+      type: "object",
+      properties: { target: { type: "string" } },
+      required: ["target"]
+    });
+    const result = streamText({
+      model: scripted as unknown as LanguageModel,
+      messages: await convertToModelMessages(this.messages),
+      tools: {
+        runAction: tool({
+          inputSchema: input,
+          execute: async ({ target }) => {
+            await this._runGate?.pass();
+            this._runs.push(`runAction:${target}`);
+            return { done: target };
+          }
+        }),
+        guardedAction: tool({
+          inputSchema: input,
+          needsApproval: true,
+          execute: async ({ target }) => {
+            this._runs.push(`guardedAction:${target}`);
+            return { done: target };
+          }
+        }),
+        askTab: tool({ inputSchema: input })
+      }
+    });
+    return result.toUIMessageStreamResponse();
+  }
+
+  /** The model's next answers, in order; text "ok" once they run out. */
+  setScriptForTest(steps: ToolHistoryStep[]): void {
+    this._script.push(...steps);
+  }
+
+  /** What the model was given, one prompt (as JSON) per call. */
+  promptsForTest(): string[] {
+    return this._prompts;
+  }
+
+  /** Hold the next `runAction` run until released. */
+  holdRunActionForTest(): void {
+    this._runGate = new TestGate();
+  }
+
+  isRunActionHeldForTest(): boolean {
+    return this._runGate?.reached ?? false;
+  }
+
+  releaseRunActionForTest(): void {
+    this._runGate?.release();
+    this._runGate = null;
+  }
+
+  /** The server tools that ran, with their input. */
+  runsForTest(): string[] {
+    return this._runs;
+  }
+
+  /** The agent's own list of the chat (its window, if the chat is longer). */
+  messagesForTest(): ChatMessage[] {
+    return this.messages;
+  }
+
+  setMaxPersistedMessagesForTest(max: number): void {
+    this.maxPersistedMessages = max;
+  }
+
+  setHydrationByteBudgetForTest(bytes: number): void {
+    this.hydrationByteBudget = bytes;
+  }
+
+  waitUntilStableForTest(): Promise<boolean> {
+    return this.waitUntilStable({ timeout: 5000 });
+  }
+}

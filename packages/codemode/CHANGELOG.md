@@ -1,5 +1,48 @@
 # @cloudflare/codemode
 
+## 0.5.11
+
+`DynamicWorkerExecutor` can now cap a sandbox's CPU time and subrequests: `new DynamicWorkerExecutor({ loader, limits: { cpuMs, subRequests } })`. Unlike `timeout`, `cpuMs` also stops code that never yields, such as `while (true) {}`. A run or tool call that throws an empty error message is now reported as failed. There's nothing you need to change. This is `@cloudflare/codemode`, not Pi's code mode.
+
+### Patch Changes
+
+- [#3524](https://github.com/cloudflare/agents/pull/3524) [`c2b6fb0`](https://github.com/cloudflare/agents/commit/c2b6fb04f7fc6ed0c3394e728f64d249970af54a) Thanks [@github-actions](https://github.com/apps/github-actions)! - Add an optional `limits` option (`cpuMs`, `subRequests`) to `DynamicWorkerExecutor`, passed to `loader.load()` so callers can cap sandbox CPU time and subrequests.
+
+- [#4092](https://github.com/cloudflare/agents/pull/4092) [`810e04a`](https://github.com/cloudflare/agents/commit/810e04ab5377b4ae30e773ebdb654d7fc5dac389) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix Code Mode treating a run or tool call that throws an empty error message as successful; an `Error` with no message is now reported by its name.
+
+## 0.5.10
+
+### Patch Changes
+
+- [#4093](https://github.com/cloudflare/agents/pull/4093) [`b3a375a`](https://github.com/cloudflare/agents/commit/b3a375ab6553e0c2e4fbb05027bafc57e0518d70) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `DynamicWorkerExecutor` failing on the first call to a provider named `result`.
+
+## 0.5.9
+
+### Patch Changes
+
+- [#2898](https://github.com/cloudflare/agents/pull/2898) [`8196f50`](https://github.com/cloudflare/agents/commit/8196f50e7e6ce9876b708503aa4a2835fa9d8865) Thanks [@github-actions](https://github.com/apps/github-actions)! - `DynamicWorkerExecutor` now reports an error when sandbox code throws a non-Error value (string, object, `null`, `undefined`) instead of returning `error: undefined` or rejecting, and rejects provider and connector names that shadow globals its harness uses (such as `String`, `Object`, `Proxy` and `JSON`).
+
+## 0.5.8
+
+### Patch Changes
+
+- [#4063](https://github.com/cloudflare/agents/pull/4063) [`3fae621`](https://github.com/cloudflare/agents/commit/3fae621177fdedaf94777f5e2c207686c5a43034) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `truncateResponse()` and `truncateResult()` splitting UTF-16 surrogate pairs when truncating.
+
+- [#4062](https://github.com/cloudflare/agents/pull/4062) [`9417e1e`](https://github.com/cloudflare/agents/commit/9417e1ed523cdb7bac7308ad7d8068a12f91a783) Thanks [@github-actions](https://github.com/apps/github-actions)! - Fix `normalizeCode()` retaining trailing semicolons and comments on arrow function expressions, which produced invalid code when wrapped as `(code)()`.
+
+## 0.5.7
+
+### Patch Changes
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - - `codeMcpServer` no longer throws on Workers when an upstream tool declares an `outputSchema`.
+  - Types generated from JSON Schema group unions correctly, and a `type` list such as `["array", "null"]` keeps its `items`.
+
+## 0.5.6
+
+### Patch Changes
+
+- [#2766](https://github.com/cloudflare/agents/pull/2766) [`b372289`](https://github.com/cloudflare/agents/commit/b372289fdee424366b6bd8a8ae9923afb3ac803f) Thanks [@github-actions](https://github.com/apps/github-actions)! - Allow `@tanstack/ai` 1.x in the optional peer dependency ranges, and type the TanStack AI tools so they compile against both 0.x and 1.x. See [TanStack AI](https://github.com/cloudflare/agents/blob/main/packages/codemode/README.md#tanstack-ai).
+
 ## 0.5.5
 
 ### Patch Changes

@@ -61,8 +61,8 @@ export {
  *
  * Setup checklist:
  *
- * - `"browser": { "binding": "BROWSER" }` in wrangler.jsonc
- * - `"worker_loaders": [{ "binding": "LOADER" }]` in wrangler.jsonc
+ * - `BROWSER: bindings.browser()` in cloudflare.config.ts
+ * - `LOADER: bindings.workerLoader()` in cloudflare.config.ts
  * - export the runtime class from your worker entry:
  *   `export { CodemodeRuntime } from "@cloudflare/codemode"`
  *   (the `@cloudflare/codemode/vite` plugin does this automatically)
@@ -78,7 +78,7 @@ export {
  *
  * export class MyAgent extends Think<Env> {
  *   getModel() {
- *     return createWorkersAI({ binding: this.env.AI })("@cf/moonshotai/kimi-k2.7-code");
+ *     return createWorkersAI({ binding: this.env.AI })("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
  *   }
  *
  *   getTools() {

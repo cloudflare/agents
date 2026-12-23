@@ -1,7 +1,7 @@
 /**
  * Tests for the Executor interface contract and DynamicWorkerExecutor.
  *
- * Uses vitest-pool-workers — tests run inside a real Workers runtime
+ * Uses the Vitest plugin — tests run inside a real Workers runtime
  * with a real WorkerLoader binding, no mocks needed.
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
@@ -58,6 +58,18 @@ describe("ToolDispatcher", () => {
     expect(data.error).toBe("something broke");
   });
 
+  it("should report the error name when a tool throws an empty message", async () => {
+    const dispatcher = new ToolDispatcher({
+      broken: async () => {
+        throw new Error("");
+      }
+    });
+
+    const data = JSON.parse(await dispatcher.call("broken", "{}"));
+
+    expect(data.error).toBe("Error");
+  });
+
   it("should dispatch omitted args as no arguments", async () => {
     const noArgs = vi.fn(async (...args: unknown[]) => args);
     const fns: ToolFns = { noArgs };
@@ -86,6 +98,73 @@ describe("ToolDispatcher", () => {
 });
 
 describe("DynamicWorkerExecutor", () => {
+  it("should report an error thrown with an empty message", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const failed = await executor.execute(
+      'async () => { throw new Error(""); }',
+      [codemodeProvider({})]
+    );
+    expect(failed.error).toBe("Error");
+    const ok = await executor.execute("async () => { return undefined; }", [
+      codemodeProvider({})
+    ]);
+    expect(ok.error).toBeUndefined();
+  });
+
+  it("should report an empty string thrown by code", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const result = await executor.execute('async () => { throw ""; }', [
+      codemodeProvider({})
+    ]);
+    expect(result.error).toBe("");
+  });
+
+  it("should fail the run when a tool throws an empty message", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    for (const thrown of [new Error(""), ""]) {
+      const result = await executor.execute(
+        'async () => { const v = await codemode.boom({}); return { got: v === undefined ? "undefined" : v }; }',
+        [
+          codemodeProvider({
+            boom: async () => {
+              throw thrown;
+            }
+          })
+        ]
+      );
+      expect(result.result).toBeUndefined();
+      expect(result.error).toBe("Error");
+    }
+  });
+
+  it("should support a provider named result", async () => {
+    const echo = vi.fn(async (...args: unknown[]) => {
+      return (args[0] as { msg: string }).msg;
+    });
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const result = await executor.execute(
+      'async () => result.echo({ msg: "hello" })',
+      [{ name: "result", fns: { echo } }]
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.result).toBe("hello");
+    expect(echo).toHaveBeenCalledTimes(1);
+  });
+
+  it("should support a provider named __result", async () => {
+    const echo = vi.fn(async (...args: unknown[]) => {
+      return (args[0] as { msg: string }).msg;
+    });
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const result = await executor.execute(
+      'async () => __result.echo({ msg: "hello" })',
+      [{ name: "__result", fns: { echo } }]
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.result).toBe("hello");
+    expect(echo).toHaveBeenCalledTimes(1);
+  });
+
   it("should execute simple code that returns a value", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
 
@@ -243,12 +322,41 @@ describe("DynamicWorkerExecutor", () => {
   it("should return a clear error for provider names that shadow harness globals", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
 
-    for (const name of ["Promise", "setTimeout", "Error", "console"]) {
+    for (const name of [
+      "Promise",
+      "setTimeout",
+      "Error",
+      "String",
+      "console",
+      "Object",
+      "Proxy",
+      "JSON",
+      "Math",
+      "Uint8Array",
+      "ArrayBuffer",
+      "btoa",
+      "atob"
+    ]) {
       const result = await executor.execute("async () => 42", [
         { name, fns: {} }
       ]);
       expect(result.error).toBe(`Provider name "${name}" is reserved`);
     }
+  });
+
+  it("should return a clear error for a connector named String", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+
+    class NoopConnector extends RpcTarget {
+      async callTool(): Promise<unknown> {
+        return null;
+      }
+    }
+
+    const result = await executor.execute("async () => 42", [], {
+      connectors: [{ name: "String", binding: new NoopConnector() }]
+    });
+    expect(result.error).toBe('Connector name "String" is reserved');
   });
 
   it("should return error when code throws", async () => {
@@ -259,6 +367,20 @@ describe("DynamicWorkerExecutor", () => {
       [codemodeProvider({})]
     );
     expect(result.error).toBe("boom");
+  });
+
+  it("should return an error when code throws a non-Error value", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+
+    for (const [code, expected] of [
+      ['async () => { throw "x"; }', "x"],
+      ["async () => { throw { code: 1 }; }", "[object Object]"],
+      ["async () => { throw null; }", "null"],
+      ["async () => { throw undefined; }", "undefined"]
+    ]) {
+      const result = await executor.execute(code, [codemodeProvider({})]);
+      expect(result.error).toBe(expected);
+    }
   });
 
   it("should return error when tool function throws", async () => {
@@ -342,6 +464,28 @@ describe("DynamicWorkerExecutor", () => {
       [codemodeProvider(fns)]
     );
     expect(result.result).toEqual({ key: "api-key-123" });
+  });
+
+  it("should pass limits to loader.load()", async () => {
+    const seen: unknown[] = [];
+    const loader = {
+      load: (code: unknown) => {
+        seen.push(code);
+        return env.LOADER.load(code as never);
+      }
+    } as unknown as WorkerLoader;
+    const executor = new DynamicWorkerExecutor({
+      loader,
+      limits: { cpuMs: 5_000, subRequests: 10 }
+    });
+    const result = await executor.execute("async () => 1", [
+      codemodeProvider({})
+    ]);
+    expect(result.result).toBe(1);
+    expect((seen[0] as { limits?: unknown }).limits).toEqual({
+      cpuMs: 5_000,
+      subRequests: 10
+    });
   });
 
   it("should make custom modules importable in sandbox code", async () => {

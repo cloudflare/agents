@@ -1,10 +1,24 @@
+// The end-to-end suite for this module (src/browser-tests/, `pnpm run
+// test:browser`) needs Chromium and a real `wrangler dev`, so it is not in the
+// package's default `test` target and pull-request CI does not run it; the
+// nightly workflow does. Run it when you change this module.
 export {
   CdpConnection,
   CdpSession,
   connectUrl,
   type CdpSendOptions,
   type CdpAttachOptions,
-  type CdpConnectionOptions
+  type CdpConnectionOptions,
+  type CdpCommandMethod,
+  type CdpCommandParams,
+  type CdpCommandResult,
+  type CdpEvent,
+  type CdpEventFilter,
+  type CdpEventHandler,
+  type CdpEventMethod,
+  type CdpEventParams,
+  type CdpSendArgs,
+  type CdpWaitForOptions
 } from "./cdp-connection";
 
 export {
@@ -37,7 +51,6 @@ export {
 
 export {
   Browser,
-  DEFAULT_BROWSER_SCOPE,
   MAX_BROWSER_SCOPES,
   type BrowserConnection,
   type BrowserConnectOptions,
@@ -46,6 +59,12 @@ export {
   type BrowserProvider,
   type ResolvedBrowser
 } from "./browser";
+
+export { DEFAULT_BROWSER_SCOPE, conversationScope } from "./scope";
+
+export type { BrowserHostObserver, BrowserHostTab } from "./observer";
+
+export type { BrowserFunction, BrowserFunctionDocs } from "./browser-functions";
 
 export {
   InternalHostRouter,
@@ -94,9 +113,11 @@ export {
 
 export {
   loadCdpSpec,
+  normalizeCdpSpec,
   type CdpField,
   type CdpItems,
   type CdpSpecSource,
+  type RawCdpProtocol,
   type SearchableCdpSpec
 } from "./spec";
 
@@ -109,7 +130,8 @@ export {
   type BrowserSendInput,
   type BrowserSessionOptions,
   type BrowserSessionReport,
-  type BrowserSource
+  type BrowserSource,
+  type BrowserLockOptions
 } from "./session";
 
 export type {

@@ -9,15 +9,21 @@
  * 3. Discovers tools via describe() RPC call
  * 4. Exposes them as AI SDK tools via getTools()
  *
- * Extension source format — a JS object expression defining tools:
+ * Each loaded Worker is an extension handle of the extension core
+ * (`agents/internal`), which builds the tools and runs the hooks.
+ *
+ * Extension source format — a JS object expression with `tools` and
+ * `hooks`:
  *
  * ```js
  * ({
- *   greet: {
- *     description: "Greet someone",
- *     parameters: { name: { type: "string" } },
- *     required: ["name"],
- *     execute: async (args, host) => `Hello, ${args.name}!`
+ *   tools: {
+ *     greet: {
+ *       description: "Greet someone",
+ *       parameters: { name: { type: "string" } },
+ *       required: ["name"],
+ *       execute: async (args, host) => `Hello, ${args.name}!`
+ *     }
  *   }
  * })
  * ```
@@ -26,43 +32,33 @@
  * binding that resolves the parent agent and delegates workspace operations
  * (gated by permissions). See HostBridgeLoopback.
  */
-
-import { tool, jsonSchema } from "ai";
 import type { ToolSet } from "ai";
+import {
+  ExtensionManager as ExtensionCore,
+  loadInWorker,
+  toolsOf,
+  type ToolEntry,
+  type WorkerExtensionHandle
+} from "agents/internal";
+import {
+  releasedHookRules,
+  sanitizeName,
+  wrapExtensionSource,
+  type ReleasedHooks
+} from "./released";
 import type {
   ExtensionManifest,
   ExtensionPermissions,
-  ExtensionInfo,
-  ExtensionToolDescriptor
+  ExtensionInfo
 } from "./types";
 
-/**
- * Sanitize a name for use as a tool name prefix.
- * Replaces any non-alphanumeric characters with underscores and
- * collapses consecutive underscores.
- */
-export function sanitizeName(name: string): string {
-  if (!name || name.trim().length === 0) {
-    throw new Error("Extension name must not be empty");
-  }
-  return name
-    .replace(/[^a-zA-Z0-9]/g, "_")
-    .replace(/_+/g, "_")
-    .replace(/^_|_$/g, "");
-}
-
-interface ExtensionEntrypoint {
-  describe(): Promise<string>;
-  manifest(): Promise<string>;
-  execute(toolName: string, argsJson: string): Promise<string>;
-  hook(name: string, ctxProxy: unknown): Promise<string>;
-}
+export { sanitizeName };
 
 interface LoadedExtension {
   manifest: ExtensionManifest;
-  tools: ExtensionToolDescriptor[];
-  hooks: string[];
-  entrypoint: ExtensionEntrypoint;
+  handle: WorkerExtensionHandle<ReleasedHooks>;
+  /** Its tools, as it built them at load: a released extension's are fixed. */
+  entries: readonly (readonly [string, ToolEntry])[];
 }
 
 /** Shape persisted to DO storage for each extension. */
@@ -102,7 +98,31 @@ export interface ExtensionManagerOptions {
     permissions: ExtensionPermissions,
     ownContextLabels: string[]
   ) => Fetcher;
+  /**
+   * Identifies the agent that `createHostBinding` binds to (for example
+   * `${className}:${ctx.id}`). It is part of the Dynamic Worker id of
+   * extensions that receive `env.host`, so a cached worker is never shared
+   * with another agent. Without it, such extensions get a fresh id per
+   * manager instance.
+   */
+  workerIdScope?: string;
 }
+
+/** Host binding factories whose bindings are `HostBridgeLoopback`s. */
+const GATEWAYS = new WeakSet<object>();
+
+/**
+ * Mark `createHostBinding` as making `HostBridgeLoopback` bindings, which
+ * also enforce an extension's network hosts.
+ *
+ * @internal
+ */
+export function asNetworkGateway<F extends object>(createHostBinding: F): F {
+  GATEWAYS.add(createHostBinding);
+  return createHostBinding;
+}
+
+const DEFAULT_HOOK_TIMEOUT_MS = 5000;
 
 export class ExtensionManager {
   #loader: WorkerLoader;
@@ -113,8 +133,12 @@ export class ExtensionManager {
         ownContextLabels: string[]
       ) => Fetcher)
     | null;
+  #workerIdScope: string;
   #extensions = new Map<string, LoadedExtension>();
+  readonly #core: ExtensionCore<ReleasedHooks>;
   #restored = false;
+  #warnedContextType = false;
+  #warnedNetwork = false;
   #onUnload:
     | ((name: string, contextLabels: string[]) => void | Promise<void>)
     | null = null;
@@ -123,17 +147,23 @@ export class ExtensionManager {
     this.#loader = options.loader;
     this.#storage = options.storage ?? null;
     this.#createHostBinding = options.createHostBinding ?? null;
+    this.#workerIdScope = options.workerIdScope ?? crypto.randomUUID();
+    this.#core = new ExtensionCore(
+      releasedHookRules(() => this.#hookTimeoutMs())
+    );
   }
 
+  #hookTimeoutMs: () => number = () => DEFAULT_HOOK_TIMEOUT_MS;
+
   /**
-   * Load an extension from source code.
-   *
-   * The source is a JS object expression defining tools. Each tool has
-   * `description`, `parameters` (JSON Schema properties), optional
-   * `required` array, and an `execute` async function.
-   *
-   * @returns Summary of the loaded extension including discovered tools.
+   * @internal The extension core these extensions run on, with the agent's
+   * hook timeout per call from now on.
    */
+  coreFor(timeoutMs: () => number): ExtensionCore<ReleasedHooks> {
+    this.#hookTimeoutMs = timeoutMs;
+    return this.#core;
+  }
+
   /**
    * Restore extensions from DO storage after hibernation.
    *
@@ -154,6 +184,15 @@ export class ExtensionManager {
     }
   }
 
+  /**
+   * Load an extension from source code.
+   *
+   * The source is a JS object expression with `tools` and `hooks`. Each
+   * tool has `description`, `parameters` (JSON Schema properties), optional
+   * `required` array, and an `execute` async function.
+   *
+   * @returns Summary of the loaded extension including discovered tools.
+   */
   async load(
     manifest: ExtensionManifest,
     source: string
@@ -181,13 +220,26 @@ export class ExtensionManager {
     manifest: ExtensionManifest,
     source: string
   ): Promise<ExtensionInfo> {
-    const workerModule = wrapExtensionSource(source);
+    if (
+      !this.#warnedContextType &&
+      manifest.context?.some((block) => block.type !== undefined)
+    ) {
+      this.#warnedContextType = true;
+      console.warn(
+        `[Think] Extension "${manifest.name}": a context block's \`type\` is ignored. An extension writes its blocks with host.setContext(), which its context.write permission governs.`
+      );
+    }
+    const workerModule = wrapExtensionSource(source, manifest.name);
     const permissions = manifest.permissions ?? {};
 
     // Build env bindings for the dynamic worker. Inject a loopback
     // Fetcher as env.host when the extension declares ANY permission
     // that requires host access (workspace, context, messages, session).
     const workerEnv: Record<string, Fetcher> = {};
+    const prefix = sanitizeName(manifest.name);
+    const ownLabels = (manifest.context ?? []).map(
+      (c) => `${prefix}_${c.label}`
+    );
     const needsHost =
       (permissions.workspace ?? "none") !== "none" ||
       permissions.context?.read !== undefined ||
@@ -195,51 +247,63 @@ export class ExtensionManager {
       (permissions.messages ?? "none") !== "none" ||
       permissions.session?.sendMessage ||
       permissions.session?.metadata;
-    if (this.#createHostBinding && needsHost) {
-      const prefix = sanitizeName(manifest.name);
-      const ownLabels = (manifest.context ?? []).map(
-        (c) => `${prefix}_${c.label}`
-      );
-      workerEnv.host = this.#createHostBinding(permissions, ownLabels);
+    // The listed hosts are enforced by HostBridgeLoopback's `fetch`, which
+    // the Worker's fetch() goes through. Only a binding Think created is
+    // known to be one; an app's own `createHostBinding` may serve the host
+    // operations alone, so its Worker keeps the agent's network, as does
+    // one with no binding at all.
+    const needsNetwork = (permissions.network?.length ?? 0) > 0;
+    const gateway =
+      needsNetwork &&
+      this.#createHostBinding !== null &&
+      GATEWAYS.has(this.#createHostBinding);
+    const binding =
+      this.#createHostBinding && (needsHost || gateway)
+        ? this.#createHostBinding(permissions, ownLabels)
+        : undefined;
+    if (binding && needsHost) workerEnv.host = binding;
+
+    // No network unless it lists hosts: through the gateway that enforces
+    // them, else (with a warning) the agent's own.
+    let network: Fetcher | "inherit" | undefined;
+    if (needsNetwork) {
+      network = gateway && binding ? binding : "inherit";
+      if (!gateway && !this.#warnedNetwork) {
+        this.#warnedNetwork = true;
+        console.warn(
+          `[Think] Extension "${manifest.name}": its network hosts are not enforced, so it can reach any host. They are enforced only through the host binding Think creates when the Worker entry re-exports HostBridgeLoopback.`
+        );
+      }
     }
 
-    const worker = this.#loader.get(
-      `ext-${manifest.name}-${manifest.version}-${Date.now()}`,
-      () => ({
-        compatibilityDate: "2025-06-01",
-        compatibilityFlags: ["nodejs_compat"],
-        mainModule: "extension.js",
-        modules: { "extension.js": workerModule },
-        globalOutbound: permissions.network?.length ? undefined : null,
-        ...(Object.keys(workerEnv).length > 0 ? { env: workerEnv } : {})
-      })
-    );
-
-    const entrypoint = worker.getEntrypoint() as unknown as ExtensionEntrypoint;
-
-    // Discover tools and hooks via RPC
-    const descriptorsJson = await entrypoint.describe();
-    const tools = JSON.parse(descriptorsJson) as ExtensionToolDescriptor[];
-
-    let hooks: string[] = [];
-    try {
-      const manifestJson = await entrypoint.manifest();
-      const runtimeManifest = JSON.parse(manifestJson) as {
-        hooks?: string[];
-      };
-      hooks = runtimeManifest.hooks ?? [];
-    } catch {
-      // Legacy extensions may not have manifest() — treat as no hooks
-    }
-
-    this.#extensions.set(manifest.name, {
-      manifest,
-      tools,
-      hooks,
-      entrypoint
+    // A cached Worker keeps the env and network it was created with, so an
+    // id whose Worker carries the host binding also covers the agent and the
+    // context labels that binding was made for.
+    const worker = await loadInWorker<ReleasedHooks>(this.#loader, {
+      name: manifest.name,
+      module: workerModule,
+      ...(Object.keys(workerEnv).length > 0 && { env: workerEnv }),
+      ...(network !== undefined && { network }),
+      scope: {
+        version: manifest.version,
+        permissions,
+        ...(binding && {
+          hostScope: this.#workerIdScope,
+          ownContextLabels: ownLabels
+        })
+      },
+      // A released extension's tools are fixed when it loads.
+      buildOnce: true,
+      // A released tool gets its arguments and the host, never the
+      // transcript.
+      withoutTranscript: true
     });
+    const handle = releasedHandle(worker);
+    const entries = (await handle.build(NO_DRAFTS, { session: "" })).tools;
+    this.#core.load(manifest.name, Promise.resolve(handle));
+    this.#extensions.set(manifest.name, { manifest, handle, entries });
 
-    return toExtensionInfo(manifest, tools);
+    return toExtensionInfo(manifest, entries);
   }
 
   /**
@@ -253,6 +317,8 @@ export class ExtensionManager {
     if (!ext) return false;
 
     const removed = this.#extensions.delete(name);
+    this.#core.unload(name);
+    ext.handle.unload();
     if (removed && this.#storage) {
       await this.#storage.delete(`${STORAGE_PREFIX}${name}`);
     }
@@ -305,18 +371,13 @@ export class ExtensionManager {
   }
 
   /**
-   * Get extensions that subscribe to a specific hook, in load order.
+   * Removed: Think calls each loaded extension's hooks itself, on every
+   * turn. Throws an error that says so; delete the call.
    */
-  getHookSubscribers(
-    hookName: string
-  ): Array<{ name: string; entrypoint: ExtensionEntrypoint }> {
-    const result: Array<{ name: string; entrypoint: ExtensionEntrypoint }> = [];
-    for (const ext of this.#extensions.values()) {
-      if (ext.hooks.includes(hookName)) {
-        result.push({ name: ext.manifest.name, entrypoint: ext.entrypoint });
-      }
-    }
-    return result;
+  getHookSubscribers(_hookName: string): never {
+    throw new Error(
+      "ExtensionManager.getHookSubscribers() was removed: Think calls each loaded extension's hooks itself on every turn, so delete the call and the code that called the hooks it returned."
+    );
   }
 
   /**
@@ -324,7 +385,7 @@ export class ExtensionManager {
    */
   list(): ExtensionInfo[] {
     return [...this.#extensions.values()].map((ext) =>
-      toExtensionInfo(ext.manifest, ext.tools)
+      toExtensionInfo(ext.manifest, ext.entries)
     );
   }
 
@@ -335,130 +396,54 @@ export class ExtensionManager {
    * collisions: e.g. extension "github" with tool "create_pr" → "github_create_pr".
    */
   getTools(): ToolSet {
-    const tools: ToolSet = {};
-
-    for (const ext of this.#extensions.values()) {
-      const prefix = sanitizeName(ext.manifest.name);
-
-      for (const descriptor of ext.tools) {
-        const toolName = `${prefix}_${descriptor.name}`;
-
-        tools[toolName] = tool({
-          description: `[${ext.manifest.name}] ${descriptor.description}`,
-          inputSchema: jsonSchema(
-            descriptor.inputSchema as Record<string, unknown>
-          ),
-          execute: async (args: Record<string, unknown>) => {
-            if (!this.#extensions.has(ext.manifest.name)) {
-              throw new Error(
-                `Extension "${ext.manifest.name}" has been unloaded. Tool "${toolName}" is no longer available.`
-              );
-            }
-            const resultJson = await ext.entrypoint.execute(
-              descriptor.name,
-              JSON.stringify(args)
-            );
-            const parsed = JSON.parse(resultJson) as {
-              result?: unknown;
-              error?: string;
-            };
-            if (parsed.error) throw new Error(parsed.error);
-            return parsed.result;
-          }
-        });
-      }
-    }
-
-    return tools;
+    const loaded = [...this.#extensions.values()];
+    // Each released extension offers the tools it described at load, so
+    // the build is the extensions' entries in load order.
+    return toolsOf<ReleasedHooks>(
+      loaded.flatMap(({ entries }) => entries),
+      new Map(loaded.map(({ manifest, handle }) => [manifest.name, handle])),
+      ""
+    );
   }
+}
+
+const NO_DRAFTS = { tools: [], prompt: [] };
+
+/**
+ * A released extension's Worker as the core reaches it: `beforeTurn` sends
+ * only the snapshot (the config it folds stays here; it holds a model that
+ * can't cross), and nothing asks it for approval.
+ *
+ * @internal
+ */
+export function releasedHandle(
+  worker: WorkerExtensionHandle<ReleasedHooks>
+): WorkerExtensionHandle<ReleasedHooks> {
+  return {
+    ...worker,
+    needsApproval: async () => false,
+    hook: async (name, context) =>
+      worker.hook(
+        name,
+        // SAFETY: the Worker's `beforeTurn` handler takes the snapshot.
+        (name === "beforeTurn"
+          ? (context as ReleasedHooks["beforeTurn"][0]).snapshot
+          : context) as never
+      )
+  };
 }
 
 function toExtensionInfo(
   manifest: ExtensionManifest,
-  tools: ExtensionToolDescriptor[]
+  entries: readonly (readonly [string, ToolEntry])[]
 ): ExtensionInfo {
   const prefix = sanitizeName(manifest.name);
   return {
     name: manifest.name,
     version: manifest.version,
     description: manifest.description,
-    tools: tools.map((t) => `${prefix}_${t.name}`),
+    tools: entries.map(([name]) => name),
     contextLabels: (manifest.context ?? []).map((c) => `${prefix}_${c.label}`),
     permissions: manifest.permissions ?? {}
   };
-}
-
-/**
- * Wrap an extension source in a Worker module that exposes
- * describe(), execute(), manifest(), and hook RPC methods.
- *
- * Source format: `({ tools: {...}, hooks: {...} })`
- * Both `tools` and `hooks` are optional.
- */
-function wrapExtensionSource(source: string): string {
-  return `import { WorkerEntrypoint } from "cloudflare:workers";
-
-const __ext = (${source});
-if (__ext && typeof __ext === "object" && !("tools" in __ext) && !("hooks" in __ext)) {
-  throw new Error(
-    "Invalid extension source format. Expected { tools: {...}, hooks: {...} } " +
-    "but got a flat object. Wrap your tools in a 'tools' key."
-  );
-}
-const __tools = __ext.tools || {};
-const __hooks = __ext.hooks || {};
-
-export default class Extension extends WorkerEntrypoint {
-  describe() {
-    const descriptors = [];
-    for (const [name, def] of Object.entries(__tools)) {
-      descriptors.push({
-        name,
-        description: def.description || name,
-        inputSchema: {
-          type: "object",
-          properties: def.parameters || {},
-          required: def.required || []
-        }
-      });
-    }
-    return JSON.stringify(descriptors);
-  }
-
-  manifest() {
-    return JSON.stringify({
-      hooks: Object.keys(__hooks)
-    });
-  }
-
-  async execute(toolName, argsJson) {
-    const def = __tools[toolName];
-    if (!def || !def.execute) {
-      return JSON.stringify({ error: "Unknown tool: " + toolName });
-    }
-    try {
-      const args = JSON.parse(argsJson);
-      const result = await def.execute(args, this.env.host ?? null);
-      return JSON.stringify({ result });
-    } catch (err) {
-      return JSON.stringify({ error: err.message || String(err) });
-    }
-  }
-
-  async hook(name, ctxSnapshot) {
-    const fn = __hooks[name];
-    if (!fn) return JSON.stringify({ skipped: true });
-    try {
-      // Hook handlers receive (ctxSnapshot, host) — symmetric with tool
-      // executes. \`host\` is null when the extension was loaded without
-      // host-requiring permissions or when the worker entry point doesn't
-      // re-export HostBridgeLoopback.
-      const result = await fn(ctxSnapshot, this.env.host ?? null);
-      return JSON.stringify({ result: result ?? {} });
-    } catch (err) {
-      return JSON.stringify({ error: err.message || String(err) });
-    }
-  }
-}
-`;
 }

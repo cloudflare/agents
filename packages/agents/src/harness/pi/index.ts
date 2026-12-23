@@ -11,7 +11,9 @@ export {
   type PiHarnessContext,
   type PiHarnessFactory,
   type PiHarnessOptions,
+  type PiHarnessTracing,
   type PiModel,
+  type PiRootResult,
   type PiSessionDefaults
 } from "./harness";
 export {
@@ -20,13 +22,19 @@ export {
 } from "./session-store";
 export { skills } from "./skills";
 export type {
+  PiAbortResult,
+  PiContinueOptions,
+  PiOnAbort,
   PiOperationResult,
   PiPendingOperation,
   PiPromptResponse,
   PiReceipt,
+  PiSessionCreateOptions,
   PiSessionId,
   PiSessionInfo,
   PiSessionOptions,
   PiSubmitOptions,
-  PiWhenBusy
+  PiWhenBusy,
+  PiWhenIdle,
+  PiWithdrawnInput
 } from "./types";

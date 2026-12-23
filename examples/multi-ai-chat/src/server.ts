@@ -33,11 +33,6 @@
  * - A nested `Researcher` helper reaches its direct parent via
  *   `this.parentAgent(Chat)`, even though `Chat` is itself a facet.
  *
- * This is exactly the shape the proposed `Chats` base class in
- * `design/rfc-think-multi-session.md` will codify as sugar. Once
- * that lands, `createChat` / `deleteChat` / `onBeforeSubAgent` can
- * collapse into a few framework-provided defaults.
- *
  * For a single-user demo we hardcode the Inbox name as "demo-user".
  * A real app would authenticate the user first and use their id.
  */
@@ -322,7 +317,7 @@ export class Chat extends AIChatAgent<Env> {
     const workersai = createWorkersAI({ binding: this.env.AI });
     const result = streamText({
       abortSignal: options?.abortSignal,
-      model: workersai("@cf/moonshotai/kimi-k2.7-code", {
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017", {
         sessionAffinity: this.sessionAffinity
       }),
       instructions: systemPrompt,
@@ -439,7 +434,7 @@ export class Researcher extends Agent<Env> {
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const { text } = await generateText({
-      model: workersai("@cf/moonshotai/kimi-k2.7-code"),
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
       instructions:
         "You are a concise research helper. Use only the provided chat context. " +
         "Return a short, practical answer with any uncertainty called out.",

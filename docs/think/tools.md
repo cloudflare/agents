@@ -13,6 +13,7 @@ On every turn, Think merges tools from multiple sources. Later sources override 
 5. **Skill tools** — `activate_skill`, `read_skill_resource`, `run_skill_script` (from `getSkills()`)
 6. **MCP tools** — from connected MCP servers (when `includeMcpTools` is enabled)
 7. **Client tools** — from the browser (see [Client Tools](./client-tools.md))
+8. **`beforeTurn` tools** — `tools` returned from `beforeTurn` for that turn (not advised; see [Per-turn Tool Overrides](#per-turn-tool-overrides))
 
 Tools belong to the agent running the turn. For parent-child orchestration,
 use [Agent Tools](https://github.com/cloudflare/agents/blob/main/docs/agents/agent-tools.md) instead of passing one-off tools through
@@ -43,7 +44,7 @@ The default Workspace has no execution backends, so there is no `exec` tool unti
 ```typescript
 import { Think } from "@cloudflare/think";
 import { Workspace } from "@cloudflare/computer";
-import { WorkerJavaScriptBackend } from "@cloudflare/computer/backends/worker-javascript";
+import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
 
@@ -52,11 +53,10 @@ export class MyAgent extends Think<Env> {
     storage: this.ctx.storage,
     git: createGitClient(),
     backends: [
-      new WorkerJavaScriptBackend({
-        id: "js",
+      new CodemodeBackend({
         loader: this.env.LOADER,
         access: "read-write",
-        modules: { "ws:git": createGitModule() }
+        modules: { "codemode:git": createGitModule() }
       })
     ]
   });
@@ -67,28 +67,27 @@ export class MyAgent extends Think<Env> {
 }
 ```
 
-Computer ships a JavaScript backend and a just-bash shell backend that run in Dynamic Workers, and a container backend with a full Linux userland. See the [Computer README](https://github.com/cloudflare/computer/tree/main/packages/computer#choosing-a-backend) for each backend's bindings.
+Computer ships a codemode backend for JavaScript and a just-bash shell backend that run in Dynamic Workers, and a container backend with a full Linux userland. See the [Computer README](https://github.com/cloudflare/computer/tree/main/packages/computer#choosing-a-backend) for each backend's bindings.
 
 ### Calling the agent's tools from code
 
-Give a JavaScript backend a `ws:tools` module, and code the model runs with `exec` can import the agent's tools. Files come from `node:fs/promises`, so serve `getTools()` rather than the workspace tools:
+Give a codemode backend a `codemode:tools` module, and code the model runs with `exec` can import the agent's tools. Files come from `node:fs/promises`, so serve `getTools()` rather than the workspace tools:
 
 ```typescript
 import { createToolBindings } from "@cloudflare/computer/modules/tools";
 import { forAISDKTools } from "@cloudflare/computer/tools/ai-sdk";
 
-new WorkerJavaScriptBackend({
-  id: "js",
+new CodemodeBackend({
   loader: this.env.LOADER,
   modules: {
-    "ws:tools": createToolBindings(forAISDKTools(() => this.getTools()))
+    "codemode:tools": createToolBindings(forAISDKTools(() => this.getTools()))
   }
 });
 ```
 
 ```ts
 import { readFile } from "node:fs/promises";
-import { getWeather } from "ws:tools";
+import { getWeather } from "codemode:tools";
 
 export default async function () {
   const cities = JSON.parse(await readFile("/workspace/cities.json", "utf8"));
@@ -98,7 +97,7 @@ export default async function () {
 }
 ```
 
-Tools that need approval, and tools that run in the browser, are not exported: nothing can approve or run them from code. Calls from code do not go through `beforeToolCall`. See [`ws:tools`](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#wstools) for how calls and results work.
+Tools that need approval, and tools that run in the browser, are not exported: nothing can approve or run them from code. Calls from code do not go through `beforeToolCall`. See [`codemode:tools`](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#codemodetools) for how calls and results work.
 
 ### Changing the tools
 
@@ -197,6 +196,8 @@ beforeTurn(ctx: TurnContext) {
 
 `activeTools` limits which tools the model can call. `tools` adds extra tools for this turn only (merged on top of existing tools).
 
+> **Not advised.** Returning `tools` from `beforeTurn` is supported for backward compatibility, but keep the model's tools the same on every turn. Providers cache a prompt by its prefix, and the tool definitions are part of that prefix, so when the tool list changes between turns the next request misses the cache ([Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache), [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching)). To reach tools that change, give the model one fixed tool-search tool and have `beforeTurn` supply the catalog it searches ([`examples/think-tool-search`](https://github.com/cloudflare/agents/tree/main/examples/think-tool-search) does this), or let the model call the tools from code with [`exec` on a codemode backend](#calling-the-agents-tools-from-code).
+
 ## MCP Tools
 
 Think inherits MCP client support from the `Agent` base class. By default, tools from connected MCP servers are converted to AI SDK tools and merged into every turn.
@@ -257,7 +258,7 @@ See [Connecting to MCP Servers](https://github.com/cloudflare/agents/blob/main/d
 
 ## Code Execution Tool
 
-> **Deprecated.** Use `exec` on a JavaScript backend with `ws:tools` instead; see [Calling the agent's tools from code](#calling-the-agents-tools-from-code). `createExecuteTool` will be removed along with `@cloudflare/codemode`.
+> **Deprecated.** Use `exec` on a codemode backend with `codemode:tools` instead; see [Calling the agent's tools from code](#calling-the-agents-tools-from-code). `createExecuteTool` will be removed along with `@cloudflare/codemode`.
 
 Let the LLM write and run TypeScript in a sandboxed Worker, recorded on a durable codemode runtime (abort-and-replay, human approvals, audit trail, reusable snippets). Requires `@cloudflare/codemode` and a `worker_loaders` binding.
 
@@ -289,12 +290,17 @@ export class MyAgent extends Think<Env> {
 
 Setup checklist:
 
-```jsonc
-// wrangler.jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "browser": { "binding": "BROWSER" } // optional — enables cdp.*
-}
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      LOADER: bindings.workerLoader(),
+      BROWSER: bindings.browser() // optional — enables cdp.*
+    }
+  }
+});
 ```
 
 ```typescript
@@ -334,9 +340,11 @@ Either way, the text and reasoning the model wrote after the paused output (its 
 
 - `pendingExecutions()` — pending actions (with full args) for rendering approval UI.
 
-> **Render approval cards from `pendingExecutions()`, not the transcript.** The `pending` array in the paused tool output is a _truncated preview_ — args are bounded (~2 KB each) so they don't blow up model context, but the full args (up to 1 MB) are what actually execute on approve. A human approving a gated call must see the authoritative args, so fetch them via `pendingExecutions(executionId)` before enabling the Approve button. `examples/assistant`'s `PausedExecutionCard` shows the pattern.
+> **Render approval cards from `pendingExecutions()`, not the transcript.** The `pending` array in the paused tool output is a _truncated preview_ — args are bounded (~2 KB each) so they don't blow up model context, but the full args (up to 1 MB) are what actually execute on approve. A human approving a gated call must see the authoritative args, so fetch them via `pendingExecutions(executionId)` before enabling the Approve button. The `PausedExecutionCard` in the [assistant example](https://github.com/cloudflare/agents/tree/786d30e305baebc5fbf5ad5ed80461f88a728468/examples/assistant/src) shows the pattern.
 
-See `examples/assistant` for a working approval card, and `design/think-execute-hitl.md` for the design.
+A [readonly connection](https://github.com/cloudflare/agents/blob/main/docs/agents/readonly-connections.md) cannot call `approveExecution()` or `rejectExecution()`: both throw `Error("Connection is readonly")` and the run stays paused. It can still call `pendingExecutions()`.
+
+See `design/think-execute-hitl.md` for the design.
 
 ### The runtime handle
 
@@ -380,13 +388,18 @@ export class MyAgent extends Think<Env> {
 }
 ```
 
-Add the Browser Rendering and Worker Loader bindings in `wrangler.jsonc`:
+Add the Browser Rendering and Worker Loader bindings in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "browser": { "binding": "BROWSER" },
-  "worker_loaders": [{ "binding": "LOADER" }]
-}
+```typescript
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      BROWSER: bindings.browser(),
+      LOADER: bindings.workerLoader()
+    }
+  }
+});
 ```
 
 This adds the durable CDP tool plus — whenever a `browser` binding is present — the stateless [Quick Action](https://github.com/cloudflare/agents/blob/main/docs/agents/browse-the-web.md#quick-actions-stateless-browsing) tools by default:
@@ -455,7 +468,7 @@ Extensions are dynamically loaded sandboxed Workers that add tools at runtime. T
 
 ### Setup
 
-Extensions require `extensionLoader` (a `worker_loaders` binding) and the `ExtensionManager`:
+Extensions require `extensionLoader` (a Worker Loader binding, `bindings.workerLoader()`) and the `ExtensionManager`:
 
 ```typescript
 import { Think } from "@cloudflare/think";
@@ -491,7 +504,7 @@ export class MyAgent extends Think<Env> {
         manifest: {
           name: "math",
           version: "1.0.0",
-          permissions: { network: false }
+          permissions: { network: [] }
         },
         source: `({
           tools: {
@@ -512,6 +525,8 @@ export class MyAgent extends Think<Env> {
 ```
 
 Extension tools are namespaced — `math` extension with `add` tool becomes `math_add` in the model's tool set.
+
+`permissions.network` lists the hosts an extension may fetch: `api.example.com` matches that host only, `*.example.com` its subdomains. An empty list, or none, means no network at all. To enforce the list, re-export `HostBridgeLoopback` from your Worker entry (`export { HostBridgeLoopback } from "@cloudflare/think/extensions";`). Every request the extension makes then goes through it, and a request to an unlisted host or to a private or local address gets a `403`. Without the re-export the list is not enforced: an extension with any host listed can reach every host, and Think logs a warning.
 
 ### LLM-Driven Extensions
 
@@ -553,7 +568,7 @@ getExtensions() {
     manifest: {
       name: "notes",
       version: "1.0.0",
-      permissions: { network: false },
+      permissions: { network: [] },
       context: [
         { label: "scratchpad", description: "Extension scratch space", maxTokens: 500 }
       ]
@@ -563,4 +578,30 @@ getExtensions() {
 }
 ```
 
-The context block is registered as `notes_scratchpad` (namespaced by extension name).
+The context block is registered as `notes_scratchpad` (namespaced by extension name). The extension writes it with `host.setContext()`, which needs the `context.write` permission. A block's `type` is ignored, with a warning.
+
+### Upgrading extensions from Think 0.24
+
+Extensions installed under Think 0.24 load as before; their source, manifest and context blocks do not change. Two kinds of host code do:
+
+- `ExtensionManager.getHookSubscribers()` throws. Think calls each loaded extension's hooks on every turn, so delete the call and the code that called the hooks it returned:
+
+  ```typescript
+  // Before (Think 0.24)
+  for (const { entrypoint } of manager.getHookSubscribers("beforeTurn")) {
+    await entrypoint.hook("beforeTurn", snapshot);
+  }
+
+  // After: nothing. Think runs the extension's beforeTurn hook itself.
+  ```
+
+- `createBridgeProvider`, `ExtensionContextBridge` and `ExtensionWritableBridge` are no longer exported from `@cloudflare/think/extensions`. Think registers an extension's context blocks itself, and the extension's Worker no longer has a method to read a block through. If your code built a context provider over an extension with them, delete it:
+
+  ```typescript
+  // Before (Think 0.24)
+  import { createBridgeProvider } from "@cloudflare/think/extensions";
+  const provider = createBridgeProvider("notes", "readonly", entrypoint);
+
+  // After: nothing. Declare the block in the extension's manifest
+  // (`context`, as above) and Think registers it when the extension loads.
+  ```

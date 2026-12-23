@@ -4,7 +4,7 @@
  *
  * This is a loopback: the extension worker's `env.host` binding points here,
  * and each method call resolves the parent agent via `ctx.exports`, then
- * delegates to the agent's workspace proxy methods (`_hostReadFile`, etc.).
+ * calls the agent's `_cfHostBridge` with the operation name.
  *
  * Props carry serializable identifiers (agent class name, agent ID, and
  * permissions) so the binding survives across requests and hibernation.
@@ -19,11 +19,35 @@
  */
 
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { getAgentByName, type Agent } from "agents";
+import { validateUrl } from "agents/internal";
+import type {
+  ThinkHostApi,
+  ThinkHostFileEntry,
+  ThinkHostMessage,
+  ThinkHostOperation
+} from "./host-api";
 import type { ExtensionPermissions } from "./types";
+
+/** The agent side of the loopback: the Think agent's host entry point. */
+type ThinkHostBridgeAgent = {
+  _cfHostBridge<K extends ThinkHostOperation>(
+    operation: K,
+    args: Parameters<ThinkHostApi[K]>
+  ): Promise<Awaited<ReturnType<ThinkHostApi[K]>>>;
+};
 
 export type HostBridgeLoopbackProps = {
   agentClassName: string;
   agentId: string;
+  /**
+   * @internal For an agent that is a sub-agent (a facet): its path from
+   * the root, root first. A facet has no namespace of its own, so calls go
+   * through the root.
+   */
+  agentPath?: readonly { className: string; name: string }[];
+  /** @internal The root's jurisdiction, with `agentPath`. */
+  rootJurisdiction?: DurableObjectJurisdiction;
   permissions: ExtensionPermissions;
   /** Namespaced context labels this extension declared (for "own" write validation). */
   ownContextLabels?: string[];
@@ -35,11 +59,40 @@ export class HostBridgeLoopback extends WorkerEntrypoint<
 > {
   private _permissions = this.ctx.props.permissions;
 
-  private _getAgent() {
-    const { agentClassName, agentId } = this.ctx.props;
-    // @ts-expect-error — experimental: ctx.exports on WorkerEntrypoint
-    const ns = this.ctx.exports[agentClassName] as DurableObjectNamespace;
-    return ns.get(ns.idFromString(agentId));
+  private _getAgent(): ThinkHostBridgeAgent {
+    const { agentClassName, agentId, agentPath, rootJurisdiction } =
+      this.ctx.props;
+    // Experimental: ctx.exports on WorkerEntrypoint.
+    const exports = (
+      this.ctx as unknown as {
+        exports: Record<string, DurableObjectNamespace>;
+      }
+    ).exports;
+    const [root] = agentPath ?? [];
+    if (agentPath && root && agentPath.length > 1) {
+      // As `parentAgent()` reaches a facet parent: the root by name, in
+      // its jurisdiction, then down the path.
+      const rootStub = getAgentByName(
+        exports[root.className] as unknown as DurableObjectNamespace<Agent>,
+        root.name,
+        rootJurisdiction ? { jurisdiction: rootJurisdiction } : undefined
+      ) as unknown as Promise<{
+        _cf_invokeSubAgentPath(
+          path: readonly { className: string; name: string }[],
+          method: string,
+          args: unknown[]
+        ): Promise<unknown>;
+      }>;
+      return {
+        _cfHostBridge: async (operation, args) =>
+          (await rootStub)._cf_invokeSubAgentPath(agentPath, "_cfHostBridge", [
+            operation,
+            args
+          ]) as never
+      };
+    }
+    const ns = exports[agentClassName];
+    return ns.get(ns.idFromString(agentId)) as unknown as ThinkHostBridgeAgent;
   }
 
   // ── Permission checks ──────────────────────────────────────────
@@ -109,104 +162,91 @@ export class HostBridgeLoopback extends WorkerEntrypoint<
     }
   }
 
-  // ── Workspace (existing) ───────────────────────────────────────
+  #call<K extends ThinkHostOperation>(
+    operation: K,
+    ...args: Parameters<ThinkHostApi[K]>
+  ): Promise<Awaited<ReturnType<ThinkHostApi[K]>>> {
+    return this._getAgent()._cfHostBridge(operation, args);
+  }
+
+  // ── Workspace ──────────────────────────────────────────────────
 
   async readFile(path: string): Promise<string | null> {
     this.#requireWorkspace("read");
-    return (
-      this._getAgent() as unknown as {
-        _hostReadFile(path: string): Promise<string | null>;
-      }
-    )._hostReadFile(path);
+    return this.#call("readFile", path);
   }
 
   async writeFile(path: string, content: string): Promise<void> {
     this.#requireWorkspace("read-write");
-    return (
-      this._getAgent() as unknown as {
-        _hostWriteFile(path: string, content: string): Promise<void>;
-      }
-    )._hostWriteFile(path, content);
+    return this.#call("writeFile", path, content);
   }
 
   async deleteFile(path: string): Promise<boolean> {
     this.#requireWorkspace("read-write");
-    return (
-      this._getAgent() as unknown as {
-        _hostDeleteFile(path: string): Promise<boolean>;
-      }
-    )._hostDeleteFile(path);
+    return this.#call("deleteFile", path);
   }
 
-  async listFiles(
-    dir: string
-  ): Promise<
-    Array<{ name: string; type: string; size: number; path: string }>
-  > {
+  async listFiles(dir: string): Promise<ThinkHostFileEntry[]> {
     this.#requireWorkspace("read");
-    return (
-      this._getAgent() as unknown as {
-        _hostListFiles(
-          dir: string
-        ): Promise<
-          Array<{ name: string; type: string; size: number; path: string }>
-        >;
-      }
-    )._hostListFiles(dir);
+    return this.#call("listFiles", dir);
   }
 
-  // ── Context blocks (new) ───────────────────────────────────────
+  // ── Context blocks ─────────────────────────────────────────────
 
   async getContext(label: string): Promise<string | null> {
     this.#requireContextRead(label);
-    return (
-      this._getAgent() as unknown as {
-        _hostGetContext(label: string): Promise<string | null>;
-      }
-    )._hostGetContext(label);
+    return this.#call("getContext", label);
   }
 
   async setContext(label: string, content: string): Promise<void> {
     this.#requireContextWrite(label);
-    return (
-      this._getAgent() as unknown as {
-        _hostSetContext(label: string, content: string): Promise<void>;
-      }
-    )._hostSetContext(label, content);
+    return this.#call("setContext", label, content);
   }
 
-  // ── Messages (new) ────────────────────────────────────────────
+  // ── Messages ───────────────────────────────────────────────────
 
-  async getMessages(
-    limit?: number
-  ): Promise<Array<{ id: string; role: string; content: string }>> {
+  async getMessages(limit?: number): Promise<ThinkHostMessage[]> {
     this.#requireMessages();
-    return (
-      this._getAgent() as unknown as {
-        _hostGetMessages(
-          limit?: number
-        ): Promise<Array<{ id: string; role: string; content: string }>>;
-      }
-    )._hostGetMessages(limit);
+    return this.#call("getMessages", limit);
   }
 
   async sendMessage(content: string): Promise<void> {
     this.#requireSendMessage();
-    return (
-      this._getAgent() as unknown as {
-        _hostSendMessage(content: string): Promise<void>;
-      }
-    )._hostSendMessage(content);
+    return this.#call("sendMessage", content);
   }
 
-  // ── Session metadata (new) ────────────────────────────────────
+  // ── Network ────────────────────────────────────────────────────
+
+  /**
+   * The extension Worker's outbound network, when its manifest lists
+   * `network` hosts: every `fetch()` it makes arrives here. A request to a
+   * host the list does not match, or to a private or local address, is
+   * refused with `403`. Redirects are not followed here, so each hop comes
+   * back through this check.
+   *
+   * @internal The runtime calls it for the extension Worker; not for apps.
+   */
+  async fetch(request: Request): Promise<Response> {
+    const hosts = this._permissions.network ?? [];
+    const checked =
+      hosts.length === 0
+        ? { ok: false as const, message: "no network permission declared" }
+        : validateUrl(request.url, {
+            allowedHosts: hosts,
+            maxUrlLength: Number.POSITIVE_INFINITY
+          });
+    if (!checked.ok) {
+      return new Response(`Extension error: ${checked.message}`, {
+        status: 403
+      });
+    }
+    return fetch(new Request(request, { redirect: "manual" }));
+  }
+
+  // ── Session metadata ───────────────────────────────────────────
 
   async getSessionInfo(): Promise<{ messageCount: number }> {
     this.#requireSessionMetadata();
-    return (
-      this._getAgent() as unknown as {
-        _hostGetSessionInfo(): Promise<{ messageCount: number }>;
-      }
-    )._hostGetSessionInfo();
+    return this.#call("getSessionInfo");
   }
 }
