@@ -1,10 +1,11 @@
 import type { CodeOutput } from "./shared";
 import type { Executor, ResolvedProvider, ConnectorBinding } from "./executor";
 import { normalizeCode } from "./normalize";
-import { truncateResponse, truncateResult } from "./truncate";
-
-/** Character budget for what a code tool returns to the model (~6,000 tokens). */
-const MAX_OUTPUT_CHARS = 24_000;
+import {
+  MAX_MODEL_OUTPUT_CHARS,
+  truncateResponse,
+  truncateResult
+} from "./truncate";
 
 export async function runCode({
   code,
@@ -27,7 +28,7 @@ export async function runCode({
     const logCtx = executeResult.logs?.length
       ? `\n\nConsole output:\n${truncateResponse(
           executeResult.logs.join("\n"),
-          { maxChars: MAX_OUTPUT_CHARS }
+          { maxChars: MAX_MODEL_OUTPUT_CHARS }
         )}`
       : "";
     throw new Error(`Code execution failed: ${executeResult.error}${logCtx}`);
@@ -48,7 +49,7 @@ export async function runCodeForModel(
 ): Promise<CodeOutput> {
   const output = await runCode(options);
   const bounded = truncateResult(output, {
-    maxChars: MAX_OUTPUT_CHARS
+    maxChars: MAX_MODEL_OUTPUT_CHARS
   }) as CodeOutput;
   // Truncation round-trips through JSON, which drops an `undefined` result;
   // keep the key so the output still matches `{ result, logs? }`.
