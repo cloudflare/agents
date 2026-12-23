@@ -517,6 +517,30 @@ describe("WorkersAINova3STT", () => {
     expect(utterances).toEqual([]);
   });
 
+  it("defaults utterance_end_ms to no less than endpointingMs", async () => {
+    const inputFor = async (options?: {
+      endpointingMs?: number;
+      utteranceEndMs?: number;
+    }) => {
+      const ai = new MockAi();
+      new WorkersAINova3STT(ai, options).createSession();
+      await waitForConnect(ai);
+      return ai.calls[0].input;
+    };
+
+    expect(await inputFor()).toHaveProperty("utterance_end_ms", "1000");
+    expect(await inputFor({ endpointingMs: 2500 })).toHaveProperty(
+      "utterance_end_ms",
+      "2500"
+    );
+    expect(await inputFor({ endpointingMs: 6000 })).not.toHaveProperty(
+      "utterance_end_ms"
+    );
+    expect(
+      await inputFor({ endpointingMs: 2500, utteranceEndMs: 1500 })
+    ).toHaveProperty("utterance_end_ms", "1500");
+  });
+
   it("emits once when speech_final is followed by UtteranceEnd", async () => {
     const ai = new MockAi();
     const utterances: string[] = [];

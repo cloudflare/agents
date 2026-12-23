@@ -435,7 +435,13 @@ export interface WorkersAINova3STTOptions {
   language?: string;
   /** Endpointing silence duration in ms. @default 300 */
   endpointingMs?: number;
-  /** Utterance end detection timeout in ms. @default 1000 */
+  /**
+   * Gap in ms (whole number, 1000 to 5000) after the last finalized word
+   * before Nova 3 sends an `UtteranceEnd` message, which flushes finalized
+   * words that never received `speech_final`.
+   * @default The larger of 1000 and `endpointingMs`, so it never ends a turn
+   * before endpointing would. Not sent if that is above 5000.
+   */
   utteranceEndMs?: number;
   /** Enable smart formatting (numbers, dates, etc.). @default true */
   smartFormat?: boolean;
@@ -475,7 +481,7 @@ export class WorkersAINova3STT implements Transcriber {
   #sampleRate: number;
   #language: string;
   #endpointingMs: number;
-  #utteranceEndMs: number;
+  #utteranceEndMs: number | undefined;
   #smartFormat: boolean;
   #punctuate: boolean;
   #keyterms: string[] | undefined;
@@ -485,7 +491,10 @@ export class WorkersAINova3STT implements Transcriber {
     this.#sampleRate = options?.sampleRate ?? 16000;
     this.#language = options?.language ?? "en";
     this.#endpointingMs = options?.endpointingMs ?? 300;
-    this.#utteranceEndMs = options?.utteranceEndMs ?? 1000;
+    const defaultUtteranceEndMs = Math.max(1000, this.#endpointingMs);
+    this.#utteranceEndMs =
+      options?.utteranceEndMs ??
+      (defaultUtteranceEndMs <= 5000 ? defaultUtteranceEndMs : undefined);
     this.#smartFormat = options?.smartFormat ?? true;
     this.#punctuate = options?.punctuate ?? true;
     this.#keyterms = options?.keyterms;
@@ -512,7 +521,7 @@ interface Nova3SessionConfig {
   sampleRate: number;
   language: string;
   endpointingMs: number;
-  utteranceEndMs: number;
+  utteranceEndMs: number | undefined;
   smartFormat: boolean;
   punctuate: boolean;
   keyterms?: string[];
@@ -586,10 +595,12 @@ class Nova3Session implements TranscriberSession {
         interim_results: "true",
         vad_events: "true",
         endpointing: String(config.endpointingMs),
-        utterance_end_ms: String(config.utteranceEndMs),
         smart_format: String(config.smartFormat),
         punctuate: String(config.punctuate)
       };
+      if (config.utteranceEndMs !== undefined) {
+        input.utterance_end_ms = String(config.utteranceEndMs);
+      }
       if (config.keyterms?.length) input.keyterm = config.keyterms;
 
       const resp = await ai.run("@cf/deepgram/nova-3", input, {
