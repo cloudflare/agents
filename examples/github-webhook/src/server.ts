@@ -66,6 +66,13 @@ export class RepoAgent extends Agent<Env, RepoState> {
       return new Response("Method not allowed", { status: 405 });
     }
 
+    // Without a secret there is nothing to check signatures against, so
+    // refuse rather than accept webhooks from anyone.
+    if (!this.env.GITHUB_WEBHOOK_SECRET) {
+      console.error("GITHUB_WEBHOOK_SECRET is not set; refusing the webhook");
+      return new Response("Webhook secret not configured", { status: 500 });
+    }
+
     // Get the event type from headers
     const eventType = request.headers.get("X-GitHub-Event") as GitHubEventType;
     if (!eventType) {
@@ -76,15 +83,13 @@ export class RepoAgent extends Agent<Env, RepoState> {
     const signature = request.headers.get("X-Hub-Signature-256");
     const body = await request.text();
 
-    if (this.env.GITHUB_WEBHOOK_SECRET) {
-      const isValid = await this.verifySignature(
-        body,
-        signature,
-        this.env.GITHUB_WEBHOOK_SECRET
-      );
-      if (!isValid) {
-        return new Response("Invalid signature", { status: 401 });
-      }
+    const isValid = await this.verifySignature(
+      body,
+      signature,
+      this.env.GITHUB_WEBHOOK_SECRET
+    );
+    if (!isValid) {
+      return new Response("Invalid signature", { status: 401 });
     }
 
     // Parse and process the payload
