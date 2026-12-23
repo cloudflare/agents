@@ -8,7 +8,10 @@ import {
 } from "@earendil-works/pi-ai";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
-import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import {
+  createCodemodeExtension,
+  type CodemodeToolDetails
+} from "@earendil-works/pi-durable/codemode";
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "../../../lifecycle";
 import { WebFetchError } from "../../../web/fetch/source";
@@ -39,6 +42,11 @@ return { query: found.query, titles: pages.map((page) => page.title), first: pag
 const PAGES: Record<string, string> = {
   "https://example.com/short": "Short page.",
   "https://example.com/long": "x".repeat(250)
+};
+
+/** Where the fake fetch says a page was redirected to, by URL. */
+const REDIRECTS: Record<string, string> = {
+  "https://example.com/short": "https://example.com/short/index"
 };
 
 /**
@@ -105,7 +113,7 @@ export class PiWebTestObject extends DurableObject<Cloudflare.Env> {
                 }
                 return {
                   url,
-                  finalUrl: url,
+                  finalUrl: REDIRECTS[url] ?? url,
                   status: 200,
                   contentType: "text/plain",
                   via: "text",
@@ -114,7 +122,7 @@ export class PiWebTestObject extends DurableObject<Cloudflare.Env> {
                   title: `Page ${url.slice(url.lastIndexOf("/") + 1)}`,
                   headers: {},
                   bytes: content.length,
-                  redirects: []
+                  redirects: REDIRECTS[url] === undefined ? [] : [url]
                 };
               }
             }
@@ -148,7 +156,10 @@ export class PiWebTestObject extends DurableObject<Cloudflare.Env> {
     this.#faux.setResponses(Array.from({ length: 20 }, () => script));
   }
 
-  /** The prompt's answer, and the stored tool result's text parts. */
+  /**
+   * The prompt's answer, the stored tool result's text parts, and for a code
+   * mode call, the subject of each of its nested calls.
+   */
   async prompt(text: string) {
     const response = await this.harness.prompt(text);
     const toolResult = response.messages
@@ -160,6 +171,14 @@ export class PiWebTestObject extends DurableObject<Cloudflare.Env> {
             part.type === "text" ? [part.text] : []
           )
         : [];
-    return { status: response.status, text: response.text, parts };
+    const details =
+      toolResult?.role === "toolResult"
+        ? (toolResult.details as Partial<CodemodeToolDetails> | undefined)
+        : undefined;
+    // Plain strings, so the stub's return type stays serializable.
+    const subjects = details?.calls?.map(
+      (call) => call.subject as Record<string, string> | undefined
+    );
+    return { status: response.status, text: response.text, parts, subjects };
   }
 }

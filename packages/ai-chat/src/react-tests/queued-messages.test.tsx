@@ -5,7 +5,7 @@
 // message list. A tab draws it after the streaming reply, once, and keeps
 // that order when the reply is stored and when the message joins.
 import { StrictMode, Suspense, act } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import type { UIMessage } from "ai";
 import type { useAgent } from "agents/react";
@@ -104,6 +104,15 @@ async function mount(agent: ReturnType<typeof useAgent>, resume = false) {
   return view;
 }
 
+// The hook draws a little after a frame arrives, and how long that takes
+// depends on the runner: each step waits for its list, not for a fixed time.
+function shows(view: { messages: UIMessage[] }, expected: string[]) {
+  return vi.waitFor(() => expect(drawn(view.messages)).toEqual(expected), {
+    timeout: 5000,
+    interval: 10
+  });
+}
+
 describe("a message queued behind a reply", () => {
   it("is drawn after the reply this tab streams, once, in every step", async () => {
     const { agent, sent, chunk, list } = fakeAgent("queued-local");
@@ -133,18 +142,14 @@ describe("a message queued behind a reply", () => {
       list([u1, u2], ["u2"]);
       await sleep(30);
     });
-    expect(drawn(view.messages)).toEqual([
-      "u1:Count to 40.",
-      "a1:1 2 ",
-      "u2:Say the word apple."
-    ]);
+    await shows(view, ["u1:Count to 40.", "a1:1 2 ", "u2:Say the word apple."]);
 
     // The reply keeps streaming above it.
     await act(async () => {
       chunk(request.id, { type: "text-delta", id: "t1", delta: "3 4" });
       await sleep(30);
     });
-    expect(drawn(view.messages)).toEqual([
+    await shows(view, [
       "u1:Count to 40.",
       "a1:1 2 3 4",
       "u2:Say the word apple."
@@ -165,7 +170,7 @@ describe("a message queued behind a reply", () => {
       list([u1, a1, u2], ["u2"]);
       await sleep(30);
     });
-    expect(drawn(view.messages)).toEqual([
+    await shows(view, [
       "u1:Count to 40.",
       "a1:1 2 3 4",
       "u2:Say the word apple."
@@ -176,7 +181,7 @@ describe("a message queued behind a reply", () => {
       list([u1, a1, u2]);
       await sleep(30);
     });
-    expect(drawn(view.messages)).toEqual([
+    await shows(view, [
       "u1:Count to 40.",
       "a1:1 2 3 4",
       "u2:Say the word apple."
@@ -201,7 +206,7 @@ describe("a message queued behind a reply", () => {
       chunk("r1", { type: "text-delta", id: "t1", delta: "3" });
       await sleep(30);
     });
-    expect(drawn(view.messages)).toEqual([
+    await shows(view, [
       "u1:Count to 40.",
       "a1:1 2 3",
       "u2:Say the word apple."
@@ -224,7 +229,7 @@ describe("a message queued behind a reply", () => {
       chunk("r2", { type: "text-delta", id: "t2", delta: "apple" });
       await sleep(30);
     });
-    expect(drawn(view.messages)).toEqual([
+    await shows(view, [
       "u1:Count to 40.",
       "a1:1 2 3",
       "u2:Say the word apple.",
@@ -333,6 +338,47 @@ describe("a message queued behind a reply", () => {
       await sleep(30);
     });
     expect(view.messages.map((m) => m.id)).not.toContain("u2");
+  });
+
+  it("a chat opened with the same initial messages array as the one before shows none of its messages", async () => {
+    const first = fakeAgent("switch-shared-a");
+    const second = fakeAgent("switch-shared-b");
+    // One array for every chat and every render, as an app's constant is.
+    const none: UIMessage[] = [];
+    const view: { messages: UIMessage[] } = { messages: [] };
+    const TestComponent = ({
+      agent
+    }: {
+      agent: ReturnType<typeof useAgent>;
+    }) => {
+      const chat = useAgentChat({
+        agent,
+        getInitialMessages: null,
+        messages: none,
+        resume: false
+      });
+      view.messages = chat.messages;
+      return <div>{chat.messages.length}</div>;
+    };
+    const screen = await act(async () =>
+      render(<TestComponent agent={first.agent} />, {
+        wrapper: ({ children }) => (
+          <StrictMode>
+            <Suspense fallback="Loading...">{children}</Suspense>
+          </StrictMode>
+        )
+      })
+    );
+    await act(async () => {
+      first.list([u1]);
+      await sleep(30);
+    });
+    expect(view.messages.map((m) => m.id)).toEqual(["u1"]);
+    await act(async () => {
+      screen.rerender(<TestComponent agent={second.agent} />);
+      await sleep(30);
+    });
+    expect(view.messages).toEqual([]);
   });
 
   it("goes when the server says it will not join", async () => {

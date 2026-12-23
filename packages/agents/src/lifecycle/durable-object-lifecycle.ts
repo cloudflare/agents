@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
+import { armFacetWake, registerFacetWakeArmer } from "./facet-wake";
 
 import { publishDiagnosticsEvent } from "../observability/diagnostics";
 import {
@@ -253,25 +254,7 @@ const facetWakeForgetters = new WeakMap<
   (key: string) => Promise<void>
 >();
 
-const facetWakeArmers = new WeakMap<
-  object,
-  (address: LifecycleRouteAddress, time: number) => Promise<void>
->();
-
-/**
- * @internal At the root: hold a wake job for a facet path at `time`. For a
- * capability moving a wake it used to mirror for a facet onto the facet
- * wake, once, when the root starts. `lifecycle` is the Lifecycle or a
- * capability's services object. It carries the lowest stamp, so any report
- * from the facet itself wins over it.
- */
-export function armFacetWake(
-  lifecycle: object,
-  address: LifecycleRouteAddress,
-  time: number
-): Promise<void> {
-  return facetWakeArmers.get(lifecycle)?.(address, time) ?? Promise.resolve();
-}
+export { armFacetWake };
 
 /**
  * @internal At the root: drop the wake jobs of a facet path and every path
@@ -402,7 +385,8 @@ function namedInstanceJobs(
       return job && ownJob(job, prefix);
     },
     list: () => jobs.list().map((job) => ownJob(job, prefix)),
-    rearm: () => jobs.rearm()
+    rearm: () => jobs.rearm(),
+    attemptsCounted: (id: string) => jobs.attemptsCounted(stored(id))
   });
 }
 
@@ -485,7 +469,7 @@ export class Lifecycle<
     facetWakeForgetters.set(this, (key) => this.#forgetFacetWakes(key));
     instanceListers.set(this, (stored) => this.#instances(stored));
     schemaForgetters.set(this, (id) => this.#schemaVersions.forget(id));
-    facetWakeArmers.set(this, (address, time) =>
+    registerFacetWakeArmer(this, (address, time) =>
       this.#holdFacetWake(address, time, 0)
     );
     this.#jobDriver = new JobDriver({
@@ -778,7 +762,7 @@ export class Lifecycle<
       })
     });
     // A capability reaches the facet wake through its services object.
-    facetWakeArmers.set(services, (address, time) =>
+    registerFacetWakeArmer(services, (address, time) =>
       this.#holdFacetWake(address, time, 0)
     );
     registerSchemaHandles(services, (id) =>
@@ -1280,6 +1264,24 @@ export class Lifecycle<
     return this.#startup;
   }
 
+  /** What {@link internal_beforeStartup} was given, in order. */
+  readonly #beforeStartup: Array<() => void | Promise<void>> = [];
+
+  /**
+   * @internal Run `prepare` at the beginning of startup, before capabilities
+   * are locked and started. It is the last moment a host can add a
+   * capability, and the first at which its subclass is fully constructed: a
+   * host whose capabilities depend on what a subclass declares (a method
+   * that reads the subclass's own fields) reads it here, not in its
+   * constructor.
+   *
+   * If `prepare` throws, startup fails and the next event starts again,
+   * calling it again: it must be safe to call twice.
+   */
+  internal_beforeStartup(prepare: () => void | Promise<void>): void {
+    this.#beforeStartup.push(prepare);
+  }
+
   async #runStartup(): Promise<void> {
     if (this.#ctx.id.name === undefined && this.#legacyName === undefined) {
       this.#legacyName = await this.#ctx.storage.get<string>(
@@ -1289,6 +1291,7 @@ export class Lifecycle<
     // Fail before host startup if neither native nor migrated identity exists.
     void this.name;
 
+    for (const prepare of this.#beforeStartup) await prepare();
     this.#capabilitiesLocked = true;
     const scope = new Set(lifecycleStartupScope.getStore());
     scope.add(this.#startupToken);
@@ -1379,7 +1382,8 @@ export class Lifecycle<
     throw new Error(
       `${this.#parentClassName} could not determine its Durable Object name. ` +
         "Address it with idFromName() or getByName(). In local development, " +
-        "update Wrangler/workerd and use a current compatibility_date. " +
+        "update your dev server (@cloudflare/vite-plugin or Wrangler) and " +
+        "use a current compatibilityDate. " +
         "newUniqueId(), idFromString(), and names over 1,024 bytes do not " +
         "expose ctx.id.name. Alarms created before 2026-03-15 must be " +
         "rescheduled from a named fetch or RPC handler."
@@ -1444,7 +1448,10 @@ export class Lifecycle<
         rearmAfter(() => this.#jobQueue.reschedule(owner, id, time)),
       get: (id: string) => this.#jobQueue.get(owner, id),
       list: () => this.#jobQueue.list(owner),
-      rearm: () => this.rearmAlarm()
+      rearm: () => this.rearmAlarm(),
+      attemptsCounted: (id: string) => {
+        if (this.#jobQueue.get(owner, id)) this.#clearFacetUnsettled(id);
+      }
     });
   }
 

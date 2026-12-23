@@ -1,7 +1,7 @@
 {
   "name": "@cloudflare/worker-bundler",
   "description": "Build and bundle Workers at runtime for Cloudflare Worker Loader binding",
-  "version": "0.2.6",
+  "version": "0.2.8",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -38,7 +38,7 @@
     "esbuild-wasm": "0.28.1",
     "fflate": "^0.8.2",
     "resolve.exports": "^2.0.3",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "smol-toml": "^1.9.0",
     "sucrase": "^3.35.1",
     "typescript": "^6.0.3"

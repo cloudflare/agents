@@ -8,6 +8,7 @@ import {
   replayCompletedChunks,
   replayErroredChunks
 } from "../../chat/stream-rows";
+import { REPLAY_CHUNK_BYTES } from "../../internal/platform-limits";
 import type { StreamBenchObject } from "../capabilities/streams-bench";
 
 function createAdapter(
@@ -90,6 +91,22 @@ describe("ReplyStreams settlement", () => {
       expect(stream.getStreamMetadata(child)?.status).toBe("completed");
       expect(stream.reclaim()).toBe(1);
       expect(stream.getStreamMetadata(child)).toBeNull();
+    });
+  });
+});
+
+describe("ReplyStreams chunk size", () => {
+  it("stores a chunk whose stored body is exactly REPLAY_CHUNK_BYTES, and leaves one byte more out of replay", async () => {
+    const stub = env.StreamBenchObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: StreamBenchObject, ctx) => {
+      const stream = createAdapter(instance, ctx.storage.sql);
+      const id = stream.start("limit-request");
+      // The stored body is the JSON string: two quotes around the text.
+      const body = (stored: number) => "x".repeat(stored - 2);
+      stream.storeChunk(id, body(REPLAY_CHUNK_BYTES));
+      expect(stream.getStreamChunks(id)).toHaveLength(1);
+      stream.storeChunk(id, body(REPLAY_CHUNK_BYTES + 1));
+      expect(stream.getStreamChunks(id)).toHaveLength(1);
     });
   });
 });

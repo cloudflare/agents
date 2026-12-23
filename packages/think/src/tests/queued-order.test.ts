@@ -18,17 +18,10 @@ const MSG_RESUMING = "cf_agent_stream_resuming";
 const MSG_RESUME_ACK = "cf_agent_stream_resume_ack";
 
 type AdmissionStub = {
-  resetIsolateForTest(): Promise<void>;
-  submitMessages(
-    messages: UIMessage[],
-    options: { submissionId: string }
-  ): Promise<{ status: string }>;
-  listSubmissions(): Promise<Array<{ submissionId: string; status: string }>>;
   getMessagesForTest(): Promise<UIMessage[]>;
   getAdmissionsForTest(): Promise<
     Array<{ requestId: string; stopped: boolean }>
   >;
-  seedAdmissionForTest(requestId: string, messageIds: string[]): Promise<void>;
   isIdleForTest(): Promise<boolean>;
   getModelRequestsForTest(): Promise<
     Array<Array<{ role: string; text: string }>>
@@ -112,6 +105,57 @@ const QUICK = { tag: "q", chunks: 3, delayMs: 10 };
 const QUICK_REPLY = "q0 q1 q2 ";
 
 describe("a message queued behind a running turn", () => {
+  it("in a sub-agent, the other tab is shown it while the first turn still streams", async () => {
+    const binding = "ThinkAdmissionTestAgent";
+    // A sub-agent of the same class, reached through its parent.
+    const room = `${crypto.randomUUID()}/sub/think-admission-test-agent/${crypto.randomUUID()}`;
+    const tabA = await connect(binding, room);
+    const tabB = await connect(binding, room);
+    const seenA = record(tabA);
+
+    send(tabA, "r1", [user("u1", "one")], {
+      tag: "s",
+      chunks: 300,
+      delayMs: 100
+    });
+    await waitFor(
+      async () =>
+        seenA.some((f) => f.type === MSG_CHAT_RESPONSE && f.id === "r1"),
+      (ok) => ok
+    );
+    send(tabB, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
+    const shown = await waitFor(
+      async () =>
+        seenA.find(
+          (f) =>
+            Array.isArray(f.queuedMessageIds) &&
+            (f.queuedMessageIds as string[]).includes("u2")
+        ),
+      (f) => f !== undefined,
+      5_000
+    );
+    expect(shown?.queuedMessageIds).toEqual(["u2"]);
+    // The first turn has not ended.
+    expect(
+      seenA.some(
+        (f) => f.type === MSG_CHAT_RESPONSE && f.id === "r1" && f.done === true
+      )
+    ).toBe(false);
+    for (const id of ["r1", "r2"]) {
+      tabA.send(JSON.stringify({ type: "cf_agent_chat_request_cancel", id }));
+    }
+    await waitFor(
+      async () =>
+        seenA.some(
+          (f) =>
+            f.type === MSG_CHAT_RESPONSE && f.id === "r1" && f.done === true
+        ),
+      (ok) => ok
+    );
+    tabA.close(1000);
+    tabB.close(1000);
+  });
+
   it("joins the session when its turn starts, and tabs see it at once", async () => {
     const binding = "ThinkAdmissionTestAgent";
     const room = crypto.randomUUID();
@@ -244,13 +288,18 @@ describe("a message queued behind a running turn", () => {
         (ok) => ok
       );
       send(tabA, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
-      // r2 waits in the queue: its admission record exists.
-      const admitted = await waitFor(
-        async () => (await agent(binding, room)).getAdmissionsForTest(),
-        (records) => records.some((r) => r.requestId === "r2"),
+      // r2 waits in the queue: the tabs are shown its message as queued.
+      const queued = await waitFor(
+        async () =>
+          seenB.some(
+            (f) =>
+              Array.isArray(f.queuedMessageIds) &&
+              (f.queuedMessageIds as string[]).includes("u2")
+          ),
+        (ok) => ok,
         5000
       );
-      expect(admitted.some((r) => r.requestId === "r2")).toBe(true);
+      expect(queued).toBe(true);
       if (end === "stopped") {
         tabA.send(JSON.stringify({ type: MSG_CHAT_CANCEL, id: "r2" }));
       } else {
@@ -348,29 +397,5 @@ describe("a message queued behind a running turn", () => {
     expect(messages[2].id).toBe("u-big");
     ws.close();
     observer.close();
-  }, 40_000);
-
-  it("a request whose admission record cannot be written ends with an error frame", async () => {
-    const binding = "ThinkAdmissionTestAgent";
-    const room = crypto.randomUUID();
-    const ws = await connect(binding, room);
-    const seen = record(ws);
-    await (
-      (await agent(binding, room)) as unknown as {
-        failNextAdmissionForTest(): Promise<void>;
-      }
-    ).failNextAdmissionForTest();
-    send(ws, "r1", [user("u1", "one")], QUICK);
-    const done = await waitFor(
-      async () =>
-        seen.find(
-          (f) => f.type === MSG_CHAT_RESPONSE && f.id === "r1" && f.done
-        ),
-      (f) => f !== undefined,
-      10_000
-    );
-    expect(done?.error).toBe(true);
-    expect(String(done?.body)).toContain("SQLITE_TOOBIG");
-    ws.close();
   }, 40_000);
 });

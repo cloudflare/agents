@@ -1,0 +1,68 @@
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { getAgentByName } from "agents";
+import {
+  maskIds,
+  settledShape,
+  shapeDifferences,
+  RELEASE_FIBER_TABLES
+} from "../../../agents/src/tests/helpers/release-storage";
+import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
+
+/**
+ * The upgrade leaves the storage of an object born on this version: the
+ * same tables, columns, indexes and KV keys. This test starts this version
+ * over the storage an ai-chat@0.12.3 root left (every table, row and KV
+ * key of a dump the release wrote, with work open: a reply streaming and a
+ * request queued behind it) and lists what differs from an object born
+ * here. The object born here is compared after
+ * the same activity (it settles one turn, as the upgraded one does when it
+ * finishes the reply the release left), and the list is empty: the
+ * migration leaves nothing but the release's three fiber tables, which
+ * stay, empty.
+ */
+describe("AIChatAgent upgraded over a release's storage", () => {
+  it("is made of what an AIChatAgent born on this version is made of", async () => {
+    const upgraded = `shape-upgraded-${crypto.randomUUID()}`;
+    // A reset stub stays broken: each call takes a new one.
+    const agent = (name: string) => getAgentByName(env.ResponseAgent, name);
+    const seeded = await (await agent(upgraded)).seedReleasedStorageForTest();
+    // The release's storage is there before the restart: every table and
+    // KV key of the dump, and nothing else.
+    expect(Object.keys(seeded.tables)).toEqual(
+      releasedChatStorage.master
+        .filter((entry) => entry.type === "table")
+        .map((entry) => entry.name)
+        .sort()
+    );
+    expect(seeded.kvKeys).toEqual(
+      Object.keys(releasedChatStorage.kv).map(maskIds).sort()
+    );
+    // The isolate ends, as a deploy ends it.
+    await (await agent(upgraded)).endIsolateForTest().catch(() => {});
+    // Read once the work the upgrade continues has stopped making tables
+    // and keys: the list is then the same on a slow machine.
+    const { shape: migrated } = await settledShape(
+      async () => (await agent(upgraded)).storageShapeForTest(),
+      { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
+    );
+    // Born here, after what the upgraded object did: it settled one turn.
+    const born = `shape-born-here-${crypto.randomUUID()}`;
+    expect(await (await agent(born)).settleOneTurnForTest()).toBe("completed");
+    const bornHere = await (await agent(born)).storageShapeForTest();
+
+    // Nothing differs: the migration leaves what an object born here has,
+    // but for the release's three fiber tables.
+    // The M2 exception is that they STAY: removing them at this start is
+    // what reset a sub-agent's tree. A change that drops them fails here.
+    expect(Object.keys(migrated.tables)).toEqual(
+      expect.arrayContaining([...RELEASE_FIBER_TABLES])
+    );
+    expect(
+      shapeDifferences(migrated, bornHere, {
+        // The M2 exception: they stay, and must be empty.
+        mayStayEmpty: RELEASE_FIBER_TABLES
+      })
+    ).toEqual([]);
+  }, 40_000);
+});

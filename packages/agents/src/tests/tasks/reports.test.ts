@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
 import { TaskSettlement } from "../../tasks/settlement";
 
@@ -336,10 +336,16 @@ describe("Tasks terminal reports across a reset", () => {
       }
     );
     await runDurableObjectAlarm(stub);
-    await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
-      expect(instance.reports).toContain("cut:aborted");
-      expect(instance.tasks.isSettled("cut")).toBe(true);
-    });
+    // The wake is due at once, so the object's own alarm may have taken it
+    // and still be delivering the report when the call above returns.
+    await vi.waitFor(
+      () =>
+        runInDurableObject(stub, async (instance: TaskHarnessObject) => {
+          expect(instance.reports).toContain("cut:aborted");
+          expect(instance.tasks.isSettled("cut")).toBe(true);
+        }),
+      { timeout: 5000, interval: 20 }
+    );
   });
 
   it("gives a cancelled run queued in a lane the report job while its report runs", async () => {
@@ -501,13 +507,23 @@ describe("Tasks terminal reports across a reset", () => {
       }
     );
     await runDurableObjectAlarm(stub);
-    await runDurableObjectAlarm(stub);
-    await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
-      expect(
-        instance.reports.filter((entry) => entry.endsWith(":skipped"))
-      ).toHaveLength(120);
-      expect(instance.reports).toContain("first:completed");
-    });
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        // The next batch runs off the first one's dispatch, not off an
+        // alarm: the replay is over when its job is gone.
+        await until(
+          () =>
+            state.storage.sql
+              .exec("SELECT id FROM cf_agents_jobs WHERE id = 'tasks:reports'")
+              .toArray().length === 0
+        );
+        expect(
+          instance.reports.filter((entry) => entry.endsWith(":skipped"))
+        ).toHaveLength(120);
+        expect(instance.reports).toContain("first:completed");
+      }
+    );
   });
 });
 

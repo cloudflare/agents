@@ -2,6 +2,15 @@ import { Agent, getCurrentAgent } from "../../index.ts";
 import type { Tasks } from "../../tasks/tasks";
 import { importLegacyFibers } from "../../fiber-runs";
 import {
+  alarmIsDue,
+  armReleaseAlarm,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedFibers from "../helpers/release-dumps/plain-fibers.json";
+import {
   createLegacyFiberTables,
   OPEN_FIBER_RUNS_SQL,
   storeAgentAsReleased
@@ -15,7 +24,80 @@ import type {
   StartFiberResult
 } from "../../index.ts";
 
+/** How many more times the probe migration's second step throws. */
+let migrationThrowsLeft = 0;
+
 export class TestRunFiberAgent extends Agent {
+  /**
+   * Replaces this object's storage with what an agents@0.34 Agent left
+   * that had fibers running and settled (a dump the release wrote).
+   * Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /**
+   * The release's storage with one more row: a Task run the release
+   * settled, under the id a managed fiber's row also holds.
+   */
+  async seedReleasedTaskUnderFiberIdForTest(key: string): Promise<string> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    const [fiber] = this.ctx.storage.sql
+      .exec<{
+        fiber_id: string;
+      }>("SELECT fiber_id FROM cf_agents_fibers WHERE idempotency_key = ?", key)
+      .toArray();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_agents_task_runs
+         (run_id, definition, state, result, created_at, updated_at, settled_at)
+       VALUES (?, 'app-task', 'completed', '"the task"', 1, 2, 2)`,
+      fiber.fiber_id
+    );
+    await this.ctx.storage.sync();
+    return fiber.fiber_id;
+  }
+
+  /** A Task run as stored, by its id. */
+  async taskRunForTest(
+    runId: string
+  ): Promise<{ definition: string; status: string; result: unknown } | null> {
+    const run = await this.tasks.get(runId);
+    return run
+      ? {
+          definition: run.definition,
+          status: run.status,
+          result: run.status === "completed" ? run.result : undefined
+        }
+      : null;
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedFibers as ReleaseDump);
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * Whether work is waiting or under way: an alarm whose time has come,
+   * or a fiber run that is pending or running.
+   */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
   static options = { keepAliveIntervalMs: 2_000 };
   // Stands in for a chat host's turn-fiber name, whose recovery owns its
   // own budget.
@@ -24,6 +106,67 @@ export class TestRunFiberAgent extends Agent {
   executionLog: string[] = [];
   recoveredFibers: FiberRecoveryContext[] = [];
   internalRecovered: string[] = [];
+
+  /**
+   * Two steps of the release-storage migration, when a test asks for
+   * them: each notes that it ran; the second can be made to throw.
+   */
+  protected override _releaseMigrationSteps() {
+    const steps = super._releaseMigrationSteps();
+    if (this.ctx.storage.kv.get("test:migration") !== true) return steps;
+    const note = (kv: SyncKvStorage, name: string) =>
+      kv.put("test:migration:ran", [
+        ...(kv.get<string[]>("test:migration:ran") ?? []),
+        name
+      ]);
+    return [
+      ...steps,
+      ({ sql, kv }: { sql: SqlStorage; kv: SyncKvStorage }) => {
+        // A table and a row too: what a failed migration must undo.
+        sql.exec("CREATE TABLE IF NOT EXISTS test_migration (note TEXT)");
+        sql.exec("INSERT INTO test_migration (note) VALUES ('first')");
+        note(kv, "first");
+      },
+      ({ kv }: { kv: SyncKvStorage }) => {
+        if (migrationThrowsLeft > 0) {
+          migrationThrowsLeft--;
+          throw new Error("the second step failed");
+        }
+        note(kv, "second");
+      }
+    ];
+  }
+
+  /** Ask for the probe migration's steps; `throws`: the second fails that often. */
+  armMigrationForTest(throws = 0): void {
+    this.ctx.storage.kv.put("test:migration", true);
+    migrationThrowsLeft = throws;
+  }
+
+  /** The object as the release left it: its key is there at the next start. */
+  leaveAsReleasedForTest(): void {
+    storeAgentAsReleased(this.ctx.storage);
+  }
+
+  /** The probe migration's steps that ran, in order, across starts. */
+  migrationRanForTest(): string[] {
+    return this.ctx.storage.kv.get<string[]>("test:migration:ran") ?? [];
+  }
+
+  /** The rows the probe migration's first step wrote; null with no table. */
+  migrationRowsForTest(): number | null {
+    const sql = this.ctx.storage.sql;
+    const [table] = sql
+      .exec("SELECT 1 FROM sqlite_master WHERE name = 'test_migration'")
+      .toArray();
+    if (!table) return null;
+    return sql.exec("SELECT note FROM test_migration").toArray().length;
+  }
+
+  /** Whether the release's schema version key is there. */
+  releaseKeyForTest(): boolean {
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
+  }
 
   protected override async _handleInternalFiberRecovery(
     ctx: FiberRecoveryContext
@@ -554,11 +697,24 @@ export class TestRunFiberAgent extends Agent {
   }
 
   /** Start and complete a managed fiber, then return its inspection. */
+  /** How often a `completeManaged` call's own body ran in this isolate. */
+  completeManagedBodies = 0;
+
+  async completeManagedBodyRuns(): Promise<number> {
+    return this.completeManagedBodies;
+  }
+
   async completeManaged(key: string): Promise<FiberInspection | null> {
-    const result = await this.startFiber("done", async () => {}, {
-      idempotencyKey: key,
-      waitForCompletion: true
-    });
+    const result = await this.startFiber(
+      "done",
+      async () => {
+        this.completeManagedBodies++;
+      },
+      {
+        idempotencyKey: key,
+        waitForCompletion: true
+      }
+    );
     return this.inspectFiber(result.fiberId);
   }
 
@@ -765,6 +921,25 @@ export class TestRunFiberAgent extends Agent {
       FROM cf_agents_task_runs WHERE run_id = ${id}
     `;
     return rows[0]?.value != null ? JSON.parse(rows[0].value) : null;
+  }
+
+  /**
+   * The release's fiber ledger with a managed fiber under `key` and an id
+   * of its own, on an object whose runs already hold a run under that
+   * key's name here; the object as the release left it, so this version's
+   * next start imports the ledger as at a first upgrade.
+   */
+  async insertLedgerFiberUnderHeldKey(id: string, key: string): Promise<void> {
+    this._legacyFiberTables();
+    const now = Date.now();
+    this.sql`
+      INSERT INTO cf_agents_fibers
+        (fiber_id, idempotency_key, name, status, snapshot, metadata_json,
+         error_message, created_at, started_at, completed_at)
+      VALUES
+        (${id}, ${key}, ${"managed"}, 'completed', NULL, NULL, NULL,
+         ${now}, ${now}, ${now})
+    `;
   }
 
   private _legacyFiberTables(): void {

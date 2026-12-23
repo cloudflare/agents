@@ -11,6 +11,7 @@
  *    execution-outcome role it can see in the prompt, so tests can assert what
  *    the model observed on each (auto-)continuation.
  */
+import type { Connection } from "agents";
 import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
@@ -168,6 +169,14 @@ function snapshotOutput(raw: unknown): ExecuteOutputSnapshot | undefined {
 }
 
 export class ThinkExecuteHitlAgent extends Think {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
   #codes: string[] = [`async () => await tools.deploy({ target: "prod" })`];
   #gatedCalls = 0;
 
@@ -175,8 +184,34 @@ export class ThinkExecuteHitlAgent extends Think {
     return this.#codes;
   }
 
+  /** The isolate is replaced: what was held in memory is gone. */
+  resetForTest(): void {
+    this.ctx.abort("test: reset");
+  }
+
   async setExecuteCodes(codes: string[]): Promise<void> {
     this.#codes = codes;
+  }
+
+  /** The approval card says what is deployed, and that it is risky. */
+  /** The request each `describePausedExecution` call was told. */
+  private _describedRequests: string[] = [];
+
+  async describedRequestsForTest(): Promise<string[]> {
+    return this._describedRequests;
+  }
+
+  override describePausedExecution(
+    pending: Array<{ args: unknown }>,
+    ctx?: { requestId: string; toolCallId: string }
+  ): {
+    summary: string;
+    risk: "high";
+  } {
+    if (ctx) this._describedRequests.push(ctx.requestId);
+    const target = (pending[0]?.args as { target?: string } | undefined)
+      ?.target;
+    return { summary: `Deploy to ${target}`, risk: "high" };
   }
 
   override getModel(): LanguageModel {
@@ -277,7 +312,13 @@ export class ThinkExecuteHitlAgent extends Think {
           out.push({
             toolCallId: part.toolCallId as string,
             state: part.state as string,
-            output: snapshotOutput(part.output)
+            output: snapshotOutput(part.output),
+            ...(part.approvalDescriptor !== undefined && {
+              approvalDescriptor: part.approvalDescriptor as Record<
+                string,
+                unknown
+              >
+            })
           });
         }
       }

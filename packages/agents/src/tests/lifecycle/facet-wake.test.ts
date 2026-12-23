@@ -27,13 +27,28 @@ describe("facet wake", () => {
     const pending = await agent.middlePush("m", "job-1", 0);
     expect(pending).toEqual(["job-1"]);
 
+    // The job is due at once, so the root's own alarm can run it before
+    // these reads. The root holds the facet's wake until the wake has run:
+    // the wake row is read first, then whether the job ran.
     const jobs = await agent.rootJobs();
-    expect(jobs.map((job) => job.id)).toEqual([wakeId("FacetWakeMiddle:m")]);
+    const ranAlready = (await agent.middleRan("m")).length > 0;
+    // Whatever the root holds is this facet's wake; it holds it unless the
+    // job has already run.
+    if (jobs.length > 0 || !ranAlready) {
+      expect(jobs.map((job) => job.id)).toEqual([wakeId("FacetWakeMiddle:m")]);
+    }
 
     await runDurableObjectAlarm(agent);
-    expect(await agent.middleRan("m")).toEqual(["job-1"]);
-    // Nothing left in the facet: the root's wake job is gone.
-    expect(await agent.rootJobs()).toEqual([]);
+    // The alarm that runs it may be the root's own, still in flight.
+    await vi.waitFor(
+      async () => {
+        expect(await agent.middleRan("m")).toEqual(["job-1"]);
+        // Nothing left in the facet: the root's wake job is gone.
+        expect(await agent.rootJobs()).toEqual([]);
+      },
+      // Inside the suite's own test timeout.
+      { timeout: 5000, interval: 20 }
+    );
   });
 
   it("runs a job two levels down and keeps one wake per facet path", async () => {
@@ -397,6 +412,25 @@ describe("facet wake", () => {
       expect(await agent.middleRan("m")).toContain("flaky");
       expect(await agent.middleUnsettled("m", "flaky")).toBeUndefined();
     });
+  });
+
+  it("starts a facet job's count again when its owner says it counts its cut-off attempts itself", async () => {
+    const agent = await root();
+    await agent.middlePush("m", "counted-x", 60_000);
+    // Two attempts ended with the isolate; this drive is the third.
+    await agent.middleMarkUnsettled("m", "counted-x", 2);
+    await agent.makeFacetWakesDueKeepingDrives();
+    await agent.middleMakeDue("m");
+
+    await runDurableObjectAlarm(agent);
+
+    // The attempt has not settled (its work is still running), and the
+    // count is gone: the owner's own bound decides, not the facet's seal.
+    await vi.waitFor(async () => {
+      expect(await agent.middlePending("m")).toEqual(["counted-x"]);
+      expect(await agent.middleUnsettled("m", "counted-x")).toBeUndefined();
+    });
+    expect(await agent.middleRan("m")).not.toContain("sealed:counted-x");
   });
 
   it("does not count a wake of a facet job whose handed-off work still runs", async () => {

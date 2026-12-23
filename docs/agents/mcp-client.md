@@ -58,10 +58,10 @@ available.
 
 ## Quick Start
 
-Install the exact MCP client peer used by this Agents release:
+Install the MCP client peer. Any 2.x release from 2.4.0 works:
 
 ```sh
-pnpm add agents @modelcontextprotocol/client@2.4.0
+pnpm add agents @modelcontextprotocol/client@^2.4.0
 ```
 
 The MCP client does not need `@modelcontextprotocol/sdk` or `@modelcontextprotocol/server`. Those packages are optional peers used only by the MCP server APIs.
@@ -272,7 +272,7 @@ MCP server URLs are checked before connecting, to prevent Server-Side Request Fo
 
 Loopback URLs are allowed for local development: `localhost`, names ending in `.localhost`, `127.0.0.0/8` and `[::1]`.
 
-The check reads the URL only and does not resolve DNS. Deployed Workers cannot reach private networks; the check matters most under `wrangler dev` and in other runtimes.
+The check reads the URL only and does not resolve DNS. Deployed Workers cannot reach private networks; the check matters most under `cf dev` and in other runtimes.
 
 ### Return Value
 
@@ -829,7 +829,7 @@ type MCPServersState = {
 type MCPServer = {
   name: string;
   server_url: string;
-  auth_url: string | null;
+  auth_url: string | null; // null for readonly connections
   state:
     | "ready"
     | "authenticating"

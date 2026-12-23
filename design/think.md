@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # Think
 
 An opinionated `Agent` base class for AI assistants. Think owns the chat lifecycle — the agentic loop, message persistence, streaming, client tools, resumable streams, durable recovery, and extensions — on Durable Object SQLite.
@@ -78,7 +80,7 @@ Regeneration (`trigger: "regenerate-message"`) appends a new assistant message u
 
 ### Durable execution
 
-Durable chat recovery is always on. Every chat turn runs as a `__cf_internal_chat_turn` Task, and `chatRecovery` accepts `true` (the default) or a tuning object, not `false`. When the object restarts and finds an interrupted turn, the shared `ChatRecoveryEngine` from `agents/chat` classifies it, persists any settled partial, calls `onChatRecovery(ctx)`, and dispatches a retry or continuation under an incident budget, in the interrupted turn's own `__cf_internal_chat_turn` run or in one started for the attempt (see [chat-turn-core.md](./chat-turn-core.md)). Clients see `cf_agent_chat_recovering` while this happens. Facet-hosted Think instances keep a root-owned Scheduler compatibility path until Tasks supports routed child wakes. See [chat-shared-layer.md](./chat-shared-layer.md#recovery-enginets) and [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md).
+Durable chat recovery is always on. Every chat turn runs as a `__cf_internal_chat_turn` Task, and `chatRecovery` accepts `true` (the default) or a tuning object, not `false`. When the object restarts and finds an interrupted turn, the shared `ChatRecoveryEngine` from `agents/chat` classifies it, persists any settled partial, calls `onChatRecovery(ctx)`, and dispatches a retry or continuation under an incident budget, in the interrupted turn's own `__cf_internal_chat_turn` run or in one started for the attempt. Clients see `cf_agent_chat_recovering` while this happens. Facet-hosted Think instances keep a root-owned Scheduler compatibility path until Tasks supports routed child wakes. See [chat-shared-layer.md](./chat-shared-layer.md#recovery-enginets) and [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md).
 
 `submitMessages()` adds durable acceptance with idempotency keys and status inspection; see [think-durable-submissions.md](./think-durable-submissions.md).
 
@@ -216,8 +218,6 @@ Think and `AIChatAgent` share Sessions, Streams, reconciliation, concurrency str
 - `AIChatAgent` converts legacy message shapes (`autoTransformMessages`) and accepts client transcript sync. Think expects current UI messages and is server-authoritative.
 - Think adds workspace tools, extensions, actions, channels, messengers, submissions, scheduled tasks, workflows, and `chat()` RPC.
 
-See [think-vs-aichat.md](./think-vs-aichat.md).
-
 ## Key decisions
 
 ### A base class instead of a mixin
@@ -285,10 +285,9 @@ Think's design — skills, extensions, tree-structured sessions, compaction, and
 
 ## History
 
-- [think-roadmap.md](./think-roadmap.md) — the original five-phase implementation plan (historical)
 - [chat-shared-layer.md](./chat-shared-layer.md) — primitives Think shares with `AIChatAgent`
 - [sessions.md](./sessions.md) and [rfc-sessions.md](./rfc-sessions.md) — Sessions as a Lifecycle capability
 - [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md) — shared recovery engine
-- [rfc-think-multi-session.md](./rfc-think-multi-session.md) (rejected) and [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md) (accepted) — multi-chat topology
+- [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md) (accepted) — multi-chat topology
 - [loopback.md](./loopback.md) — extension host bridge
-- [workspace.md](./workspace.md) — the Workspace behind Think's file tools
+- [workspace.md](./workspace.md) — the deprecated Shell Workspace that Think used before `@cloudflare/computer`, kept for data migration

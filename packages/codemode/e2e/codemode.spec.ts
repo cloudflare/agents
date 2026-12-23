@@ -7,7 +7,7 @@ import { test, expect } from "@playwright/test";
  *   user prompt → LLM generates code via createCodeTool → DynamicWorkerExecutor
  *   runs the code in an isolated Worker → tool functions called via RPC → result returned.
  *
- * Uses Workers AI (@cf/deepseek-ai/deepseek-v4.1-flash-1017) — no API key needed.
+ * Uses Workers AI, on the one test model (`scripts/test-model.ts`) — no API key needed.
  */
 
 async function runChat(

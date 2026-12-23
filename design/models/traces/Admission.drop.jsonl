@@ -1,0 +1,4 @@
+{"state":{"ends":[0,0,0],"arrived":0,"resets":0,"cancels":0}}
+{"state":{"ends":[0,0,0],"arrived":1,"resets":0,"cancels":0}}
+{"state":{"ends":[0,1,0],"arrived":2,"resets":0,"cancels":0}}
+{"state":{"ends":[1,1,0],"arrived":2,"resets":0,"cancels":0}}

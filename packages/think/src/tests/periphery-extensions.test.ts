@@ -3,8 +3,12 @@ import type { Context } from "agents/context";
 import { manifest } from "agents/skills";
 import { describe, expect, it, vi } from "vitest";
 import { callThinkHostApi, createThinkHostApi } from "../extensions/host-api";
-import { ExtensionManager as ExtensionCore } from "agents/internal";
-import { ReleasedWorkerHandle, releasedHookRules } from "../extensions/manager";
+import {
+  ExtensionManager as ExtensionCore,
+  type WorkerExtensionHandle
+} from "agents/internal";
+import { releasedHandle } from "../extensions/manager";
+import { releasedHookRules, type ReleasedHooks } from "../extensions/released";
 import { ThinkExtensionHooks } from "../extensions/wiring";
 import { SKILLS_CONTEXT_LABEL, ThinkSkills } from "../skills-runtime";
 import type { TurnContext } from "../turn-types";
@@ -20,7 +24,9 @@ function fakeCore(
   subscribers: Record<string, Array<[string, Hook]>>,
   timeoutMs: number
 ) {
-  const core = new ExtensionCore(releasedHookRules(() => timeoutMs));
+  const core = new ExtensionCore<ReleasedHooks>(
+    releasedHookRules(() => timeoutMs)
+  );
   const hooksOf = new Map<string, { hooks: string[]; hook: Hook }>();
   for (const [hookName, list] of Object.entries(subscribers)) {
     for (const [name, hook] of list) {
@@ -33,20 +39,21 @@ function fakeCore(
     // The extension runtime's entrypoint, answering hooks as a released
     // extension's handler does.
     const worker = {
+      unload: () => {},
       describe: async () => ({ hooks }),
       build: async () => ({ tools: [], prompt: [] }),
       execute: async () => ({ ok: true as const, output: undefined }),
-      cancel: async () => {},
+      cancel: () => {},
+      validate: async () => ({ ok: true as const, value: undefined }),
+      modelOutput: async () => undefined,
+      needsApproval: async () => false,
       hook: async (hookName: string, snapshot: unknown) => {
         const parsed = JSON.parse((await hook(hookName, snapshot)) || "{}");
         if (parsed.error) throw new Error(parsed.error);
         return parsed.result;
       }
-    };
-    core.load(
-      name,
-      ReleasedWorkerHandle.open({ name, version: "1.0.0" }, worker)
-    );
+    } as unknown as WorkerExtensionHandle<ReleasedHooks>;
+    core.load(name, Promise.resolve(releasedHandle(worker)));
   }
   return core;
 }

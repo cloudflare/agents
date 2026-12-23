@@ -3,6 +3,7 @@ export {
   DynamicWorkerExecutor,
   ToolDispatcher,
   type DynamicWorkerExecutorOptions,
+  type DynamicWorkerLimits,
   type Executor,
   type ExecuteResult,
   type ExecuteOptions,

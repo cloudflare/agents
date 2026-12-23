@@ -135,6 +135,13 @@ export type LifecycleJobs = {
    * for existing jobs (e.g. an idempotent push that deduplicated).
    */
   readonly rearm: () => Promise<void>;
+  /**
+   * @internal The owner has counted this job's cut-off attempts itself and
+   * bounds them by its own rule: the Lifecycle's count of them (kept in a
+   * sub-agent, where a reset leaves no chance to record a strike, and which
+   * seals the job at its limit) starts again.
+   */
+  readonly attemptsCounted: (id: string) => void;
 };
 
 /** @internal Raw `cf_agents_jobs` SQLite row. */
@@ -251,6 +258,9 @@ export class JobQueue {
 
   #ensureTable(): void {
     if (this.#tableEnsured) return;
+    // The last two columns come after `created_at`: where they are in a
+    // table an earlier version made and this one added them to, so both
+    // are one shape.
     this.#storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_agents_jobs (
         id TEXT PRIMARY KEY NOT NULL,
@@ -265,9 +275,9 @@ export class JobQueue {
         recovery_loop INTEGER NOT NULL DEFAULT 0,
         running INTEGER NOT NULL DEFAULT 0,
         execution_started_at INTEGER,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
         attempts INTEGER NOT NULL DEFAULT 0,
-        held_since INTEGER,
-        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+        held_since INTEGER
       ) WITHOUT ROWID`);
     // Tables created before attempts were counted get the columns; their
     // pending jobs start at zero. Recorded once, so a start with the

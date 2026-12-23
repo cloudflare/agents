@@ -26,6 +26,9 @@ export default defineConfig({
   test: {
     name: "workers",
     retry: 0,
+    // A test that reaches its end without one assertion fails: it proves
+    // nothing, and reads as coverage.
+    expect: { requireAssertions: true },
     include: [path.join(testsDir, "**/*.test.ts")],
     setupFiles: [path.join(testsDir, "setup.ts")],
     testTimeout: 10000,

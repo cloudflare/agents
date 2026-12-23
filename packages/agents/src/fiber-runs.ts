@@ -24,7 +24,6 @@ import type {
   FiberRecoveryContext,
   FiberRecoveryResult,
   FiberRunRow,
-  FiberStashContext,
   FiberStatus,
   InternalFiberOptions,
   ListFibersOptions,
@@ -33,6 +32,7 @@ import type {
 } from "./fiber-types";
 import { armFacetWake } from "./lifecycle/durable-object-lifecycle";
 import { backoffDelay } from "./retries";
+import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
@@ -87,30 +87,9 @@ type FiberLocal = {
   outcome?: { ok: true; value: unknown } | { ok: false; error: unknown };
 };
 
-const fiberStash = new AsyncLocalStorage<FiberStashContext>();
-
-/**
- * Run `fn` with `context` as the current fiber for `stashCurrentFiber()`.
- *
- * @internal
- */
-export function withFiberStash<T>(context: FiberStashContext, fn: () => T): T {
-  return fiberStash.run(context, fn);
-}
-
-/**
- * Checkpoint data for the fiber running in the current async context.
- * Throws outside a fiber.
- *
- * @internal
- */
-export function stashCurrentFiber(data: unknown): void {
-  const context = fiberStash.getStore();
-  if (!context) {
-    throw new Error("stash() called outside a fiber");
-  }
-  context.stash(data);
-}
+// The current fiber's stash sink lives in `fiber-stash.ts`, which imports
+// nothing, so chat code can set it without loading the Lifecycle.
+export { stashCurrentFiber, withFiberStash } from "./fiber-stash";
 
 /** @internal What fiber runs need from the Agent that hosts them. */
 export type FiberHost = {
@@ -176,7 +155,7 @@ async function runBody(
     // The run's claim wake, renewed every heartbeat while this runs, keeps
     // the object alive.
     const value = await local.context(() =>
-      fiberStash.run({ id, signal, stash }, () =>
+      withFiberStash({ id, signal, stash }, () =>
         local.fn({ id, signal, stash, snapshot: null })
       )
     );
@@ -827,6 +806,65 @@ async function waitForFiber(
 
 const LEGACY_SCHEMA_KEY = "cf_agents:fibers_schema_version";
 const LEGACY_FACET_INDEX = "cf_agents_facet_runs";
+const LEGACY_RUNS = "cf_agents_runs";
+
+/**
+ * @internal Whether a release from before fibers ran on Tasks still holds
+ * an unsettled fiber named `name` in its own table (this start has not
+ * carried that table forward yet). For a host whose start reads what such
+ * a fiber owns before the carry runs.
+ */
+export function legacyFiberOpen(
+  storage: DurableObjectStorage,
+  name: string
+): boolean {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return false;
+  return storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS} WHERE name = ? LIMIT 1`, name)
+    .toArray()
+    .some((row) => (row.completed_at ?? null) === null);
+}
+
+/**
+ * @internal What such an unsettled fiber stashed, as its carry would read
+ * it. For a host whose start hands it on before the carry runs.
+ */
+export function legacyFiberSnapshot(
+  storage: DurableObjectStorage,
+  name: string
+): TaskJson | undefined {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return undefined;
+  const row = storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS} WHERE name = ? LIMIT 1`, name)
+    .toArray()
+    .find((found) => (found.completed_at ?? null) === null);
+  return row ? parseJson((row.snapshot as string | null) ?? null) : undefined;
+}
+
+/**
+ * @internal The unsettled fibers such a release still holds in its own
+ * table whose names start with `prefix`, with what each stashed. For a
+ * host whose start must act on them before the carry runs.
+ */
+export function legacyOpenFibers(
+  storage: DurableObjectStorage,
+  prefix: string
+): { name: string; snapshot: TaskJson | undefined; createdAt: number }[] {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return [];
+  return storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS}`)
+    .toArray()
+    .filter(
+      (row) =>
+        (row.completed_at ?? null) === null &&
+        String(row.name).startsWith(prefix)
+    )
+    .map((row) => ({
+      name: String(row.name),
+      snapshot: parseJson((row.snapshot as string | null) ?? null),
+      createdAt: Number(row.created_at)
+    }));
+}
 
 /** Which of the old fiber tables exist, in one read of the schema. */
 function legacyTables(storage: DurableObjectStorage): Set<string> {
@@ -864,11 +902,10 @@ export async function importLegacyFibers(
 ): Promise<void> {
   const tables = legacyTables(storage);
   if (tables.size === 0) return;
-  // In a facet the tables are emptied, not dropped: a facet dropping
-  // indexed tables reset the storage of the tree it was started in on a
-  // deployment (RUNTIME-FACTS), so an empty table stays.
+  // The tables are emptied, never dropped: no way of dropping them at a
+  // start has measured clean on a deployment (a later release drops
+  // them). An empty table stays, and is skipped here.
   if (
-    facet &&
     [...tables].every(
       (table) =>
         storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length ===
@@ -877,15 +914,12 @@ export async function importLegacyFibers(
   ) {
     return;
   }
-  const discard = (table: string) =>
-    storage.sql.exec(
-      facet ? `DELETE FROM ${table}` : `DROP TABLE IF EXISTS ${table}`
-    );
+  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);
   }
-  const hasRuns = tables.has("cf_agents_runs");
+  const hasRuns = tables.has(LEGACY_RUNS);
   const hasLedger = tables.has("cf_agents_fibers");
   if (!hasRuns && !hasLedger) return;
   const runs = hasRuns
@@ -951,7 +985,7 @@ export async function importLegacyFibers(
     });
   }
 
-  if (hasRuns) discard("cf_agents_runs");
+  if (hasRuns) discard(LEGACY_RUNS);
   if (hasLedger) discard("cf_agents_fibers");
   storage.kv.delete(LEGACY_SCHEMA_KEY);
 }
@@ -1002,6 +1036,14 @@ async function importManaged(
     checkpoint[CRASHES] = 1;
     if (state.settledAt !== null) checkpoint[INTERRUPTED_AT] = state.settledAt;
     if (state.error !== null) checkpoint[INTERRUPTED_REASON] = state.error;
+  }
+  // The key already names a run here under another id (a Task the app
+  // ran under the same name as this fiber's key): the one held stands and
+  // this fiber is not carried. Two runs under one key cannot be stored,
+  // and the start must not fail on it.
+  if (row.idempotency_key !== null) {
+    const held = tasks.peekByIdempotencyKey(KEY_PREFIX + row.idempotency_key);
+    if (held && held.runId !== row.fiber_id) return;
   }
   await tasks.importRun({
     runId: row.fiber_id,

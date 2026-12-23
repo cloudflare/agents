@@ -12,7 +12,7 @@ pnpm install
 pnpm run start
 ```
 
-The example uses a remote Workers AI binding, so Wrangler may ask you to log in.
+The example uses a remote Workers AI binding, so `cf` may ask you to log in (`npx cf auth login`).
 No API key is required.
 
 ## Client

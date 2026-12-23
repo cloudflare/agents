@@ -110,6 +110,87 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(message.stopReason).toBe("stop");
   });
 
+  it("opts a dynamic route in to Workers AI reasoning controls", async () => {
+    const binding = fakeBinding(() => sseResponse(workersAITextStream()));
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(
+        ai("dynamic/support", { workersAI: true, reasoningEffort: null }),
+        userContext("hi")
+      )
+    );
+
+    expect(binding.calls[0]?.input).toMatchObject({
+      chat_template_kwargs: { enable_thinking: false }
+    });
+    expect(binding.calls[0]?.input).not.toHaveProperty("reasoning_effort");
+    expect(
+      message.diagnostics?.find((d) => d.type === "cloudflare-compat")
+    ).toBeUndefined();
+  });
+
+  it("keeps a dynamic route strict without the per-model opt-in", async () => {
+    const binding = fakeBinding(() => sseResponse(workersAITextStream()));
+    const ai = createAI({ binding: asAi(binding) });
+    for (const workersAI of [undefined, false]) {
+      const { message } = await collectEvents(
+        ai.stream(
+          ai("dynamic/support", { workersAI, reasoningEffort: null }),
+          userContext("hi")
+        )
+      );
+      expect(binding.calls.at(-1)?.input).not.toHaveProperty(
+        "chat_template_kwargs"
+      );
+      const warnings = (
+        message.diagnostics?.find((d) => d.type === "cloudflare-compat")
+          ?.details as { warnings: { feature: string }[] } | undefined
+      )?.warnings;
+      expect(warnings?.map((warning) => warning.feature)).toContain(
+        "reasoning-off"
+      );
+    }
+  });
+
+  it("keeps a route opt-in local to its fallback leg", async () => {
+    const binding = fakeBinding((call) =>
+      call.kind === "run" && call.model === "dynamic/support"
+        ? jsonResponse(billingError(), { status: 402 })
+        : sseResponse(workersAITextStream())
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    for (const fallback of [
+      // A string leg inherits `reasoningEffort` from the chain, not `workersAI`.
+      "dynamic/backup",
+      ai("dynamic/backup", { reasoningEffort: null, workersAI: true })
+    ]) {
+      await collectEvents(
+        ai.stream(
+          ai("dynamic/support", {
+            fallback: [fallback],
+            reasoningEffort: null,
+            workersAI: true
+          }),
+          userContext("hi")
+        )
+      );
+      expect(binding.calls.at(-2)?.input).toHaveProperty(
+        "chat_template_kwargs.enable_thinking",
+        false
+      );
+      if (typeof fallback === "string") {
+        expect(binding.calls.at(-1)?.input).not.toHaveProperty(
+          "chat_template_kwargs"
+        );
+      } else {
+        expect(binding.calls.at(-1)?.input).toHaveProperty(
+          "chat_template_kwargs.enable_thinking",
+          false
+        );
+      }
+    }
+  });
+
   it("reads OpenAI chunks that carry usage: null until the last one", async () => {
     // A dynamic route served by an OpenAI model streams OpenAI's own chunks:
     // `usage` is `null` on every chunk but the final one (live capture).
@@ -144,6 +225,86 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(message.content).toEqual([{ text: "one, two", type: "text" }]);
     expect(message.usage.input).toBe(9);
     expect(message.usage.output).toBe(4);
+  });
+
+  describe("without maxTokens", () => {
+    async function sentMaxTokens(
+      model: string,
+      {
+        prompt = "hi",
+        simple = true,
+        callMaxTokens,
+        ...options
+      }: SentOptions = {}
+    ): Promise<unknown> {
+      const binding = fakeBinding(() => sseResponse(workersAITextStream()));
+      const ai = createAI({ binding: asAi(binding) });
+      const target = ai(model as typeof MODEL, options);
+      const context = userContext(prompt);
+      await collectEvents(
+        simple
+          ? ai.streamSimple(target, context, { maxTokens: callMaxTokens })
+          : ai.stream(target, context)
+      );
+      return field(binding.calls[0]?.input, "max_tokens");
+    }
+    type SentOptions = {
+      prompt?: string;
+      simple?: boolean;
+      /** The model's own limit. */
+      maxTokens?: number;
+      /** The limit set for this one call. */
+      callMaxTokens?: number;
+    };
+
+    // Workers AI stops these at 256 tokens when a request sets no cap (#2681).
+    it("asks a model that would stop at 256 tokens for its own limit", async () => {
+      expect(await sentMaxTokens("@cf/openai/gpt-oss-120b")).toBe(16_384);
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { maxTokens: 2_000 })
+      ).toBe(2_000);
+    });
+
+    it("sends the call's own maxTokens instead when it has one", async () => {
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { callMaxTokens: 100 })
+      ).toBe(100);
+    });
+
+    it("sends no cap when the room left is under 256 tokens", async () => {
+      // About 19,850 of the 24,000 tokens, which leaves 54 after pi-ai's 4,096.
+      expect(
+        await sentMaxTokens("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+          prompt: "x".repeat(69_475)
+        })
+      ).toBeUndefined();
+      // A model limit under 256 is still the limit.
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { maxTokens: 100 })
+      ).toBe(100);
+    });
+
+    it("leaves room for the input in the context window", async () => {
+      // A 24,000-token window: 7,000 characters are about 2,000 tokens, and
+      // pi-ai keeps 4,096 more free.
+      const sent = await sentMaxTokens(
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        { prompt: "x".repeat(7_000) }
+      );
+      expect(sent).toBeGreaterThan(17_000);
+      expect(sent).toBeLessThanOrEqual(24_000 - 2_000 - 4_096);
+    });
+
+    it("sends no cap to a model that writes up to its own limit", async () => {
+      expect(await sentMaxTokens("@cf/zai-org/glm-5.3")).toBeUndefined();
+      expect(await sentMaxTokens(MODEL)).toBeUndefined();
+    });
+
+    it("sends no cap for a full-options stream, as pi-ai does", async () => {
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { simple: false })
+      ).toBeUndefined();
+    });
   });
 
   it("sends the chat-completions body through the binding with gateway options", async () => {
@@ -684,7 +845,7 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
   });
 
   describe("an OpenRouter stop with no visible output", () => {
-    // OpenRouter reports an upstream failure it does not recognize as "stop";
+    // OpenRouter reports Gemini's MALFORMED_RESPONSE after reasoning as "stop";
     // pi-ai retries such a stop when nothing visible came before it.
     async function openRouterStop(
       deltas: Record<string, unknown>[],
@@ -731,17 +892,19 @@ describe("pi-ai: vendor reasoning and tool calls on the chat-completions wire", 
       expect(isRetryableAssistantError(message)).toBe(true);
     });
 
-    it("counts whitespace as no output, and Gemini's OTHER as a failure", async () => {
+    it("counts whitespace as no output, and reads the native reason in any case", async () => {
       const message = await openRouterStop(
         [{ content: "  ", role: "assistant" }],
-        "OTHER"
+        "malformed_response"
       );
       expect(message.stopReason).toBe("error");
       expect(isRetryableAssistantError(message)).toBe(true);
     });
 
-    it("stays a stop when the native reason is a clean stop, in any case", async () => {
-      for (const native of ["end_turn", "End_Turn"]) {
+    it("stays a stop for any other native reason, recorded but not retried", async () => {
+      // A clean stop, and failures a retry would not fix (SAFETY), or that
+      // OpenRouter's own mapping may treat as clean (Gemini's OTHER).
+      for (const native of ["end_turn", "End_Turn", "OTHER", "SAFETY"]) {
         const message = await openRouterStop([], native);
         expect(message.stopReason).toBe("stop");
         expect(message.rawStopReason).toBe(`stop.${native}`);

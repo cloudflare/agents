@@ -1,0 +1,2 @@
+{"action":"LiveFail","state":{"run":"backoff","events":["detected","attempt","scheduled"],"reports":0}}
+{"action":"Cancel","params":["stop"],"state":{"run":"ended","events":["detected","attempt","scheduled","skipped"]}}

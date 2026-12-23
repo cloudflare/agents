@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # Sessions
 
 The design record for `agents/sessions`, the durable conversation-history capability shared by `@cloudflare/think`, `@cloudflare/ai-chat`, and plain Lifecycle Objects.
@@ -196,5 +198,5 @@ There is no ceiling and therefore no size error. A host that accepts arbitrary u
 ## Key decisions
 
 - [rfc-sessions.md](./rfc-sessions.md): capability, schema, ownership, and migration decision
-- [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md): one Durable Object per conversation behind a per-user hub (supersedes the rejected [rfc-think-multi-session.md](./rfc-think-multi-session.md))
+- [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md): one Durable Object per conversation behind a per-user hub
 - [rfc-streams.md](./rfc-streams.md): Lifecycle capability and streamed-read precedent

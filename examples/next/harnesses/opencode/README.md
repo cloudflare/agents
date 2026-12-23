@@ -16,7 +16,12 @@ This example is the only documentation for them for now.
   ```ts
   readonly harness = new OpenCodeHarness({
     opencode: ({ storage }) =>
-      OpenCodeWorkerd.create({ storage, plugins: [this.ai.plugin] }),
+      OpenCodeWorkerd.create({
+        storage,
+        config: { automations: false },
+        models: { fetch: false, snapshot: false },
+        plugins: [this.ai.plugin]
+      }),
     defaults: { model: this.ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017") }
   });
   ```
@@ -72,7 +77,7 @@ pnpm run start
 ```
 
 The example uses the remote Workers AI binding, which may incur Workers AI
-usage. It needs no API key. If your Wrangler login can see more than one
+usage. It needs no API key. If your `cf` login can see more than one
 account, set `CLOUDFLARE_ACCOUNT_ID` when starting.
 
 Each browser gets its own Durable Object, named by a random id kept in
@@ -80,7 +85,7 @@ Each browser gets its own Durable Object, named by a random id kept in
 chats and another's: anyone who has it can read and use them. A real app
 routes to an object the user is authorized for, and puts quotas on prompts:
 this example only caps a prompt at 100,000 characters. OpenCode adds
-about 3.7 MB (gzip) to the Worker, so deploying needs the Workers Paid plan.
+about 4.6 MB (gzip) to the Worker, so deploying needs the Workers Paid plan.
 
 ## What to try
 
@@ -102,6 +107,14 @@ By default OpenCode wraps plugin tools in its `execute` code-mode tool;
 
 There's no shell: `exec` runs JavaScript modules only, with no npm.
 
+OpenCode's automations (reminders, timers, cron jobs) aren't supported here
+yet. In a Durable Object they would be created but never run, because
+OpenCode's Workers build doesn't run them
+([anomalyco/opencode#66133](https://github.com/anomalyco/opencode/issues/66133)).
+Set `config: { automations: false }` in `OpenCodeWorkerd.create`, as this
+example does, so the model isn't offered them and doesn't promise a reminder
+that never comes.
+
 The OpenCode CLI can't attach to a session here yet. OpenCode doesn't
 expose its in-process HTTP handler
 ([anomalyco/opencode#54803](https://github.com/anomalyco/opencode/issues/54803),
@@ -118,4 +131,4 @@ model sometimes starts over or wraps up early.
 
 `vite.config.ts` stubs one file inside `effect`, which OpenCode is built on:
 the Scalar API reference UI, which Vite's import analysis can't parse and
-OpenCode never serves here. Wrangler builds the Worker without the stub.
+OpenCode never serves here.

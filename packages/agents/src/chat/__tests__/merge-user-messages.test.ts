@@ -1,9 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { UIMessage } from "ai";
-import {
-  mergeQueuedUserMessages,
-  mergeUserMessages
-} from "../merge-user-messages";
+import { mergeUserMessages } from "../merge-user-messages";
 
 function user(id: string, ...parts: UIMessage["parts"]): UIMessage {
   return { id, role: "user", parts };
@@ -43,40 +40,5 @@ describe("mergeUserMessages", () => {
 
   it("throws on an empty list", () => {
     expect(() => mergeUserMessages([])).toThrow();
-  });
-});
-
-describe("mergeQueuedUserMessages", () => {
-  const assistant: UIMessage = {
-    id: "r",
-    role: "assistant",
-    parts: [text("reply")]
-  };
-
-  it("merges the run of user messages that starts at the index", () => {
-    const merged = mergeQueuedUserMessages(
-      [
-        user("q", text("q")),
-        assistant,
-        user("a", text("1")),
-        user("b", text("2"))
-      ],
-      2
-    );
-    expect(merged).toEqual([
-      user("q", text("q")),
-      assistant,
-      user("b", text("1\n\n2"))
-    ]);
-  });
-
-  it("returns null for fewer than two queued messages", () => {
-    expect(mergeQueuedUserMessages([assistant, user("a")], 1)).toBeNull();
-  });
-
-  it("warns and returns null when the index is not a user message", () => {
-    const warn = vi.fn();
-    expect(mergeQueuedUserMessages([assistant], 0, warn)).toBeNull();
-    expect(warn).toHaveBeenCalledOnce();
   });
 });

@@ -1,4 +1,5 @@
 .env
 dist
+.cloudflare
 .wrangler
 node_modules

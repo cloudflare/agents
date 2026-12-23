@@ -4,7 +4,7 @@
  * @beta
  */
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import type { ToolOutcome, ToolRegistration } from "@earendil-works/pi-durable";
 import { int, nul, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
   MAX_WEB_FETCH_URL_LENGTH,
@@ -102,6 +102,32 @@ export type WebFetchToolDetails =
       contentType?: string;
     };
 
+/** The most compact JSON characters pi keeps of a nested call's subject. */
+const MAX_SUBJECT_CHARS = 1024;
+
+/**
+ * What a nested `web_fetch` call fetched: `{ url }`, plus `finalUrl` when a
+ * completed fetch was redirected somewhere else. `finalUrl` is left out
+ * when it would push the subject past pi's limit, since pi drops a subject
+ * that's too long whole.
+ */
+function webFetchSubject(
+  url: string,
+  outcome: ToolOutcome<WebFetchToolDetails> | undefined
+): { url: string; finalUrl?: string } {
+  const details = outcome?.details;
+  // Only a fetch that followed a redirect: the source normalizes the URL
+  // (`https://example.com` lands on `https://example.com/`), so comparing
+  // the strings would report redirects that never happened.
+  if (details?.ok !== true || details.output.redirects.length === 0) {
+    return { url };
+  }
+  const subject = { url, finalUrl: details.output.finalUrl };
+  return JSON.stringify(subject).length <= MAX_SUBJECT_CHARS
+    ? subject
+    : { url };
+}
+
 /**
  * Create a pi tool that reads a URL as Markdown, JSON, or text. Install it
  * on a registry like any other pi tool.
@@ -143,6 +169,8 @@ export function webFetchTool(
     parameters: webFetchParameters(),
     structuredOutputSchema: webFetchOutputSchema(),
     replay: "safe",
+    // What a code mode script's call fetched, in its listing of nested calls.
+    subject: ({ url }, outcome) => webFetchSubject(url, outcome),
     async execute(input, _api, context) {
       const run = await core.run(input, { signal: context.abortSignal });
       if (run.ok) {

@@ -4,16 +4,14 @@
  *
  * Both hosts used to classify the turn and dispatch its recovery with their
  * own copies of these rules. They are pure here: the engine reads the
- * evidence, calls {@link interruptedTurnKind} before it opens the incident
- * and {@link planInterruptedTurn} after it stored what the turn streamed, and
- * schedules what the plan says.
+ * evidence, calls {@link planInterruptedTurn} after it stored what the turn
+ * streamed, and schedules what the plan says.
  *
  * @internal Sibling-package support for AI Chat and Think.
  */
 
 import type { ChatRecoveryOptions } from "./lifecycle";
 import type { ChatFiberSnapshot } from "./recovery";
-import type { ChatRecoveryKind } from "./recovery-incident";
 
 /**
  * The latest stored message, as recovery reads it.
@@ -65,8 +63,9 @@ function streamEnded(evidence: InterruptedTurnEvidence): boolean {
 /**
  * The question a turn that left no reply should answer again, or `null`.
  *
- * A new turn (not a continuation) answers its question again when that
- * question is still the latest message: nothing of its reply is stored. A
+ * A new turn (not a continuation) answers again when a question is still
+ * the latest message: nothing of its reply is stored. That is its own
+ * question, or a later one stored behind it that nothing else answers. A
  * regeneration branches beside the reply it replaces, so that reply, not the
  * question, is still the leaf, and the question is the branch's parent.
  *
@@ -92,32 +91,13 @@ export function questionToRetry(
         }
       : null;
   }
-  return leaf.role === "user" && leaf.id === snapshot.latestUserMessageId
-    ? { questionId: snapshot.latestUserMessageId }
-    : null;
-}
-
-/**
- * The kind the incident is opened with, before anything is stored: `retry`
- * when the turn left nothing of its reply, `continue` otherwise.
- *
- * @param partialHoldsContent - Whether what the turn streamed holds anything
- *   that would be stored. The host decides, by its own rules for what a
- *   stored reply drops.
- * @param leaf - The latest stored message.
- *
- * @internal
- */
-export function interruptedTurnKind(
-  evidence: InterruptedTurnEvidence,
-  partialHoldsContent: boolean,
-  leaf: RecoveryLeaf
-): ChatRecoveryKind {
-  return !partialHoldsContent &&
-    !streamEnded(evidence) &&
-    questionToRetry(evidence.snapshot, leaf) !== null
-    ? "retry"
-    : "continue";
+  // The latest message is a question: the turn's own, or one stored after
+  // it that no turn answers. A release stored every queued question when it
+  // was sent and kept its queue in memory, so after an upgrade the cut-off
+  // turn's question is followed by the others; from this version on a
+  // queued question is stored when its own turn starts. Either way the
+  // latest question is the one to answer.
+  return leaf.role === "user" ? { questionId: leaf.id } : null;
 }
 
 /**

@@ -147,6 +147,19 @@ describe("reconnect after a drop with an async query", () => {
     let token = 0;
     const query = async () => ({ token: String(++token) });
     let agentRef: { call(method: string): Promise<unknown> } | undefined;
+    // The drop, as the hook sees it: its socket's close. With a short
+    // reconnect delay the hook can be identified again before a poll of its
+    // status ever reads "connecting", so the test waits on the close itself.
+    let droppedAt: number | undefined;
+    let dropped!: () => void;
+    const drop = new Promise<void>((resolve) => {
+      dropped = resolve;
+    });
+    let connected = false;
+    let identifiedAgain!: (at: number) => void;
+    const reidentified = new Promise<number>((resolve) => {
+      identifiedAgain = resolve;
+    });
     function Probe() {
       const agent = useAgent({
         agent: "TestResetAgent",
@@ -154,6 +167,14 @@ describe("reconnect after a drop with an async query", () => {
         host,
         protocol,
         query,
+        onClose: () => {
+          if (!connected || droppedAt !== undefined) return;
+          droppedAt = Date.now();
+          dropped();
+        },
+        onIdentity: () => {
+          if (droppedAt !== undefined) identifiedAgain(Date.now());
+        },
         ...options
       });
       agentRef = agent;
@@ -173,13 +194,15 @@ describe("reconnect after a drop with an async query", () => {
     const status = () =>
       container.querySelector('[data-testid="status"]')?.textContent;
     await expect.poll(status, { timeout: 10_000 }).toBe("connected");
+    connected = true;
 
     await agentRef!.call("resetForTest").catch(() => {});
-    await expect.poll(status, { timeout: 5_000 }).toBe("connecting");
-    // Measured from when the drop is seen, a few hundred ms after it.
-    const droppedAt = Date.now();
+    // Measured from when the hook sees the drop to when it is identified
+    // on the new socket.
+    await drop;
+    const at = await reidentified;
     await expect.poll(status, { timeout: 10_000 }).toBe("connected");
-    return Date.now() - droppedAt;
+    return at - droppedAt!;
   }
 
   // Fresh query parameters make PartySocket open a new socket, whose first

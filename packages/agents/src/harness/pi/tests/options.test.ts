@@ -19,12 +19,16 @@ describe("a harness without defaults", () => {
 
     expect(response.status).toBe("unanswered");
     expect(response.reason).toBe("no_model");
-    // Nothing stays scheduled. The prompt's own wake can still be armed when
-    // the response returns, and clears once that wake has run.
-    await vi.waitFor(async () => expect(await harness.alarmTime()).toBeNull(), {
-      timeout: 5000,
-      interval: 20
-    });
+    // Nothing stays scheduled. The prompt's own wake can still be armed or
+    // running when the response returns. While it runs, the alarm reads null
+    // until the driver arms its fallback, so wait for the job to go first.
+    await vi.waitFor(
+      async () => {
+        expect(await harness.wakeJobs()).toEqual([]);
+        expect(await harness.alarmTime()).toBeNull();
+      },
+      { timeout: 5000, interval: 20 }
+    );
     // And nothing re-armed: there is no alarm left to run.
     expect(await runDurableObjectAlarm(harness)).toBe(false);
     expect(await harness.alarmTime()).toBeNull();

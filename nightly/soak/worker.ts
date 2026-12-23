@@ -17,9 +17,15 @@ import { agentTool } from "agents/agent-tools";
 import { createAI } from "agents/models/ai-sdk";
 import { genericObservability } from "agents/observability";
 import type { Observability } from "agents/observability";
-import { tool } from "ai";
-import type { ToolSet, UIMessage } from "ai";
+import { tool, wrapLanguageModel } from "ai";
+import type {
+  LanguageModel,
+  LanguageModelMiddleware,
+  ToolSet,
+  UIMessage
+} from "ai";
 import { z } from "zod";
+import { TEST_MODEL } from "../../scripts/test-model";
 
 type Env = {
   PROBE_KEY: string;
@@ -29,7 +35,7 @@ type Env = {
   ProbeThink: DurableObjectNamespace<ProbeThink>;
 };
 
-const MODEL = "@cf/zai-org/glm-4.7-flash";
+const MODEL = TEST_MODEL;
 
 type Sql = (
   strings: TemplateStringsArray,
@@ -125,8 +131,54 @@ export class ProbeThink extends Think<Env> {
     return this.sql.bind(this) as Sql;
   }
 
+  /**
+   * Set by `probeHoldReply` for the next reply only: the reply holds after
+   * its first streamed chunk until this instance is reset, so a reset cuts
+   * it off whatever the model's speed.
+   */
+  #holdReply = false;
+
   override getModel() {
-    return this.#ai(MODEL);
+    const model = this.#ai(MODEL);
+    const hold: LanguageModelMiddleware = {
+      specificationVersion: "v4",
+      wrapStream: async ({
+        doStream
+      }: {
+        doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+      }) => {
+        const result = await doStream();
+        if (!this.#holdReply) return result;
+        this.#holdReply = false;
+        let held = false;
+        const stream = result.stream.pipeThrough(
+          new TransformStream({
+            async transform(chunk, controller) {
+              controller.enqueue(chunk);
+              if (
+                !held &&
+                (chunk as { type: string }).type.endsWith("-delta")
+              ) {
+                held = true;
+                // Until the reset ends this instance.
+                await new Promise(() => {});
+              }
+            }
+          })
+        );
+        return { ...result, stream };
+      }
+    } as unknown as LanguageModelMiddleware;
+    return wrapLanguageModel({
+      model: model as unknown as Parameters<
+        typeof wrapLanguageModel
+      >[0]["model"],
+      middleware: hold
+    }) as unknown as LanguageModel;
+  }
+  /** The next reply holds after its first streamed chunk (see `#holdReply`). */
+  async probeHoldReply() {
+    this.#holdReply = true;
   }
   override getSystemPrompt() {
     return "You are a terse assistant. Use the tools when the user asks for what they do. Answer in one short sentence.";

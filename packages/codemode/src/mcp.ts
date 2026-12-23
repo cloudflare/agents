@@ -128,7 +128,10 @@ export async function codeMcpServer(
 
   await server.connect(serverTransport);
 
-  const client = new Client({ name: "codemode-proxy", version: "1.0.0" });
+  const client = new Client(
+    { name: "codemode-proxy", version: "1.0.0" },
+    { jsonSchemaValidator: new CfWorkerJsonSchemaValidator() }
+  );
   await client.connect(clientTransport);
 
   const { tools } = await client.listTools();
@@ -203,7 +206,7 @@ export async function codeMcpServer(
         const result = await executor.execute(code, [
           { name: "codemode", fns }
         ]);
-        if (result.error) {
+        if (result.error !== undefined) {
           return {
             content: [
               { type: "text" as const, text: `Error: ${result.error}` }
@@ -473,7 +476,7 @@ async () => {
           createOpenApiSandboxCode(code, spec, false),
           []
         );
-        if (result.error) {
+        if (result.error !== undefined) {
           return {
             content: [
               { type: "text" as const, text: `Error: ${result.error}` }
@@ -532,7 +535,7 @@ async () => {
             }
           ]
         );
-        if (result.error) {
+        if (result.error !== undefined) {
           return {
             content: [
               { type: "text" as const, text: `Error: ${result.error}` }

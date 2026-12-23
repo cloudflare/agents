@@ -39,6 +39,8 @@ function skillTools(catalog: SkillCatalog): ToolRegistration[] {
       "Activate a skill by name. Use this when the user's task matches one of the available skills; the response contains the skill's full instructions.",
     parameters: activateParameters,
     replay: "safe",
+    // What a code mode script's call acted on, in its listing of nested calls.
+    subject: ({ name }) => ({ name }),
     async execute(input) {
       const activated = catalog.activate(input.name);
       return activated.ok
@@ -57,6 +59,8 @@ function skillTools(catalog: SkillCatalog): ToolRegistration[] {
       "Read a file bundled with a skill, such as a reference document or template. Provide the skill name and the file's path from the skill's resource list, or a qualified path like skill-name/references/file.md.",
     parameters: resourceParameters,
     replay: "safe",
+    subject: ({ name, path }): Record<string, string> =>
+      name === undefined ? { path } : { name, path },
     async execute(input) {
       const read = await catalog.readResource(
         input.name === undefined

@@ -20,7 +20,7 @@ export class ChatTurnHostObject extends DurableObject<Cloudflare.Env> {
   readonly results: ChatTurnResult[] = [];
   /** What `respond` streams; `null` answers nothing. */
   reply: UIMessageChunk[] | null = [
-    { type: "start", messageId: "a1" },
+    { type: "start", messageId: "reply-1" },
     { type: "text-start", id: "t1" },
     { type: "text-delta", id: "t1", delta: "Hello" },
     { type: "text-end", id: "t1" },
@@ -41,15 +41,48 @@ export class ChatTurnHostObject extends DurableObject<Cloudflare.Env> {
         }
       });
     },
-    hooks: { onResponse: (result) => void this.results.push(result) }
+    hooks: {
+      onResponse: (result) => {
+        this.results.push(result);
+        for (const waiter of this.#waiters.splice(0)) waiter(result);
+      }
+    }
   };
+  #waiters: Array<(result: ChatTurnResult) => void> = [];
+  /** The result of turn `requestId`, now or when it is reported. */
+  async resultFor(requestId: string): Promise<ChatTurnResult> {
+    for (;;) {
+      const found = this.results.find((r) => r.requestId === requestId);
+      if (found) return found;
+      await this.nextResult();
+    }
+  }
+  /** The next turn result reported to `onResponse`. */
+  nextResult(): Promise<ChatTurnResult> {
+    return new Promise((resolve) => this.#waiters.push(resolve));
+  }
+  readonly lane = { definition: "__cf_chat_turn", lane: "chat:s1" };
   readonly tasks: Tasks = new Tasks();
+  /** The object's synchronous key-value storage. */
+  get kv() {
+    return this.ctx.storage.kv;
+  }
+  /** The tabs the registered turn definition sends its frames to. */
+  readonly tabs: Array<import("agents").Connection> = [];
+  /** The `chat:*` events the chat functions published, in order. */
+  readonly events: Array<{ type: string; payload: Record<string, unknown> }> =
+    [];
   get deps() {
     return {
       tasks: this.tasks,
       streams: this.streams,
       sessions: this.sessions,
-      session: "s1"
+      kv: this.ctx.storage.kv,
+      session: "s1",
+      webSockets: { getConnections: () => this.tabs },
+      emit: (type: string, payload: Record<string, unknown>) => {
+        this.events.push({ type, payload });
+      }
     };
   }
   readonly lifecycle = Lifecycle.install(this)

@@ -35,14 +35,14 @@ request and parser, so every vendor feature its package supports works.
    created for you on first use.
 4. **Unified billing means no vendor key.** The gateway holds the credential:
    Cloudflare's, or a key you store on the gateway (BYOK).
-5. One factory: `createAI` — text, embeddings, images, speech, transcription
-   and reranking all come off it, and it is a full `ProviderV4`.
+5. One factory: `createAI` — text, embeddings, images, speech, transcription,
+   reranking and decisions all come off it, and it is a full `ProviderV4`.
 
 ## Quick start
 
-Requirements: `ai@^7` and `@ai-sdk/provider@^4` must both be resolvable — they
-are optional peers of `agents`, so install them alongside it. Add a vendor
-provider only if you want to pass that vendor's model objects:
+Requirements: `ai@^7` and `@ai-sdk/provider@^4.0.22` must both be
+resolvable — they are optional peers of `agents`, so install them alongside it.
+Add a vendor provider only if you want to pass that vendor's model objects:
 
 ```sh
 pnpm add ai @ai-sdk/provider
@@ -73,12 +73,15 @@ export default {
 };
 ```
 
-Your `wrangler.jsonc` needs the binding:
+Your `cloudflare.config.ts` needs the binding:
 
-```jsonc
-{
-  "ai": { "binding": "AI" }
-}
+```typescript
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { AI: bindings.ai() }
+  }
+});
 ```
 
 Streaming, tools, and structured output are ordinary AI SDK calls, on every
@@ -281,9 +284,33 @@ warning, because the route may not land on Workers AI. A dynamic route is a
 language model only, and the modality methods refuse it, including as a
 fallback leg.
 
+If **every target** of a route is Workers AI, opt in per model with
+`workersAI: true` (the [pi-ai provider](./models-pi-ai.md) takes the same option):
+
+```ts
+const model = ai("dynamic/query-rewrite", {
+  workersAI: true,
+  reasoningEffort: null
+});
+await generateText({ model, prompt: "Rewrite this search query: ..." });
+```
+
+This applies the generic Workers AI request profile: `chatTemplateKwargs` is
+forwarded, and `reasoningEffort: null` becomes
+`chat_template_kwargs: { enable_thinking: false }`. You can also set
+`chatTemplateKwargs: { enable_thinking: false }` directly. The underlying
+model must support turning thinking off; the route name does not reveal
+model-family-specific quirks. Do not enable this for mixed-provider routes.
+
+`workersAI` is a model-construction option, not a
+`providerOptions.cloudflare` option. It is ignored on non-route ids and is
+not inherited by fallback legs. To opt in a fallback route, pass a model
+object built with `ai("dynamic/route", { workersAI: true })`. Without the
+opt-in, the strict OpenAI behavior is unchanged.
+
 ## Other modalities
 
-Images, speech, transcription and reranking come off the same provider, the
+Images, speech, transcription, reranking and decisions come off the same provider, the
 same Workers AI catalog, and the same options. Each has a short name and the
 `ProviderV4` alias (`ai.image` / `ai.imageModel`, and so on).
 
@@ -327,6 +354,7 @@ options:
 | Speech        | `text`, `voice` → `speaker`, `outputFormat` → `encoding` | —                                                          |
 | Transcription | `audio`, `mediaType`                                     | `language`, `task`, `initialPrompt`, `prefix`, `vadFilter` |
 | Reranking     | `query`, `documents`, `topN` → `top_k`                   | —                                                          |
+| Decision      | `state`, `questions`                                     | —                                                          |
 
 Anything a model cannot take comes back in `warnings` rather than being sent:
 `aspectRatio` everywhere, `size`/`seed`/`guidance` on `flux-1-schnell` (which
@@ -359,6 +387,53 @@ contentType }`), and the provider sends it as one. Of the transcription options
 it takes `language`; the whisper-only ones come back in `warnings`.
 `@cf/deepgram/flux` takes websocket connections only, so it throws a
 `CloudflareAIError` before any request is made.
+
+### Decisions with Clef
+
+`ai.decision` (alias `ai.decisionModel`) answers typed questions about one
+shared state with Clef (`@cf/cloudflare/clef` or `@cf/cloudflare/clef-flash`),
+through the AI SDK's `experimental_decide`. It is experimental, as that API
+is, and may change in a minor release:
+
+```ts
+import { experimental_decide as decide } from "ai";
+
+const { answers } = await decide({
+  model: ai.decision("@cf/cloudflare/clef"),
+  state: "Checkout has been failing for every customer for the last hour.",
+  questions: {
+    urgent: { type: "boolean", instructions: "Is this urgent?" },
+    team: {
+      type: "choice",
+      instructions: "Which team should handle it?",
+      criteria: { billing: "Payments", technical: "Outages and errors" }
+    },
+    severity: {
+      type: "score",
+      instructions: "How severe is the customer impact?",
+      criteria: ["None", "Minor", "Major", "Critical"]
+    }
+  }
+});
+
+answers.urgent.probability; // P(yes), sent to Clef as a `noul` question
+```
+
+`ai.decision` needs `ai@7.0.133` or later, with `@ai-sdk/provider@4.0.22` or
+later. Earlier versions of `ai` pass the state through unconverted, which
+throws a `TypeError` here, or lack `experimental_decide` altogether.
+`experimental_evaluate`, its older name, calls the same model and needs the same
+versions.
+
+Clef answers `boolean`, `choice` and `score` questions, and needs
+`instructions` on every one: the AI SDK allows a question without them, but
+here it throws before any request. The state is text, JSON, or a list of parts:
+text and JSON parts become Clef's `state`, and up to four PNG, JPEG or WebP
+images go beside it. The AI SDK fetches an image given by URL first; from
+`ai@7.0.172` it does so only when you pass `experimental_download`. A part Clef
+cannot read throws before any request, rather than being dropped. Each answer's `confidence` (and, for a score, its `legend`) is in
+`providerMetadata.cloudflare.answers`. `maxOutputTokens` and `reasoning` come
+back in `warnings`.
 
 ## Options
 
@@ -410,13 +485,14 @@ field).
 
 `fallback` takes model objects only on language models. On the modality
 methods (`ai.embedding`, `ai.image`, `ai.speech`, `ai.transcription`,
-`ai.reranking`) a leg is a Workers AI id, because those run on the Workers AI
+`ai.reranking`, `ai.decision`) a leg is a Workers AI id, because those run on the Workers AI
 run path, which resolves a leg by id and nothing else.
 
 `reasoningEffort` maps onto `reasoning_effort` for every model, and the AI
 SDK's unified `reasoning` call option maps onto it when it is not set.
 `chatTemplateKwargs` is a Workers AI setting: a catalog model or a dynamic
-route drops it with a warning.
+route drops it with a warning, unless the route opts in with
+`workersAI: true` as described in [Dynamic routes](#dynamic-routes).
 
 ### `providerOptions.cloudflare`
 

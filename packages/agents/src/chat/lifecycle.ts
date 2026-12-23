@@ -184,7 +184,7 @@ export type ChatRecoveryContext = {
 export type ChatRecoveryOptions = {
   /** Save the partial response from stored chunks. Default: true. */
   persist?: boolean;
-  /** Schedule a continuation via `continueLastTurn()`. Default: true. */
+  /** Continue the reply, as another attempt of the turn. Default: true. */
   continue?: boolean;
 };
 
@@ -281,6 +281,13 @@ export type ChatRecoveryConfig =
   | true
   | {
       maxAttempts?: number;
+      /**
+       * @deprecated Has no effect. A recovered turn is the next attempt of
+       * the turn's own run in the chat's lane, so nothing else can be
+       * streaming when it starts and there is nothing to wait for. It was
+       * how long a recovery waited for the chat to be stable before it
+       * continued the reply.
+       */
       stableTimeoutMs?: number;
       terminalMessage?: string;
       /**

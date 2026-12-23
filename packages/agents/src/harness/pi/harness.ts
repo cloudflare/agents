@@ -11,6 +11,8 @@ import {
   type EntryQuery,
   type EntryRecord,
   type Harness,
+  type HarnessOptions,
+  type InputEntry,
   type ModelRef,
   type Page,
   type SettledSubmissionRecord,
@@ -34,8 +36,10 @@ import {
   withAbortSignal,
   type Context
 } from "@earendil-works/chord/context";
+import type { PiTracing, PiTracingOptions } from "../../observability/pi/index";
 import { openPiSessionStore } from "./session-store";
 import type {
+  PiAbortResult,
   PiContinueOptions,
   PiOperationResult,
   PiPendingOperation,
@@ -45,7 +49,8 @@ import type {
   PiSessionId,
   PiSessionInfo,
   PiSessionOptions,
-  PiSubmitOptions
+  PiSubmitOptions,
+  PiWithdrawnInput
 } from "./types";
 
 const BG = BACKGROUND_CONTEXT;
@@ -135,17 +140,23 @@ export type PiHarnessContext = {
    * `now` to `Harness.open`.
    */
   readonly onWake: (wake: Wake) => void;
+  /**
+   * `Harness.open`'s options with what the harness adds: `onWake`, and,
+   * with the `tracing` option, tracing's telemetry and extension (see
+   * `agents/observability/pi`). Use it in place of passing `onWake`.
+   */
+  readonly instrument: (options: HarnessOptions) => HarnessOptions;
 };
 
 /**
- * Opens pi's `Harness`. The harness adopts what it returns. Pass `onWake`
- * through to `Harness.open`.
+ * Opens pi's `Harness`. The harness adopts what it returns. Pass the
+ * options through `instrument`, or at least pass `onWake` to `Harness.open`.
  *
  * ```ts
- * harness: async ({ storage, context, onWake }) => {
+ * harness: async ({ storage, context, instrument }) => {
  *   const registry = createRegistry();
  *   registry.install(await skills(sources));
- *   return Harness.open(storage, { models, registry, onWake }, context);
+ *   return Harness.open(storage, instrument({ models, registry }), context);
  * }
  * ```
  */
@@ -194,12 +205,39 @@ type WakeTiming = {
   readonly pollMs?: number;
 };
 
+/**
+ * `PiHarness`'s `tracing` option: `piTracing()`'s options, but for
+ * `agentName`, which is `PiHarness`'s own. Defaults from the object:
+ *
+ * - `agentId`: the object's name.
+ * - `conversationId`: tracing's own default, pi's session ID for each
+ *   conversation, so each session of the object has its own.
+ * - `state`: the object's storage, which only `identifyTool`'s answers use.
+ *
+ * `exporter` is required, such as `env.OTLP`: the harness has no `env`, and
+ * a binding's name is the Worker's choice, so it can't be found.
+ */
+export type PiHarnessTracing = Omit<PiTracingOptions, "agentName">;
+
 /** `PiHarness`'s options. Only `harness`, which opens pi, is required. */
 export type PiHarnessOptions = {
   /** Opens pi's `Harness` over the storage this object prepared. */
   readonly harness: PiHarnessFactory;
   /** What a new session starts with. */
   readonly defaults?: PiSessionDefaults;
+  /**
+   * The agent's name, as traces record it (`gen_ai.agent.name`), for the
+   * runs of this object's sessions. Default: the object's class name. A
+   * subagent is named after the tool that started it. Name a kind of agent,
+   * never an ID or a title a customer chose: backends group by the name.
+   */
+  readonly agentName?: string;
+  /**
+   * Trace pi's runs, model requests and tool calls as OpenTelemetry GenAI
+   * spans (see `agents/observability/pi`). The factory must pass its
+   * options through `instrument`. Experimental.
+   */
+  readonly tracing?: false | PiHarnessTracing;
 };
 
 /**
@@ -299,6 +337,8 @@ export class PiHarness extends LifecycleCapability {
   #lastClose: Promise<unknown> = Promise.resolve();
   /** Every pi that has begun closing, on its own or by `dispose()`. */
   readonly #closing = new WeakSet<Harness>();
+  /** Tracing, with the `tracing` option: made at the first open, kept across reopens. */
+  #tracing: PiTracing | undefined;
 
   static {
     setWakeTiming = (harness, timing) => harness.#setWakeTiming(timing);
@@ -338,6 +378,13 @@ export class PiHarness extends LifecycleCapability {
       outcome = undefined;
     } else {
       outcome = await this.#wakeStep();
+    }
+    // Send the spans the step's work ended. The alarm doesn't wait for it,
+    // so the jobs due after this one aren't held; it's tracked as the
+    // alarm's work, under its memory-limit breaker.
+    if (this.#tracing) {
+      const flushed = this.#tracing.flush();
+      if (!this.lifecycle.trackAlarmWork(flushed)) flushed.catch(() => {});
     }
     // It got through, so a failing wake's backoff starts over.
     const kv = this.lifecycle.storage.kv;
@@ -379,6 +426,7 @@ export class PiHarness extends LifecycleCapability {
     const opened = await opening?.catch(() => undefined);
     // Closing calls #piClosing, which also ends a wait sleeping on this pi.
     await opened?.pi.close(BG);
+    if (this.#tracing) await this.#tracing.flush();
   }
 
   // ── The harness interface ────────────────────────────────────────────────
@@ -439,10 +487,22 @@ export class PiHarness extends LifecycleCapability {
     return this.session(options.session).continue(options);
   }
 
-  /** Stop one operation, or everything running in a session. */
+  /**
+   * Stop everything running in a session, or with `operationId`, one
+   * operation. See `PiSession.abort`.
+   */
+  abort(
+    options?: PiSessionOptions & { readonly operationId?: undefined }
+  ): Promise<PiAbortResult>;
+  abort(
+    options: PiSessionOptions & { readonly operationId: string }
+  ): Promise<boolean>;
+  abort(
+    options: PiSessionOptions & { readonly operationId?: string }
+  ): Promise<PiAbortResult | boolean>;
   abort(
     options: PiSessionOptions & { readonly operationId?: string } = {}
-  ): Promise<boolean> {
+  ): Promise<PiAbortResult | boolean> {
     return this.session(options.session).abort(options.operationId);
   }
 
@@ -634,9 +694,30 @@ export class PiHarness extends LifecycleCapability {
    * inputs. Stopping a parked call runs its `cancel()`, which is work, so
    * the wake is scheduled first.
    */
-  async abortConversation(session: PiSessionId): Promise<void> {
+  async abortConversation(session: PiSessionId): Promise<PiAbortResult> {
+    const { storage } = await this.#open();
     const conversation = await this.conversation(session);
-    await this.#admit(() => conversation.abort(BG));
+    const { withdrawn } = await this.#admit(() => conversation.abort(BG));
+    return {
+      withdrawn: await Promise.all(
+        withdrawn.map(async (item): Promise<PiWithdrawnInput> => {
+          // The operation id is the submission's request id.
+          const record = await storage.submission(item.id, BG);
+          return {
+            session: String(item.conversationId),
+            ...(record?.requestId === undefined
+              ? {}
+              : { operationId: record.requestId }),
+            // Stored as JSON; pi submitted it as this input.
+            input: item.content as UserInput,
+            whenBusy: item.mode,
+            ...(item.entry === undefined
+              ? {}
+              : { entry: item.entry as InputEntry })
+          };
+        })
+      )
+    };
   }
 
   /**
@@ -872,16 +953,36 @@ export class PiHarness extends LifecycleCapability {
     // database.
     await this.#lastClose;
     const storage = await openPiSessionStore(this.lifecycle.storage);
+    const tracing = this.#options.tracing
+      ? await this.#openTracing()
+      : undefined;
+    const onWake = this.#onWake;
+    let instrumented = false;
     const pi = await this.#options.harness({
       storage,
       context: BG,
-      onWake: this.#onWake
+      onWake,
+      instrument: (options) => {
+        instrumented = true;
+        const withWake = { ...options, onWake };
+        return tracing ? tracing.instrument(withWake) : withWake;
+      }
     });
+    if (tracing && !instrumented) {
+      console.warn(
+        "PiHarness: `tracing` is set, but the harness factory did not pass " +
+          "its options through instrument, so nothing is traced. Pass them: " +
+          "harness: ({ storage, context, instrument }) => " +
+          "Harness.open(storage, instrument({ ...options }), context)"
+      );
+    }
     try {
       const closed = pi.closed;
       // Called synchronously when pi begins closing, unlike `closed`, so a
       // closed pi is never handed out. It must not call pi.
       pi.subscribeClose(() => onClose(pi, closed));
+      // Runs pi's scheduler ends outside their spans reach tracing here.
+      if (tracing && instrumented) tracing.observe(pi);
       // Opening creates no conversation: the root's first use creates it
       // (see `conversation()`), so `root()` can seed it.
       // Continue whatever the last pi left, in this isolate or the last one:
@@ -894,8 +995,9 @@ export class PiHarness extends LifecycleCapability {
         console.warn(
           "PiHarness: the harness factory did not pass onWake to Harness.open, " +
             "so pi's timers keep this Durable Object in memory while a task " +
-            "sleeps. Pass it: harness: ({ storage, context, onWake }) => " +
-            "Harness.open(storage, { ...options, onWake }, context)"
+            "sleeps. Pass the options through instrument, which adds it: " +
+            "harness: ({ storage, context, instrument }) => " +
+            "Harness.open(storage, instrument({ ...options }), context)"
         );
       }
       // Whatever the last pi left gets a wake, including work whose wake
@@ -909,6 +1011,24 @@ export class PiHarness extends LifecycleCapability {
       throw error;
     }
     return { pi, storage };
+  }
+
+  /** Tracing for the `tracing` option, loaded only when it's set. */
+  async #openTracing(): Promise<PiTracing | undefined> {
+    const options = this.#options.tracing;
+    if (!options) return undefined;
+    if (this.#tracing) return this.#tracing;
+    const { piTracing } = await import("../../observability/pi/index");
+    const { name, className } = this.lifecycle;
+    const agentName = this.#options.agentName ?? className;
+    this.#tracing ??= piTracing({
+      agentId: name,
+      state: this.lifecycle.storage.kv,
+      ...options,
+      // Names the runs that aren't subagents; a subagent is named after its tool.
+      agentName
+    });
+    return this.#tracing;
   }
 
   /**
@@ -1046,16 +1166,20 @@ export class PiSession {
   }
 
   /**
-   * Withdraw one queued operation (or abort the run it joined), or, with no
-   * id, abort the session: pi withdraws queued inputs, apart from those
-   * submitted with `onAbort: "keep"`, and aborts the running work.
+   * With no id, abort the session: pi withdraws its queued inputs, apart
+   * from those submitted with `onAbort: "keep"`, aborts the running work,
+   * and resolves once the session is idle, with the inputs it withdrew.
+   * With an id, withdraw that queued operation (or abort the run it
+   * joined), resolving `false` when it had already settled.
    */
-  async abort(operationId?: string): Promise<boolean> {
+  abort(): Promise<PiAbortResult>;
+  abort(operationId: string): Promise<boolean>;
+  abort(operationId?: string): Promise<PiAbortResult | boolean>;
+  async abort(operationId?: string): Promise<PiAbortResult | boolean> {
     if (operationId !== undefined) {
       return this.#harness.withdraw(this.id, operationId);
     }
-    await this.#harness.abortConversation(this.id);
-    return true;
+    return this.#harness.abortConversation(this.id);
   }
 
   /** Start a new context, optionally from a handoff note. */

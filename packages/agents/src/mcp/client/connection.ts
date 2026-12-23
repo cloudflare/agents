@@ -19,6 +19,10 @@ import {
 } from "@modelcontextprotocol/client";
 import { Emitter, type Event } from "../../core/events";
 import type { MCPObservabilityEvent } from "../../observability/mcp";
+import {
+  observeToolCallRequests,
+  type MCPConnectionIdentity
+} from "../../observability/mcp-tool-call";
 import { raceWithSignal } from "../abort";
 import {
   fetchMcpPrompts,
@@ -943,6 +947,20 @@ export class MCPClientConnection {
     return this.client.getDiscoverResult();
   }
 
+  /** @internal What a tool span records about this connection, read now. */
+  get telemetryIdentity(): MCPConnectionIdentity {
+    return {
+      url: this.url,
+      transport:
+        this.getTransportName(this._transport) ?? this.options.transport.type,
+      protocolVersion:
+        this.client.getNegotiatedProtocolVersion() ?? this.protocolVersion,
+      sessionId: this.sessionId,
+      client: this._info,
+      server: this.client.getServerVersion()
+    };
+  }
+
   private async openRestoredListSubscription(): Promise<void> {
     const capabilities = this.client.getServerCapabilities();
     const filter = {
@@ -1049,6 +1067,10 @@ export class MCPClientConnection {
    * @returns The transport for the client
    */
   getTransport(transportType: BaseTransportType) {
+    return observeToolCallRequests(this.createTransport(transportType));
+  }
+
+  private createTransport(transportType: BaseTransportType) {
     switch (transportType) {
       case "streamable-http":
         return this.withAuthorizationTurns(

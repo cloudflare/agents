@@ -70,7 +70,7 @@ describe("Tasks instances", () => {
       expect(
         storage.kv.get<Record<string, number>>("cf_agents:schema_versions")
           ?.tasks
-      ).toBe(4);
+      ).toBe(5);
     });
   });
 
@@ -101,8 +101,8 @@ describe("Tasks instances", () => {
       const record = storage.kv.get<Record<string, number>>(
         "cf_agents:schema_versions"
       );
-      expect(record?.tasks).toBe(4);
-      expect(record?.["tasks/probe"]).toBe(4);
+      expect(record?.tasks).toBe(5);
+      expect(record?.["tasks/probe"]).toBe(5);
       expect(storage.kv.get("cf_agents:tasks_schema_version")).toBeUndefined();
       expect(
         storage.kv.get("cf_agents:tasks/probe:tasks_schema_version")

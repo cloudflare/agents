@@ -206,9 +206,31 @@ export class Session {
     return this.#core.existingIds(this.sessionId, ids);
   }
 
+  /**
+   * @internal Sibling-package support, not a public API. The stored
+   * messages with these ids, read together: one statement for a list that
+   * {@link getMessage} would read a message at a time. The caller bounds
+   * the list.
+   */
+  async internal_messagesById(
+    ids: readonly string[]
+  ): Promise<Map<string, SessionMessage>> {
+    await this.#ready();
+    return this.#core.messagesById(this.sessionId, ids);
+  }
+
   async getMessage(id: string): Promise<SessionMessage | null> {
     await this.#ready();
     return this.#core.getMessage(this.sessionId, id);
+  }
+
+  /**
+   * @internal The id of the message {@link getLatestLeaf} returns, without
+   * reading the message: for a caller that only compares it.
+   */
+  async internal_latestLeafId(): Promise<string | null> {
+    await this.#ready();
+    return this.#core.visibleLeafId(this.sessionId);
   }
 
   async getLatestLeaf(): Promise<SessionMessage | null> {
@@ -332,7 +354,8 @@ export class Session {
             this.sessionId,
             prepared.message,
             options.parentId,
-            prepared.tokenEstimate
+            prepared.tokenEstimate,
+            true
           );
           return {
             result,
@@ -484,6 +507,15 @@ export class Session {
   ): Promise<void> {
     await this.#ready();
     this.#core.setAnnotation(this.sessionId, kind, messageId, value);
+  }
+
+  /** @internal Delete one annotation (see {@link internal_annotations}). */
+  async internal_deleteAnnotation(
+    kind: string,
+    messageId: string
+  ): Promise<void> {
+    await this.#ready();
+    this.#core.deleteAnnotation(this.sessionId, kind, messageId);
   }
 
   /**

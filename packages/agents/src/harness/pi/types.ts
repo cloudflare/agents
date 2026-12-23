@@ -3,7 +3,8 @@ import type {
   ConversationInit,
   EntryRecord,
   InputEntry,
-  SubmissionNotify
+  SubmissionNotify,
+  UserInput
 } from "@earendil-works/pi-durable";
 
 /**
@@ -51,7 +52,11 @@ export type PiOnAbort = "withdraw" | "keep";
 export type PiSubmitOptions = {
   /** Default: the root session. */
   readonly session?: PiSessionId;
-  /** Idempotency key. Submitting the same id twice returns the same receipt. */
+  /**
+   * Idempotency key. Submitting the same id twice returns the same receipt.
+   * Pi refuses an empty id, or one with a lone surrogate or NUL, with a
+   * `StorageRequestError`.
+   */
   readonly operationId?: string;
   readonly whenBusy?: PiWhenBusy;
   readonly whenIdle?: PiWhenIdle;
@@ -74,7 +79,10 @@ export type PiSubmitOptions = {
 };
 
 export type PiContinueOptions = {
-  /** Idempotency key. Continuing with the same id twice returns the same receipt. */
+  /**
+   * Idempotency key. Continuing with the same id twice returns the same
+   * receipt. Refused like `PiSubmitOptions.operationId`.
+   */
   readonly operationId?: string;
   /** A pi task to signal when the run settles. See `PiSubmitOptions.notify`. */
   readonly notify?: SubmissionNotify;
@@ -132,6 +140,36 @@ export type PiOperationResult = {
 export type PiPromptResponse = PiOperationResult & {
   /** The session's active transcript after the operation. */
   readonly messages: readonly EntryRecord[];
+};
+
+/**
+ * A queued input that a session abort withdrew, settled `unanswered` with
+ * reason `aborted`: what its sender submitted, to hand back to them (for
+ * example, into their message box) or submit again.
+ */
+export type PiWithdrawnInput = {
+  /**
+   * The session it was queued on: the aborted one, or a session that
+   * session's running work owned (a subagent's).
+   */
+  readonly session: PiSessionId;
+  /** Absent for input submitted to pi without one, such as by a tool. */
+  readonly operationId?: string;
+  readonly input: UserInput;
+  readonly whenBusy: "followUp" | "steer";
+  /** The entry it was to be placed as, when not pi's `pi.user`. */
+  readonly entry?: InputEntry;
+};
+
+/** What a session abort did besides stopping the running work. */
+export type PiAbortResult = {
+  /**
+   * The queued inputs it withdrew, each session's in the order they were
+   * submitted. Pi decides them in the same commit that stops the run, so
+   * none submitted while the abort was on its way is missed. Inputs
+   * submitted with `onAbort: "keep"` stay queued and are not listed.
+   */
+  readonly withdrawn: readonly PiWithdrawnInput[];
 };
 
 /** A submission pi has not settled yet. */

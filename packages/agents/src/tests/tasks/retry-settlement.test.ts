@@ -134,7 +134,9 @@ describe("Tasks retry settlement", () => {
 
   it("runs a run parked with a deadline again when the deadline passes", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
-    const until = Date.now() - 1;
+    // Far enough out that the pool can't fire the alarm on its own while
+    // the test drives it; the deadline is made to pass below.
+    const until = Date.now() + 60_000;
     await runInDurableObject(
       stub,
       async (instance: TaskHarnessObject, state) => {
@@ -154,6 +156,8 @@ describe("Tasks retry settlement", () => {
           next_at: until
         });
         expect(await state.storage.getAlarm()).not.toBeNull();
+        // The deadline passes.
+        backdateTaskWake(state.storage, "d");
       }
     );
     await runDurableObjectAlarm(stub);

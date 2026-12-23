@@ -9,7 +9,7 @@
     "tools"
   ],
   "type": "module",
-  "version": "0.24.0",
+  "version": "0.26.1",
   "license": "MIT",
   "repository": {
     "directory": "packages/think",
@@ -40,14 +40,14 @@
     "jsdom": "^29.1.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "vite": "^8.1.6",
+    "vite": "^8.1.7",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
     "@ai-sdk/react": "^4.0.0",
     "@chat-adapter/telegram": "^4.29.0",
     "@cloudflare/computer": "^0.10.0",
-    "agents": ">=0.35.0 <1.0.0",
+    "agents": ">=0.38.0 <1.0.0",
     "ai": "^7.0.0",
     "react": "^19.0.0",
     "zod": "^4.0.0"
@@ -119,12 +119,17 @@
     "test": "npm run test:workers && npm run test:react",
     "test:react": "vitest --run -c src/react-tests/vitest.config.ts",
     "test:workers": "vitest --run -c src/tests/vitest.config.ts && vitest --run -c src/tests/vitest.replay.config.ts",
-    "test:e2e": "vitest --run -c src/e2e-tests/vitest.config.ts",
-    "test:harness": "tsx scripts/harness-compat.ts",
-    "test:harness:check": "tsx scripts/harness-compat.ts --check"
+    "test:e2e": "vitest --run -c src/e2e-tests/vitest.config.ts"
   },
   "nx": {
     "targets": {
+      "test": {
+        "inputs": [
+          "default",
+          "^production",
+          "{workspaceRoot}/design/models/traces/**/*"
+        ]
+      },
       "build": {
         "inputs": [
           "production",

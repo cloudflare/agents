@@ -24,7 +24,7 @@ export async function runCode({
     connectors?.length ? { connectors } : undefined
   );
 
-  if (executeResult.error) {
+  if (executeResult.error !== undefined) {
     // The error and the console output share one budget. The error gets at most
     // half, so a huge one (a thrown response body) leaves room for the logs.
     const error = truncateResponse(executeResult.error, {

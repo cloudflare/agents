@@ -1,15 +1,17 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "../think";
 
 type ActionsStub = {
   say(text: string): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
+  failWithProvider503ForTest(count: number): Promise<void>;
   modelCallsForTest(): Promise<number>;
   classifyErrorsAsForTest(
     as: "fatal" | "transient" | "rate_limit"
   ): Promise<void>;
+  seedReleasedPauseForTest(amount: number): Promise<string>;
   charged(): Promise<number>;
   toolStates(): Promise<string[]>;
   lastText(): Promise<string>;
@@ -45,7 +47,19 @@ async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
   )) as unknown as ActionsStub;
 }
 
-describe("harness-backed Think: actions that need a human", () => {
+// The failing provider is one counter shared by every object in the test
+// Worker. A test that turned it on and failed before turning it off would
+// leave it failing for the tests after it, so every test ends with it off:
+// through an object of its own, never one a test may have left mid-reset.
+afterEach(async () => {
+  const other = (await getAgentByName(
+    env.ThinkHarnessActionsAgent,
+    "provider-off"
+  )) as unknown as { failWithProvider503ForTest(count: number): Promise<void> };
+  await other.failWithProvider503ForTest(0);
+});
+
+describe("Think: actions that need a human", () => {
   it("lists an approval-gated call with its descriptor, and runs it once on approve", async () => {
     const think = await agent();
     await think.say("charge 5");
@@ -100,10 +114,12 @@ describe("harness-backed Think: actions that need a human", () => {
     ).toEqual({
       status: "rejected",
       executionId: pending.executionId,
+      action: "pauseCharge",
       reason: "too much"
     });
     expect(await think.charged()).toBe(0);
-    expect(await think.toolStates()).toEqual(["output-denied"]);
+    // As on Think: the rejection is the paused call's output.
+    expect(await think.toolStates()).toEqual(["output-available"]);
     expect(await think.pendingApprovals()).toEqual([]);
   });
 
@@ -275,6 +291,32 @@ describe("harness-backed Think: actions that need a human", () => {
     });
   });
 
+  it("carries a released durable-pause forward: listed, and run once on approve", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    const [pending] = await think.pendingApprovals();
+    expect(pending).toMatchObject({
+      executionId,
+      descriptor: { action: "pauseCharge", kind: "durable-pause" }
+    });
+    expect(await think.approveExecution(executionId)).toEqual({ charged: 7 });
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("carries a released durable-pause forward: a rejection runs nothing", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    expect(await think.rejectExecution(executionId, "no")).toMatchObject({
+      status: "rejected",
+      executionId
+    });
+    expect(await think.charged()).toBe(0);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
   it("does not run an approved action whose input beforeToolCall changed", async () => {
     const think = await agent();
     await think.say("charge 5");
@@ -354,7 +396,7 @@ describe("harness-backed Think: actions that need a human", () => {
   });
 });
 
-describe("harness-backed Think: a lost connection to the model", () => {
+describe("Think: a lost connection to the model", () => {
   it("tries the turn again when classifyChatError says nothing", async () => {
     const stub = await agent();
     await stub.loseConnectionsForTest(1);
@@ -376,6 +418,15 @@ describe("harness-backed Think: a lost connection to the model", () => {
       expect((await stub.modelCallsForTest()) - before).toBe(3);
     });
   }
+
+  it("tries the turn again after the provider's 503 when classifyChatError says nothing", async () => {
+    const stub = await agent();
+    await stub.failWithProvider503ForTest(1);
+    const before = await stub.modelCallsForTest();
+    await stub.say("send a receipt");
+    expect(await stub.lastText()).toMatch(/^got /);
+    expect((await stub.modelCallsForTest()) - before).toBe(3);
+  });
 
   it("ends the turn when classifyChatError says fatal", async () => {
     const stub = await agent();

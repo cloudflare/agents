@@ -1,13 +1,15 @@
 /**
- * The harness-backed Think (always, under either test config) with two
+ * A Think with two
  * actions that need a human: an approval-gated one and a durable-pause one.
  * The model calls the action named in the prompt once, then answers with
  * the tool result it got.
  */
-import type { LanguageModel } from "ai";
+import type { Connection } from "agents";
+import type { LanguageModel, UIMessage } from "ai";
+import { parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
-import { Think } from "../../harness/think";
+import { Think } from "../../think";
 import type {
   ActionAuthorizationDecision,
   StreamCallback,
@@ -39,6 +41,7 @@ function finish(controller: ReadableStreamDefaultController, reason: string) {
 /** Calls the action the prompt names; after a tool result, says what it got. */
 /** Model calls to fail with a lost connection, and the calls made. */
 let lostConnections = 0;
+let providerUnavailable = 0;
 let modelCalls = 0;
 
 function actionModel(): LanguageModel {
@@ -55,6 +58,15 @@ function actionModel(): LanguageModel {
       if (lostConnections > 0) {
         lostConnections--;
         return Promise.reject(new Error("Network connection lost."));
+      }
+      if (providerUnavailable > 0) {
+        providerUnavailable--;
+        return Promise.reject(
+          Object.assign(new Error("Service Unavailable"), {
+            name: "AI_APICallError",
+            statusCode: 503
+          })
+        );
       }
       const last = options.prompt[options.prompt.length - 1];
       const prompt = JSON.stringify(options.prompt);
@@ -103,16 +115,26 @@ const quiet: StreamCallback = {
 };
 
 export class ThinkHarnessActionsAgent extends Think {
-  override getModel(): LanguageModel | Promise<LanguageModel> {
+  /** Viewers (`?role=viewer`) are readonly. */
+  override shouldConnectionBeReadonly(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): boolean {
+    return new URL(ctx.request.url).searchParams.get("role") === "viewer";
+  }
+
+  override getModel(): LanguageModel {
     if (this.ctx.storage.kv.get<boolean>(MODEL_FAILS_KEY)) {
       throw new Error("no model today");
     }
     if (this.ctx.storage.kv.get<boolean>(MODEL_HOLD_KEY)) {
       this.ctx.storage.kv.put(MODEL_HOLD_KEY, false);
       this.#modelEntered = true;
-      return new Promise((resolve) => {
+      // SAFETY: a test's hold. Think's type is a model; the turn awaits
+      // what it is given, so a promise holds the call's preparation.
+      return new Promise<LanguageModel>((resolve) => {
         this.#releaseModel = () => resolve(actionModel());
-      });
+      }) as unknown as LanguageModel;
     }
     return actionModel();
   }
@@ -244,6 +266,61 @@ export class ThinkHarnessActionsAgent extends Think {
     return this.ctx.storage.kv.get(GRANT_CONTEXT_KEY);
   }
 
+  /**
+   * What a released Think left for a durable-pause action it parked: the
+   * decision run (`actpause_…`, parked on the decision definition) and the
+   * reply whose tool call ended with `{ status: "paused", executionId }`.
+   */
+  async seedReleasedPauseForTest(amount: number): Promise<string> {
+    const executionId = `actpause_${crypto.randomUUID()}`;
+    const toolCallId = `call-${crypto.randomUUID()}`;
+    await parkDecision(this.tasks, {
+      id: executionId,
+      input: {
+        kind: "action",
+        action: "pauseCharge",
+        toolCallId,
+        requestId: null,
+        input: { amount }
+      },
+      descriptor: {
+        requestId: "",
+        toolCallId,
+        action: "pauseCharge",
+        summary: "Charge the card after a human approves",
+        input: { amount },
+        permissions: [],
+        kind: "durable-pause"
+      }
+    });
+    await this.addMessages([
+      {
+        id: `user-${toolCallId}`,
+        role: "user",
+        parts: [{ type: "text", text: `pause and charge ${amount}` }]
+      },
+      {
+        id: `reply-${toolCallId}`,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-pauseCharge",
+            toolCallId,
+            state: "output-available",
+            input: { amount },
+            output: {
+              status: "paused",
+              executionId,
+              action: "pauseCharge",
+              message: "This action is awaiting human approval."
+            }
+          }
+        ]
+      } as UIMessage
+    ]);
+    return executionId;
+  }
+
   async say(text: string): Promise<void> {
     await this.chat(text, quiet);
   }
@@ -251,6 +328,11 @@ export class ThinkHarnessActionsAgent extends Think {
   /** The next `count` model calls lose their connection. */
   loseConnectionsForTest(count: number): void {
     lostConnections = count;
+  }
+
+  /** The next `count` model calls get the provider's 503. */
+  failWithProvider503ForTest(count: number): void {
+    providerUnavailable = count;
   }
 
   modelCallsForTest(): number {

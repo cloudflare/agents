@@ -1,10 +1,18 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import type { ThinkSubmissionStatus } from "@cloudflare/think";
+import type {
+  ThinkSubmissionInspection,
+  ThinkSubmissionStatus
+} from "@cloudflare/think";
 import { getAgentByName } from "agents";
 import { describe, expect, it } from "vitest";
 import { AgentThink, type ThinkAgent } from "../src/index";
 
+/**
+ * Give the agent one submission to report on, as Think's
+ * `inspectSubmission()` returns it: with the fields the app must not pass on
+ * (the idempotency key, the request id, the caller's metadata).
+ */
 async function createSubmission(
   agent: Awaited<ReturnType<typeof getAgentByName<Env, ThinkAgent>>>,
   input: {
@@ -16,35 +24,23 @@ async function createSubmission(
     completedAt?: number;
   }
 ): Promise<void> {
-  await runInDurableObject(agent, async (instance, state) => {
-    // Seed the run the way Tasks stores it, without waking it, so a
-    // pending or running seed stays as written.
-    await instance.tasks.importRun({
-      runId: input.submissionId,
-      definition: "__cf_think_submission",
-      status: input.status,
-      attempt: input.startedAt === undefined ? 0 : 1,
+  await runInDurableObject(agent, async (instance) => {
+    const inspection: ThinkSubmissionInspection = {
+      submissionId: input.submissionId,
       idempotencyKey: `key-${input.submissionId}`,
-      input: { messages: [] },
-      metadata: {
-        instruction: "private workflow instruction",
-        __cf_progress: {
-          requestId: `request-${input.submissionId}`,
-          streamId: `stream-${input.submissionId}`
-        }
-      },
-      lane: "submissions",
-      ...(input.error !== undefined && { error: input.error }),
+      requestId: `request-${input.submissionId}`,
+      status: input.status,
+      metadata: { instruction: "private workflow instruction" },
       createdAt: input.createdAt,
+      ...(input.error !== undefined && { error: input.error }),
       ...(input.startedAt !== undefined && { startedAt: input.startedAt }),
       ...(input.completedAt !== undefined && {
-        settledAt: input.completedAt
+        completedAt: input.completedAt
       })
-    });
-    state.storage.sql.exec(
-      "DELETE FROM cf_agents_jobs WHERE id = ?",
-      `task:${input.submissionId}`
-    );
+    };
+    const inspect = instance.inspectSubmission.bind(instance);
+    instance.inspectSubmission = async (submissionId: string) =>
+      submissionId === input.submissionId ? inspection : inspect(submissionId);
   });
 }
 

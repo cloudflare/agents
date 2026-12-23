@@ -72,6 +72,37 @@ const isPlatformReset = (error: unknown) =>
   isDurableObjectCodeUpdateReset(error);
 
 /**
+ * Post the apology for a reply a reset cut off. A post the platform fails is
+ * not sent again (it may have landed): the thread gets `errorText` once
+ * instead, so it is not left without a word. A platform reset is thrown on,
+ * for the retry. `spent` records that the apology was tried, before the
+ * error text is posted: a reset while that is posted does not send the
+ * apology a second time.
+ *
+ * @internal
+ */
+export async function postApology(
+  thread: { post(message: string): Promise<unknown> },
+  apology: string,
+  errorText: string,
+  spent: () => void | Promise<void>
+): Promise<void> {
+  try {
+    await thread.post(apology);
+  } catch (error) {
+    if (isPlatformReset(error)) throw error;
+    console.error("[Think] Messenger apology was not posted", error);
+    await spent();
+    try {
+      await thread.post(errorText);
+    } catch (failure) {
+      if (isPlatformReset(failure)) throw failure;
+      console.error("[Think] Messenger failure notice failed", failure);
+    }
+  }
+}
+
+/**
  * Answer again or apologize for a reply a reset cut off at `stage`, then
  * answer what queued behind it. A failure `retried` says is tried again
  * (the queue waits for it); any other ends the reply, so it is never
@@ -141,16 +172,13 @@ export function messengerReplySink(
 }
 
 /**
- * Register the reply sink and, TEMPORARY for one release, the definition
- * replies ran on before (think@0.24.0, and main until this change): such a
- * run left open by a reset becomes a reply delivery at the stage its
- * snapshot recorded.
+ * Register the sink each reply runs on (`sendMessengerReply`), without the
+ * runs think@0.24.0 left.
  *
  * @internal
  */
-export function registerMessengerReplies(
+export function registerMessengerReplySink(
   tasks: Tasks,
-  storage: DurableObjectStorage,
   runtime: () => MessengerReplyRuntime | undefined
 ): void {
   registerDeliverySink(
@@ -158,39 +186,6 @@ export function registerMessengerReplies(
     MESSENGER_REPLY_SINK,
     messengerReplySink(runtime)
   );
-
-  // TEMPORARY: remove in the next minor after this ships.
-  tasks.register(RELEASED_REPLY_DEFINITION, async (_input, step) => {
-    const key = `__cf_messenger_recovery:${step.id}`;
-    const snapshot = releasedSnapshot(
-      step.checkpoint.get("snapshot") ?? (await storage.get(key))
-    );
-    // A completed reply posts nothing more, but its delivery still answers
-    // what queued behind it.
-    if (snapshot) {
-      const reply: MessengerReplyPayload = {
-        event: snapshot.event,
-        thread: snapshot.thread
-      };
-      await sendDelivery(
-        tasks,
-        MESSENGER_REPLY_SINK,
-        // Its own id: this run's row stays until it completes.
-        `${step.id}:reply`,
-        {},
-        {
-          sentAt: step.createdAt,
-          attempts: 0,
-          progress: {
-            [STAGE]: snapshot.stage,
-            [REPLY]: reply as unknown as TaskJson
-          }
-        },
-        { retain: true }
-      );
-    }
-    await storage.delete(key);
-  });
 }
 
 /**

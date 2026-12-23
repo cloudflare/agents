@@ -1,4 +1,4 @@
-// Heap profiling for the stress worker under `wrangler dev`.
+// Heap profiling for the stress worker under `cf dev --mode stress`.
 //
 // Connects to workerd's inspector over the Chrome DevTools Protocol, reports
 // V8 heap usage, and optionally takes a heap snapshot and aggregates retained
@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 
 const [mode = "usage", portArg = "9250", topArg = "25"] = process.argv.slice(2);
 const port = Number(portArg);
-// wrangler's inspector proxy insists on an Origin header, which the built-in
+// The dev server's inspector proxy insists on an Origin header, which the built-in
 // WebSocket cannot set; the repo's `ws` package can.
 const { WebSocket: WsSocket } = createRequire(import.meta.url)("ws");
 
@@ -118,7 +118,7 @@ console.log(
 );
 
 if (mode === "snapshot") {
-  // wrangler's proxy never answers the takeHeapSnapshot command itself, so
+  // The inspector proxy never answers the takeHeapSnapshot command itself, so
   // completion is detected from the progress events and a quiet period.
   const chunks = [];
   let finished = false;

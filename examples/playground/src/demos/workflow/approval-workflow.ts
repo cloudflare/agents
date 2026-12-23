@@ -1,4 +1,4 @@
-import { AgentWorkflow } from "agents/workflows";
+import { AgentWorkflow, WorkflowRejectedError } from "agents/workflows";
 import type { AgentWorkflowEvent, AgentWorkflowStep } from "agents/workflows";
 import type { ApprovalAgent } from "./approval-agent";
 
@@ -62,7 +62,13 @@ export class ApprovalWorkflow extends AgentWorkflow<
 
       await step.reportComplete(result);
       return result;
-    } catch (_error) {
+    } catch (error) {
+      if (!(error instanceof WorkflowRejectedError)) {
+        // Timed out or failed: not a rejection. Rethrow so the workflow fails
+        // and the Agent hears about it through onWorkflowError().
+        throw error;
+      }
+
       // Rejected - WorkflowRejectedError was thrown
       const result: ApprovalResult = {
         title,
@@ -75,7 +81,7 @@ export class ApprovalWorkflow extends AgentWorkflow<
         message: `Rejected: ${title}`
       });
 
-      // Note: reportError was already called by waitForApproval
+      // Note: waitForApproval already called reportError for the rejection
       return result;
     }
   }

@@ -606,11 +606,14 @@ describe("browserTool over a Browser", () => {
     const stub = env.TestBrowserAgent.getByName(crypto.randomUUID());
 
     await runInDurableObject(stub, async (instance: TestBrowserAgent) => {
+      // Room for the run itself on a loaded machine: only the wait must
+      // outlast this.
+      const timeoutMs = 1000;
       const tool = browserTool({
         browser: instance.browser,
         loader: env.LOADER,
         scope: "a",
-        timeoutMs: 100
+        timeoutMs
       });
       // A Workspace run, say, holds scope a's lock.
       const held = instance.browser.session({ scope: "a", lock: true });
@@ -620,8 +623,23 @@ describe("browserTool over a Browser", () => {
         finished = true;
         return output;
       });
-      // Longer than the tool's timeout: the wait doesn't count.
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      // The clock for the wait: a run with the same timeout, started after
+      // ours queued, in a scope nobody holds. It cancels its sandbox's own
+      // timer, so only the host's deadline ends it, the latest either
+      // deadline could fire. When it has timed out, our wait has outlasted
+      // both.
+      const clock = await browserTool({
+        browser: instance.browser,
+        loader: env.LOADER,
+        scope: "b",
+        timeoutMs
+      }).execute(
+        {
+          code: "async () => { for (let i = 0; i < 1000; i++) clearTimeout(i); await new Promise((resolve) => setTimeout(resolve, 60000)); }"
+        },
+        {}
+      );
+      expect(clock.status === "error" && clock.error).toMatch(/timed out/);
       expect(finished).toBe(false);
       await held.close();
 

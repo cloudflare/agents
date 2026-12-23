@@ -9,7 +9,7 @@ type PrefixStub = {
   lastText(): Promise<string>;
 };
 
-describe("harness-backed Think: chat:prefix:changed", () => {
+describe("Think: chat:prefix:changed", () => {
   it("emits once when the tools a turn sends change", async () => {
     const payloads: unknown[] = [];
     const unsubscribe = subscribe("chat", (event) => {

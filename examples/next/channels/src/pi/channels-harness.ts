@@ -193,8 +193,11 @@ class PiChannelsSession implements HarnessSession {
     return new Set(pending.map((p) => p.operationId));
   }
 
-  abort(operationId?: string): Promise<boolean> {
-    return this.session.abort(operationId);
+  async abort(operationId?: string): Promise<boolean> {
+    if (operationId !== undefined) return this.session.abort(operationId);
+    // Channels does not hand the withdrawn inputs back.
+    await this.session.abort();
+    return true;
   }
 
   async wait(operationId: string, signal?: AbortSignal) {

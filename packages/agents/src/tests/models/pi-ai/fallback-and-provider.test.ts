@@ -38,7 +38,7 @@ describe("pi-ai: fallback", () => {
         : sseResponse(workersAITextStream())
     );
     const ai = createAI({ binding: asAi(binding) });
-    const model = ai(openaiModel("gpt-5-mini"), {
+    const model = ai(openaiModel("gpt-5.4-mini"), {
       fallback: [WORKERS_AI],
       metadata: { tenant: "t1" }
     });
@@ -62,7 +62,7 @@ describe("pi-ai: fallback", () => {
     });
     expect(
       message.diagnostics?.find((d) => d.type === FALLBACK_DIAGNOSTIC)?.details
-    ).toMatchObject({ attempts: [{ model: "gpt-5-mini" }] });
+    ).toMatchObject({ attempts: [{ model: "gpt-5.4-mini" }] });
   });
 
   it("accepts a model object as a fallback leg too", async () => {
@@ -74,8 +74,8 @@ describe("pi-ai: fallback", () => {
     const ai = createAI({ binding: asAi(binding) });
     const { message } = await collectEvents(
       ai.stream(
-        ai(openaiModel("gpt-5-mini"), {
-          fallback: [anthropicModel("claude-sonnet-4-5")]
+        ai(openaiModel("gpt-5.4-mini"), {
+          fallback: [anthropicModel("claude-haiku-4-5")]
         }),
         userContext("hi")
       )
@@ -85,7 +85,7 @@ describe("pi-ai: fallback", () => {
       "anthropic"
     ]);
     expect(binding.native[1]?.endpoint).toBe("v1/messages");
-    expect(message.model).toBe("claude-sonnet-4-5");
+    expect(message.model).toBe("claude-haiku-4-5");
     expect(message.content).toContainEqual({ text: "Hi there!", type: "text" });
   });
 
@@ -135,7 +135,7 @@ describe("pi-ai: fallback", () => {
     });
 
     await ai.completeSimple(
-      ai(openaiModel("gpt-5-mini"), {
+      ai(openaiModel("gpt-5.4-mini"), {
         cacheTtl: 60,
         fallback: [leg],
         id: "prod",
@@ -328,7 +328,7 @@ describe("pi-ai: fallback", () => {
     const ai = createAI({ binding: asAi(binding) });
     const { events, message } = await collectEvents(
       ai.stream(
-        ai(openaiModel("gpt-5-mini"), { fallback: [WORKERS_AI] }),
+        ai(openaiModel("gpt-5.4-mini"), { fallback: [WORKERS_AI] }),
         userContext("hi")
       )
     );
@@ -338,7 +338,7 @@ describe("pi-ai: fallback", () => {
     expect(message.stopReason).toBe("error");
     expect(
       message.diagnostics?.find((d) => d.type === FALLBACK_DIAGNOSTIC)?.details
-    ).toMatchObject({ attempts: [{ model: "gpt-5-mini" }] });
+    ).toMatchObject({ attempts: [{ model: "gpt-5.4-mini" }] });
   });
 });
 

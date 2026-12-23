@@ -412,7 +412,7 @@ describe("createCodeTool", () => {
       expect(calls[0].code).not.toContain("return return");
     });
 
-    it("should pass parenthesized arrow functions through unchanged", async () => {
+    it("should drop redundant parentheses around arrow functions", async () => {
       const { executor, calls } = createMockExecutor();
       const codeTool = createCodeTool({ tools, executor });
 
@@ -422,8 +422,8 @@ describe("createCodeTool", () => {
         {} as unknown as Parameters<NonNullable<typeof codeTool.execute>>[1]
       );
 
-      // Parenthesized arrow is still an ArrowFunctionExpression in the AST
-      expect(calls[0].code).toBe("(async () => { return 42; })");
+      // The arrow node's range excludes the parentheses; callers re-wrap it
+      expect(calls[0].code).toBe("async () => { return 42; }");
     });
 
     it("should handle template literals with backticks in code", async () => {

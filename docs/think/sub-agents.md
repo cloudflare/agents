@@ -41,6 +41,8 @@ interface StreamCallback {
 
 Each call ends with exactly one of `onDone`, `onError`, or `onInterrupted`. If you bridge `chat()` to an HTTP response (for example, a server-sent events stream), close the response in `onInterrupted` as well. Otherwise a stalled turn leaves the response open. The recovered answer is persisted and broadcast to WebSocket clients, not sent to this callback.
 
+That holds for a call you do not cancel (see [Cancelling a sub-agent turn](#cancelling-a-sub-agent-turn)), while the parent's isolate lives. `onInterrupted` is optional: a caller that leaves it out hears nothing for an interrupted turn. If the parent restarts in the middle of a call (a deploy or another reset), the call ends with the parent and no callback follows; the child's turn is not ended by it, and the child's own recovery continues it or gives it up as for any interrupted turn. A parent that must know how it ended asks the child after its own restart.
+
 ### ChatOptions
 
 ```typescript
@@ -193,7 +195,7 @@ Returns `{ requestId, status, error?, reason? }` where `status` is `"completed"`
 An `aborted` result carries a `reason`:
 
 - `"stopped"`: something stopped the turn (`options.signal`, `chat-request-cancel`, `abortAllRequests()`). No reply will follow.
-- `"interrupted"`: the reply was cut off, for example by a stalled or dropped provider stream, and handed to [chat recovery](/agents/api-reference/durable-execution/). Nobody stopped it, and the reply may still arrive, because recovery continues or retries the turn on its own. Do not treat this as a user cancel.
+- `"interrupted"`: the reply was cut off, for example by a stalled or dropped provider stream, and handed to [chat recovery](https://developers.cloudflare.com/agents/api-reference/durable-execution/). Nobody stopped it, and the reply may still arrive, because recovery continues or retries the turn on its own. Do not treat this as a user cancel.
 
 ### Static messages
 
@@ -224,9 +226,9 @@ await this.saveMessages((current) => [
 
 ### Scheduled responses
 
-Declared scheduled tasks are armed on the root agent only. A sub-agent that
-declares tasks arms none of them and logs a warning. Declare the task on the
-root and let it fan out to sub-agents itself:
+A sub-agent that declares scheduled tasks arms its own, and its root wakes it
+when one is due. For a schedule that runs once and fans out, declare the task
+on the root:
 
 ```typescript
 export class MyAgent extends Think<Env> {
@@ -234,7 +236,7 @@ export class MyAgent extends Think<Env> {
     /* ... */
   }
 
-  getScheduledTasks() {
+  getScheduledTasks(): ThinkScheduledTasks {
     return {
       dailyReport: {
         schedule: "every day at 09:00",
@@ -394,7 +396,7 @@ Every turn entry path is wrapped in `runFiber`: WebSocket chat, sub-agent `chat(
 When an interrupted chat fiber is detected after DO restart, or when the stream-stall watchdog (`chatStreamStallTimeoutMs`) aborts a live turn, Think calls the `onChatRecovery` hook:
 
 ```typescript
-onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions | void
+onChatRecovery(ctx: ChatRecoveryContext): Promise<ChatRecoveryOptions | void>
 ```
 
 ### ChatRecoveryContext
@@ -430,7 +432,7 @@ export class MyAgent extends Think<Env> {
     /* ... */
   }
 
-  onChatRecovery(ctx: ChatRecoveryContext) {
+  async onChatRecovery(ctx: ChatRecoveryContext) {
     console.log(
       `Recovering turn ${ctx.requestId}, partial: ${ctx.partialText.length} chars`
     );
@@ -447,7 +449,7 @@ With `persist: true`, the partial message is saved. With `continue: true`, Think
 For pre-stream interruptions, where `ctx.streamId === ""` and `ctx.partialText === ""` but the latest persisted message is still the unanswered user message, Think retries that turn automatically unless `continue` is `false`.
 
 ```typescript
-onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions {
+async onChatRecovery(ctx: ChatRecoveryContext): Promise<ChatRecoveryOptions> {
   if (!ctx.streamId && !ctx.partialText) {
     console.log("Recovering a pre-stream interruption");
   }
@@ -458,7 +460,7 @@ onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions {
 To suppress continuation for turns that have been orphaned too long to safely replay, gate on `ctx.createdAt`:
 
 ```typescript
-onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions {
+async onChatRecovery(ctx: ChatRecoveryContext): Promise<ChatRecoveryOptions> {
   if (Date.now() - ctx.createdAt > 2 * 60 * 1000) {
     return { continue: false };
   }
@@ -494,16 +496,16 @@ export class MyAgent extends Think<Env> {
 }
 ```
 
-| Field                    | Default           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------ | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxAttempts`            | `10`              | Attempt cap. Resets on forward progress, so it catches a tight no-progress alarm loop, not a healthy long turn.                                                                                                                                                                                                                                                                                                                                                         |
-| `stableTimeoutMs`        | `10_000`          | How long an attempt waits for the isolate to reach stable state before rescheduling.                                                                                                                                                                                                                                                                                                                                                                                    |
-| `noProgressTimeoutMs`    | `300_000` (5 min) | Primary stuck-turn bound: max time without forward progress before sealing. **Resets on every progress-bearing attempt.**                                                                                                                                                                                                                                                                                                                                               |
-| `maxRecoveryWork`        | `10000`           | Runaway-loop guard: max recovery work since the incident opened before a still-progressing turn is sealed (`work_budget_exceeded`), counted in durable stream segments (see [Recovery work units](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md#recovery-work-units)). A generous finite backstop so a turn that keeps emitting content but never converges cannot loop forever. Raise it, or set `Infinity`, for a very long agentic turn. |
-| `maxInterruptedAttempts` | `5`               | How many of one turn's attempts may be interrupted (their isolate died before they finished, for example a memory-limit reset or a deploy) before recovery seals with `interrupted_attempts_exceeded`. The original turn counts. Progress never resets it. Replaces `maxOomRetries`, which is still read as `maxOomRetries + 1`.                                                                                                                                        |
-| `shouldKeepRecovering`   | —                 | Caller policy consulted from the second attempt onward. Return `false` to stop recovery. The hook point for a token/cost budget (`ctx.work` is a durable segment count, not tokens).                                                                                                                                                                                                                                                                                    |
-| `terminalMessage`        | generic message   | Message shown to the user when recovery is given up on.                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `onExhausted`            | —                 | Called once when recovery is given up on. Inspect `ctx.reason`.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Field                    | Default           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxAttempts`            | `10`              | Attempt cap. Resets on forward progress, so it catches a tight no-progress alarm loop, not a healthy long turn.                                                                                                                                                                                                                                                                                                                                                                   |
+| `stableTimeoutMs`        | `10_000`          | How long an attempt waits for the isolate to reach stable state before rescheduling.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `noProgressTimeoutMs`    | `300_000` (5 min) | Primary stuck-turn bound: max time without forward progress before sealing. **Resets on every progress-bearing attempt.**                                                                                                                                                                                                                                                                                                                                                         |
+| `maxRecoveryWork`        | `10000`           | Runaway-loop guard: max recovery work since the incident opened before a still-progressing turn is sealed (`work_budget_exceeded`), counted in units of ten stored stream chunks (see [Recovery work units](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md#recovery-work-units)). A generous finite backstop so a turn that keeps emitting content but never converges cannot loop forever. Raise it, or set `Infinity`, for a very long agentic turn. |
+| `maxInterruptedAttempts` | `5`               | How many of one turn's attempts may be interrupted (their isolate died before they finished, for example a memory-limit reset or a deploy) before recovery seals with `interrupted_attempts_exceeded`. The original turn counts. Progress never resets it. Replaces `maxOomRetries`, which is still read as `maxOomRetries + 1`.                                                                                                                                                  |
+| `shouldKeepRecovering`   | —                 | Caller policy consulted from the second attempt onward. Return `false` to stop recovery. The hook point for a token/cost budget (`ctx.work` counts stored chunks, not tokens).                                                                                                                                                                                                                                                                                                    |
+| `terminalMessage`        | generic message   | Message shown to the user when recovery is given up on.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `onExhausted`            | —                 | Called once when recovery is given up on. Inspect `ctx.reason`.                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 `ctx.reason` on the exhausted hook is one of: `no_progress_timeout` (stuck), `max_attempts_exceeded` (no-progress alarm loop), `work_budget_exceeded` (runaway), `interrupted_attempts_exceeded` (the turn's attempts kept dying, for example to memory-limit resets), `out_of_memory` (sealed by the alarm memory-limit breaker), `recovery_aborted` (your `shouldKeepRecovering` returned `false`), or `stable_timeout` (extreme churn). See [`chat-agents.md`](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md#stream-recovery) for the full shared reference — Think and `@cloudflare/ai-chat` use the same recovery configuration.
 

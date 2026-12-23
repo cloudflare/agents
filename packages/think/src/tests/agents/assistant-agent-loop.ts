@@ -9,6 +9,7 @@ import type { LanguageModel, ModelMessage, ToolSet, UIMessage } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
 import type { Session } from "../../think";
+import type { ContextConfig } from "agents/context";
 import type { ObservabilityEvent } from "agents/observability";
 import type { ChatResponseResult, SaveMessagesResult } from "agents/chat";
 import { Think } from "../../think";
@@ -22,6 +23,7 @@ import type {
   StepContext,
   PrepareStepContext,
   StepConfig,
+  TurnConfig,
   TurnContext
 } from "../../think";
 
@@ -117,7 +119,9 @@ function createMockModel(): LanguageModel {
 
 function createMockToolModel(
   onCall?: (options: unknown) => void,
-  callToolEachTurn = false
+  callToolEachTurn = false,
+  /** Steps in a row that call the tool, each after the last one's result. */
+  toolSteps = 1
 ): LanguageModel {
   let toolCallCount = 0;
   return {
@@ -132,18 +136,24 @@ function createMockToolModel(
       onCall?.(options);
       toolCallCount++;
       const messages = (options as { prompt?: unknown[] }).prompt ?? [];
-      const hasToolResult = messages.some(
+      const toolResults = messages.filter(
         (m: unknown) =>
           typeof m === "object" &&
           m !== null &&
           (m as Record<string, unknown>).role === "tool"
-      );
+      ).length;
+      const hasToolResult = toolResults > 0;
       const last = messages[messages.length - 1] as
         | { role?: unknown }
         | undefined;
-      const callTool = callToolEachTurn
-        ? last?.role === "user"
-        : !hasToolResult && toolCallCount === 1;
+      const callTool =
+        toolSteps > 1
+          ? toolResults < toolSteps
+          : callToolEachTurn
+            ? last?.role === "user"
+            : !hasToolResult && toolCallCount === 1;
+      // Each step's call has its own id: a repeated one is a replay.
+      const id = toolSteps > 1 ? `tc${toolResults + 1}` : "tc1";
 
       const stream = new ReadableStream({
         start(controller) {
@@ -152,23 +162,23 @@ function createMockToolModel(
           if (callTool) {
             controller.enqueue({
               type: "tool-input-start",
-              id: "tc1",
+              id,
               toolName: "echo"
             });
             controller.enqueue({
               type: "tool-input-delta",
-              id: "tc1",
+              id,
               delta: JSON.stringify({ message: "ping" })
             });
             controller.enqueue({
               type: "tool-input-end",
-              id: "tc1"
+              id
             });
             // v3 spec also requires an explicit `tool-call` chunk so the
             // streamText pipeline records a TypedToolCall on the StepResult.
             controller.enqueue({
               type: "tool-call",
-              toolCallId: "tc1",
+              toolCallId: id,
               toolName: "echo",
               input: JSON.stringify({ message: "ping" })
             });
@@ -215,8 +225,14 @@ function createMockToolModel(
  * reaches. Keys its behavior off the model-call count (not prompt inspection)
  * so a mid-turn recompaction does not change which step it is on.
  */
+const RESUME_ARMED_KEY = "test:resume-armed";
+const RESUME_STEP_KEY = "test:resume-step";
+const RESUME_RESET_KEY = "test:resume-reset";
+
 function createTwoToolThenTextModel(
-  onCall?: (options: unknown) => void
+  onCall?: (options: unknown) => void,
+  /** The step of each call, when the test keeps it across a reset. */
+  stepOf?: () => number
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -230,10 +246,12 @@ function createTwoToolThenTextModel(
     doStream(options: Record<string, unknown>) {
       onCall?.(options);
       callCount++;
-      const step = callCount;
+      const step = stepOf ? stepOf() : callCount;
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          // A call the test resets the isolate in: it never answers.
+          if (step < 0) return;
           if (step <= 2) {
             const id = `tc${step}`;
             controller.enqueue({
@@ -330,7 +348,18 @@ export class LoopToolTestAgent extends Think {
   }> = [];
 
   getModel(): LanguageModel {
-    return createMockToolModel(undefined, this._noticeFromLeftover);
+    return createMockToolModel(
+      undefined,
+      this._noticeFromLeftover,
+      this._echoSteps
+    );
+  }
+
+  private _echoSteps = 1;
+
+  /** From now on a turn calls `echo` in its first two steps, then answers. */
+  async echoTwiceForTest(): Promise<void> {
+    this._echoSteps = 2;
   }
 
   getSystemPrompt(): string {
@@ -343,6 +372,8 @@ export class LoopToolTestAgent extends Think {
         description: "Echo a message back",
         inputSchema: z.object({ message: z.string() }),
         execute: async ({ message }: { message: string }) => {
+          if (this._echoThrows === "object") throw { code: "OUT_OF_STOCK" };
+          if (this._echoThrows) throw new TypeError("echo broke");
           this._toolCallIdentity.execute.push(
             this.activeTurn?.requestId ?? null
           );
@@ -375,6 +406,7 @@ export class LoopToolTestAgent extends Think {
             }
           });
           this._releaseDetached.push({ release, done });
+          if (this._echoSize !== undefined) return "x".repeat(this._echoSize);
           return `pong: ${message}`;
         }
       })
@@ -442,6 +474,41 @@ export class LoopToolTestAgent extends Think {
     };
   }
 
+  private _echoSize: number | undefined;
+
+  /**
+   * A turn whose server tool returns `size` characters: how the turn ended,
+   * what the reply's tool part holds, and what the model then said.
+   */
+  async largeToolResultTurnForTest(size: number): Promise<{
+    done: boolean;
+    error?: string;
+    state?: string;
+    stored: number;
+    text: string;
+  }> {
+    this._echoSize = size;
+    const cb = new TestCollectingCallback();
+    await this.chat("go", cb);
+    const reply = this.messages.at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-echo") as
+      | { state: string; output?: unknown }
+      | undefined;
+    return {
+      done: cb.doneCalled,
+      ...(cb.errorMessage !== undefined && {
+        error: cb.errorMessage.slice(0, 200)
+      }),
+      state: part?.state,
+      stored: typeof part?.output === "string" ? part.output.length : -1,
+      text:
+        reply?.parts
+          .filter((p) => p.type === "text")
+          .map((p) => (p as { text: string }).text)
+          .join("") ?? ""
+    };
+  }
+
   async getToolCallIdentityForTest(): Promise<ToolCallIdentity> {
     return this._toolCallIdentity;
   }
@@ -454,15 +521,61 @@ export class LoopToolTestAgent extends Think {
 
   override maxSteps = 3;
 
+  private _echoThrows: boolean | "object" = false;
+
+  /** From now on the `echo` tool throws: a `TypeError`, or a plain object. */
+  async echoThrowsForTest(what: "error" | "object" = "error"): Promise<void> {
+    this._echoThrows = what === "object" ? "object" : true;
+  }
+
+  /** What the hooks were handed beside the call itself, as plain data. */
+  private _hookShapes: {
+    before: Array<{
+      type: unknown;
+      stepNumber: unknown;
+      messageRoles: string[];
+      abortSignal: boolean;
+    }>;
+    after: Array<{
+      stepNumber: unknown;
+      messageRoles: string[];
+      error: string | null;
+    }>;
+    steps: Array<{
+      sources: boolean;
+      files: boolean;
+      warnings: boolean;
+      providerMetadata: boolean;
+      responseId: boolean;
+    }>;
+  } = { before: [], after: [], steps: [] };
+
+  async hookShapesForTest() {
+    return this._hookShapes;
+  }
+
   override onStepEnd(ctx: StepContext): void {
     this._stepLog.push({
       finishReason: ctx.finishReason,
       toolCallCount: ctx.toolCalls.length,
       toolResultCount: ctx.toolResults.length
     });
+    this._hookShapes.steps.push({
+      sources: Array.isArray(ctx.sources),
+      files: Array.isArray(ctx.files),
+      warnings: "warnings" in ctx,
+      providerMetadata: "providerMetadata" in ctx,
+      responseId: typeof ctx.response?.id === "string"
+    });
   }
 
   override beforeToolCall(ctx: ToolCallContext): ToolCallDecision | void {
+    this._hookShapes.before.push({
+      type: (ctx as { type?: unknown }).type,
+      stepNumber: ctx.stepNumber,
+      messageRoles: ctx.messages.map((message) => message.role),
+      abortSignal: ctx.abortSignal instanceof AbortSignal
+    });
     this._toolCallIdentity.beforeToolCall.push(ctx.requestId ?? null);
     this._beforeToolCallLog.push({
       toolName: ctx.toolName,
@@ -471,6 +584,15 @@ export class LoopToolTestAgent extends Think {
   }
 
   override afterToolCall(ctx: ToolCallResultContext): void {
+    this._hookShapes.after.push({
+      stepNumber: ctx.stepNumber,
+      messageRoles: ctx.messages.map((message) => message.role),
+      error: ctx.success
+        ? null
+        : ctx.error instanceof Error
+          ? `${ctx.error.name}: ${ctx.error.message}`
+          : `${typeof ctx.error}: ${JSON.stringify(ctx.error)}`
+    });
     this._toolCallIdentity.afterToolCall.push(ctx.requestId ?? null);
     this._afterToolCallLog.push({
       toolName: ctx.toolName,
@@ -599,7 +721,9 @@ function extractToolPairing(options: unknown): {
 function createOverflowThenOkModel(
   onCall?: (options: unknown) => void,
   alwaysOverflow = false,
-  emitPartialBeforeOverflow = false
+  emitPartialBeforeOverflow = false,
+  /** After the overflow, the retry fails for another reason. */
+  otherErrorOnRetry = false
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -635,6 +759,14 @@ function createOverflowThenOkModel(
               error: new Error(
                 "AI_APICallError: prompt is too long: 213450 tokens > 200000 maximum"
               )
+            });
+            controller.close();
+            return;
+          }
+          if (otherErrorOnRetry) {
+            controller.enqueue({
+              type: "error",
+              error: new Error("the provider rejected the tool schema")
             });
             controller.close();
             return;
@@ -802,6 +934,8 @@ function createThrowingThenOkModel(
 type OverflowChatResult = {
   done: boolean;
   error?: string;
+  /** Times the caller's `onInterrupted` ran (set where a test reads it). */
+  interruptedCalls?: number;
   compactionCount: number;
   modelCalls: number;
   /** Count of `chat:context:compacted` observability events (dedupe guard). */
@@ -827,13 +961,17 @@ type OverflowChatResult = {
  * toggles `contextOverflow.reactive` so a single agent can cover both the
  * recovers-and-succeeds and stays-terminal-when-off cases.
  */
+/** A tool result long enough that truncation shortens it. */
+const OLD_TOOL_OUTPUT = `old result ${"y".repeat(4000)}`;
+
 export class OverflowRecoveryTestAgent extends Think {
   compactionCount = 0;
   modelCalls = 0;
   proactiveMode = false;
   proactiveMultiFire = false;
-  stepMessages?: "append" | ModelMessage[];
+  stepMessages?: "append" | "prepend" | ModelMessage[];
   compactionNoOp = false;
+  otherErrorOnRetry = false;
   compactionThrows = false;
   alwaysOverflow = false;
   emitPartialBeforeOverflow = false;
@@ -856,16 +994,49 @@ export class OverflowRecoveryTestAgent extends Think {
     headHasHistory: boolean;
   }> = [];
   private _model?: LanguageModel;
+  /** A restarted isolate arms what the test armed before its reset. */
+  private readonly _armedOnStart = this.#armFromStorage();
 
   override maxSteps = 3;
 
-  override beforeTurn(ctx: TurnContext): void {
+  /** `echo` comes from `beforeTurn`, with its own formatter. */
+  echoFromBeforeTurn = false;
+
+  override beforeTurn(ctx: TurnContext): TurnConfig | void {
     this.beforeTurnContinuations.push(ctx.continuation);
+    if (this.echoFromBeforeTurn) {
+      return {
+        tools: {
+          echo: tool({
+            description: "Echo a message back",
+            inputSchema: z.object({ message: z.string() }),
+            execute: async ({ message }: { message: string }) => ({
+              said: message
+            }),
+            toModelOutput: ({ output }) => ({
+              type: "text",
+              value: `formatted ${output.said}`
+            })
+          })
+        }
+      };
+    }
   }
 
   override beforeStep(
     ctx: PrepareStepContext
   ): (StepConfig & { messages: ModelMessage[] }) | void {
+    if (this.stepMessages === "prepend") {
+      return {
+        messages: [
+          { role: "user", content: "Prepended per-step context" },
+          ...ctx.messages.filter(
+            (m) =>
+              !(m.role === "user" && m.content === "Prepended per-step context")
+          )
+        ]
+      };
+    }
     if (this.stepMessages === "append") {
       return {
         messages: [
@@ -890,7 +1061,15 @@ export class OverflowRecoveryTestAgent extends Think {
     super._emit(type, payload);
   }
 
+  /** What each `onChatError` call was handed: `Error`, or its type. */
+  chatErrorKinds: string[] = [];
+
+  getChatErrorKindsForTest(): string[] {
+    return this.chatErrorKinds;
+  }
+
   override onChatError(error: unknown, ctx?: ChatErrorContext): unknown {
+    this.chatErrorKinds.push(error instanceof Error ? "Error" : typeof error);
     this.errorClassification = ctx?.classification;
     return super.onChatError(error, ctx);
   }
@@ -903,6 +1082,7 @@ export class OverflowRecoveryTestAgent extends Think {
     // Only used in proactive / combined mode to drive a multi-step turn so
     // `beforeStep` sees a prior step's model-reported usage and the guard fires.
     if (!this.proactiveMode && !this.combinedProactiveReactive) return {};
+    if (this.echoFromBeforeTurn) return {};
     return {
       echo: tool({
         description: "Echo a message back",
@@ -933,13 +1113,19 @@ export class OverflowRecoveryTestAgent extends Think {
         : this.combinedProactiveReactive
           ? createProactiveThenReactiveModel(onCall)
           : this.proactiveMultiFire
-            ? createTwoToolThenTextModel(onCall)
+            ? createTwoToolThenTextModel(
+                onCall,
+                this.ctx.storage.kv.get<boolean>(RESUME_ARMED_KEY)
+                  ? () => this.#resumeStep()
+                  : undefined
+              )
             : this.proactiveMode
               ? createMockToolModel(onCall)
               : createOverflowThenOkModel(
                   onCall,
                   this.alwaysOverflow,
-                  this.emitPartialBeforeOverflow
+                  this.emitPartialBeforeOverflow,
+                  this.otherErrorOnRetry
                 );
     }
     return this._model;
@@ -968,6 +1154,7 @@ export class OverflowRecoveryTestAgent extends Think {
   override configureSession(session: Session): Session {
     return session.onCompaction(async (messages) => {
       this.compactionCount++;
+      this.compactedBranches.push(messages.map((m) => m.id));
       // A stop that lands while the history is being compacted.
       if (this.abortDuringCompaction) this.abortAllRequests();
       if (this.compactionThrows) throw new Error("Test compaction failed");
@@ -1012,9 +1199,16 @@ export class OverflowRecoveryTestAgent extends Think {
       noOpCompaction?: boolean;
       alwaysOverflow?: boolean;
       emitPartialBeforeOverflow?: boolean;
+      maxRetries?: number;
+      otherErrorOnRetry?: boolean;
     }
   ): Promise<OverflowChatResult> {
-    this.contextOverflow = { reactive: enabled };
+    this.contextOverflow = {
+      reactive: enabled,
+      ...(opts?.maxRetries !== undefined && { maxRetries: opts.maxRetries })
+    };
+    this.otherErrorOnRetry = opts?.otherErrorOnRetry ?? false;
+    this._model = undefined;
     this.compactionNoOp = opts?.noOpCompaction ?? false;
     this.alwaysOverflow = opts?.alwaysOverflow ?? false;
     this.emitPartialBeforeOverflow = opts?.emitPartialBeforeOverflow ?? false;
@@ -1215,6 +1409,18 @@ export class OverflowRecoveryTestAgent extends Think {
     };
   }
 
+  /** `testProactive` with `echo` given by `beforeTurn`, not `getTools()`. */
+  async testProactiveWithTurnTool(
+    message: string
+  ): Promise<OverflowChatResult> {
+    this.echoFromBeforeTurn = true;
+    try {
+      return await this.testProactive(message);
+    } finally {
+      this.echoFromBeforeTurn = false;
+    }
+  }
+
   /**
    * Drives a 3-step tool turn (two tool calls, then text) with the proactive
    * guard budget low enough that the prior step's usage trips it before BOTH
@@ -1224,7 +1430,13 @@ export class OverflowRecoveryTestAgent extends Think {
    * completion proves the second splice did not corrupt the prompt (e.g. drop a
    * tool result or duplicate the recompacted head).
    */
-  async testProactiveMultiFire(message: string): Promise<OverflowChatResult> {
+  async testProactiveMultiFire(
+    message: string,
+    maxCompactions = 2,
+    endWithAssistant = false,
+    stepMessages?: "prepend"
+  ): Promise<OverflowChatResult> {
+    this.stepMessages = stepMessages;
     this.proactiveMode = true;
     this.proactiveMultiFire = true;
     this.compactionNoOp = false;
@@ -1241,7 +1453,7 @@ export class OverflowRecoveryTestAgent extends Think {
     // step 3. proactive.maxCompactions: 2 lets it compact on both (independent
     // of the reactive maxRetries budget).
     this.contextOverflow = {
-      proactive: { maxInputTokens: 10, maxCompactions: 2 }
+      proactive: { maxInputTokens: 10, maxCompactions }
     };
 
     await this.session.appendMessage({
@@ -1254,9 +1466,42 @@ export class OverflowRecoveryTestAgent extends Think {
       role: "assistant",
       parts: [{ type: "text", text: "earlier answer" }]
     });
+    // A longer history than the compacted head, for a prompt beforeStep
+    // rewrites.
+    if (stepMessages === "prepend") {
+      for (let n = 0; n < 3; n++) {
+        await this.session.appendMessage({
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: `older question ${n}` }]
+        });
+        await this.session.appendMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          parts: [{ type: "text", text: `older answer ${n}` }]
+        });
+      }
+    }
 
     const cb = new TestCollectingCallback();
-    await this.chat(message, cb);
+    // Programmatic input may end with an assistant message of its own.
+    await this.chat(
+      endWithAssistant
+        ? [
+            {
+              id: "supplied-question",
+              role: "user",
+              parts: [{ type: "text", text: message }]
+            },
+            {
+              id: "supplied-assistant",
+              role: "assistant",
+              parts: [{ type: "text", text: "a supplied answer" }]
+            }
+          ]
+        : message,
+      cb
+    );
     return {
       done: cb.doneCalled,
       error: cb.errorMessage,
@@ -1267,6 +1512,131 @@ export class OverflowRecoveryTestAgent extends Think {
       beforeTurnContinuations: this.beforeTurnContinuations,
       promptIncludedSeedMarker: this.promptIncludedSeedMarker
     };
+  }
+
+  /**
+   * The proactive guard armed for a tool, tool, text turn that compacts
+   * once, for turns a client starts; a fresh model per turn.
+   */
+  async armProactiveForTest(): Promise<void> {
+    this.proactiveMode = true;
+    this.proactiveMultiFire = true;
+    this.compactionNoOp = false;
+    this.contextOverflow = {
+      proactive: { maxInputTokens: 10, maxCompactions: 1 }
+    };
+    this._model = undefined;
+  }
+
+  /** The reactive backstop on, and every model call overflowing or not. */
+  async armReactiveForTest(alwaysOverflow: boolean): Promise<void> {
+    this.proactiveMode = false;
+    this.proactiveMultiFire = false;
+    this.compactionNoOp = false;
+    this.alwaysOverflow = alwaysOverflow;
+    this.contextOverflow = { reactive: true };
+    this._model = undefined;
+  }
+
+  /**
+   * An old tool result far outside the recent window, then a turn the
+   * guard compacts (its summary covers only the first message, so the old
+   * result survives it).
+   */
+  async testProactiveWithOldToolResult(
+    fillers = 10
+  ): Promise<OverflowChatResult> {
+    await this.session.appendMessage({
+      id: "old-question",
+      role: "user",
+      parts: [{ type: "text", text: "an old question" }]
+    });
+    await this.session.appendMessage({
+      id: "old-answer",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-echo",
+          toolCallId: "old-call",
+          state: "output-available",
+          input: { message: "old" },
+          output: OLD_TOOL_OUTPUT
+        } as UIMessage["parts"][number]
+      ]
+    });
+    for (let n = 0; n < fillers; n++) {
+      await this.session.appendMessage({
+        id: crypto.randomUUID(),
+        role: n % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: `filler ${n}` }]
+      });
+    }
+    this._model = undefined;
+    return this.testProactiveMultiFire("use the echo tool", 1);
+  }
+
+  async getMessageIdsForTest(): Promise<Array<{ id: string; role: string }>> {
+    return this.messages.map((m) => ({ id: m.id, role: m.role }));
+  }
+
+  /**
+   * The armed guard and a reset before the turn's second model call, kept
+   * in storage so the restarted isolate resumes the same turn.
+   */
+  async armResumeForTest(): Promise<void> {
+    this.ctx.storage.kv.put(RESUME_ARMED_KEY, true);
+    this.#armFromStorage();
+  }
+
+  /** Seed an earlier exchange, then chat, with the armed config as is. */
+  async chatArmedForTest(message: string): Promise<void> {
+    await this.session.appendMessage({
+      id: crypto.randomUUID(),
+      role: "user",
+      parts: [{ type: "text", text: "earlier question" }]
+    });
+    await this.session.appendMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      parts: [{ type: "text", text: "earlier answer" }]
+    });
+    await this.chat(message, new TestCollectingCallback());
+  }
+
+  #armFromStorage(): boolean {
+    if (!this.ctx.storage.kv.get<boolean>(RESUME_ARMED_KEY)) return false;
+    this.proactiveMode = true;
+    this.proactiveMultiFire = true;
+    this.compactionNoOp = false;
+    this.contextOverflow = {
+      proactive: { maxInputTokens: 10, maxCompactions: 1 }
+    };
+    this._model = undefined;
+    return true;
+  }
+
+  /** The model's step: counted in storage; a reset cuts the second call once. */
+  #resumeStep(): number {
+    const kv = this.ctx.storage.kv;
+    const step = (kv.get<number>(RESUME_STEP_KEY) ?? 0) + 1;
+    if (step === 2 && !kv.get<boolean>(RESUME_RESET_KEY)) {
+      kv.put(RESUME_RESET_KEY, true);
+      // What the turn wrote so far is on disk, as a moment later in a real
+      // reset; then the isolate goes, mid-call.
+      void this.ctx.storage
+        .sync()
+        .then(() => this.ctx.abort("test: forced reset"));
+      return -1;
+    }
+    kv.put(RESUME_STEP_KEY, step);
+    return step;
+  }
+
+  /** The ids of each branch a compaction was given. */
+  compactedBranches: string[][] = [];
+
+  async getCompactedBranches(): Promise<string[][]> {
+    return this.compactedBranches;
   }
 
   /**
@@ -1468,37 +1838,6 @@ export class OverflowRecoveryTestAgent extends Think {
     return this._overflowResult(await this.continueLastTurn());
   }
 
-  /**
-   * An overflow during a continuation turn is compacted and retried too. The
-   * connection-less continuation is the continuation turn with no client
-   * attached, so a test can start it directly.
-   */
-  async testContinuationOverflow(
-    alwaysOverflow = false
-  ): Promise<OverflowChatResult> {
-    await this._seedReactiveOverflow();
-    this.alwaysOverflow = alwaysOverflow;
-    this._model = undefined;
-    // A continuation answers a result: the transcript ends in one.
-    const reply = await this.session.appendMessage({
-      id: crypto.randomUUID(),
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-lookup",
-          toolCallId: "call-lookup",
-          state: "output-available",
-          input: {},
-          output: "found"
-        }
-      ]
-    } as UIMessage);
-    await this._cfRunConnectionlessContinuation({
-      targetMessageIds: [reply.message.id]
-    });
-    return this._overflowResult({ requestId: "", status: "completed" });
-  }
-
   /** An overflow during the recovery retry is compacted and retried too. */
   async testRetryOverflow(
     message: string,
@@ -1639,6 +1978,7 @@ export class OverflowRecoveryTestAgent extends Think {
     return {
       done: cb.doneCalled,
       error: cb.errorMessage,
+      interruptedCalls: cb.interruptedCalls,
       compactionCount: this.compactionCount,
       modelCalls: this.modelCalls,
       compactionEvents: this.compactionEvents,
@@ -1691,5 +2031,52 @@ export class OverflowRecoveryTestAgent extends Think {
       beforeTurnContinuations: this.beforeTurnContinuations,
       promptIncludedSeedMarker: this.promptIncludedSeedMarker
     };
+  }
+}
+
+/**
+ * The overflow agent with a `whenChanged: "remind"` block: its value
+ * changes after the prompt was frozen, so the next turn's question carries
+ * the change as a reminder.
+ */
+export class OverflowReminderTestAgent extends OverflowRecoveryTestAgent {
+  #environment: string | null = null;
+
+  override configureContext(): ContextConfig[] {
+    return [
+      {
+        label: "environment",
+        provider: { get: async () => this.#environment },
+        whenChanged: "remind"
+      }
+    ];
+  }
+
+  /**
+   * A turn with the block as first sent, a turn whose question delivers
+   * its change as a reminder, then a turn the proactive guard compacts:
+   * the reminder is recorded on the second turn's question, which the
+   * third turn's prompt still holds.
+   */
+  async testProactiveAfterReminder(): Promise<OverflowChatResult> {
+    // A fresh model for each turn: its steps count from one.
+    const freshModel = () => {
+      (this as unknown as { _model: unknown })._model = undefined;
+    };
+    // The first two turns run their tools with no guard, so nothing
+    // compacts (a compaction would take the new value into the prompt).
+    const plain = async (message: string) => {
+      freshModel();
+      this.proactiveMode = true;
+      this.proactiveMultiFire = true;
+      this.contextOverflow = undefined;
+      await this.chat(message, new TestCollectingCallback());
+    };
+    this.#environment = "Today is Monday.";
+    await plain("use the echo tool");
+    this.#environment = "Today is Tuesday.";
+    await plain("use the echo tool again");
+    freshModel();
+    return this.testProactiveMultiFire("and once more", 1);
   }
 }

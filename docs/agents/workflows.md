@@ -160,26 +160,37 @@ export class MyAgent extends Agent {
 }
 ```
 
-### 3. Configure Wrangler
+### 3. Configure `cloudflare.config.ts`
 
-```jsonc
-// wrangler.jsonc
-{
-  "name": "my-app",
-  "main": "src/index.ts",
-  "compatibility_date": "2025-02-11",
-  "durable_objects": {
-    "bindings": [{ "name": "MY_AGENT", "class_name": "MyAgent" }]
-  },
-  "workflows": [
-    {
-      "name": "processing-workflow",
-      "binding": "PROCESSING_WORKFLOW",
-      "class_name": "ProcessingWorkflow"
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-app",
+  entrypoint,
+  compatibilityDate: "2025-02-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" }),
+    ProcessingWorkflow: exports.workflow({ name: "processing-workflow" })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      MY_AGENT: bindings.durableObject({ worker, exportName: "MyAgent" }),
+      PROCESSING_WORKFLOW: bindings.workflow({
+        name: "processing-workflow",
+        worker,
+        exportName: "ProcessingWorkflow"
+      })
     }
-  ],
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MyAgent"] }]
-}
+  }
+});
 ```
 
 ## API Reference
@@ -204,11 +215,11 @@ Base class for Workflows that integrate with Agents.
 
 **Methods on `this` (non-durable, may repeat on retry):**
 
-| Method                         | Description                                   |
-| ------------------------------ | --------------------------------------------- |
-| `reportProgress(progress)`     | Report typed progress object to the Agent     |
-| `broadcastToClients(message)`  | Broadcast message to all WebSocket clients    |
-| `waitForApproval(step, opts?)` | Wait for approval event (throws on rejection) |
+| Method                         | Description                                              |
+| ------------------------------ | -------------------------------------------------------- |
+| `reportProgress(progress)`     | Report typed progress object to the Agent                |
+| `broadcastToClients(message)`  | Broadcast message to all WebSocket clients               |
+| `waitForApproval(step, opts?)` | Wait for approval event (throws on rejection or timeout) |
 
 **Methods on `step` (durable, idempotent, won't repeat on retry):**
 
@@ -867,10 +878,10 @@ this.deleteWorkflows({
 // Don't call deleteWorkflows() - query historical data as needed
 ```
 
-6. **Handle workflow binding renames carefully** - If you rename a workflow binding in `wrangler.jsonc`, existing tracked workflows will reference the old name. The agent will warn on startup if it detects this. Use `migrateWorkflowBinding()` to update them:
+6. **Handle workflow binding renames carefully** - If you rename a workflow binding in `cloudflare.config.ts`, existing tracked workflows will reference the old name. The agent will warn on startup if it detects this. Use `migrateWorkflowBinding()` to update them:
 
 ```typescript
-// After renaming OLD_WORKFLOW to NEW_WORKFLOW in wrangler.toml
+// After renaming OLD_WORKFLOW to NEW_WORKFLOW in cloudflare.config.ts
 async onStart() {
   // Migrate any existing tracked workflows to the new binding name
   const migrated = this.migrateWorkflowBinding('OLD_WORKFLOW', 'NEW_WORKFLOW');

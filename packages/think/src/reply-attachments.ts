@@ -1,6 +1,6 @@
 /**
  * A turn's advisory reply attachments, recorded by actions through
- * `ctx.attachReply`. Both Thinks keep one per agent, for the latest turn.
+ * `ctx.attachReply`. Think keeps one per agent, for the latest turn.
  *
  * @internal Not exported from any entry point.
  */

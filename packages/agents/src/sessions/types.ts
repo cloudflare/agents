@@ -84,9 +84,9 @@ export interface RecentHistoryResult {
   /**
    * Summed stored size of the visible path, in bytes. When `truncated`, the
    * read stops soon after the budget, so on a long path this is the stored
-   * size of the part it measured, at most the full size. The budget also
-   * charges each message a fixed overhead that this total leaves out, so a
-   * truncated read can report less than the budget.
+   * size of the part it measured, at most the full size. A read stopped by
+   * the bound on the number of messages, not by the budget, is truncated
+   * with a total under the budget.
    */
   totalContentBytes: number;
 }

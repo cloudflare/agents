@@ -108,6 +108,15 @@ export class TestMcpAgent extends McpAgent<Cloudflare.Env, unknown, Props> {
     );
 
     this.server.registerTool(
+      "failingTool",
+      { description: "Always reports a failed call" },
+      async () => ({
+        isError: true,
+        content: [{ text: "always fails", type: "text" as const }]
+      })
+    );
+
+    this.server.registerTool(
       "greet",
       {
         description: "A simple greeting tool",

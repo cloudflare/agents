@@ -12,7 +12,7 @@ import { collectText } from "./stream";
 import type { ChannelMessageSurface } from "./surface";
 
 /** One response on its way to one surface: a delivery run's payload. */
-type SurfaceDelivery = {
+export type SurfaceDelivery = {
   conversationId: string;
   responseId: string;
   surface: ChannelMessageSurface;
@@ -43,10 +43,20 @@ export type DeliverToSurfacesOptions = {
    * (delivered, or failed and waiting to retry).
    */
   sending?(startedBy: string, firstAttempt: Promise<void>): void;
+  /**
+   * Told when a delivery is given up because the Channel failed to send
+   * it: it failed for good, or what reached the reader is not known, so it
+   * is not posted again. The owner can tell the reader. Not told for an
+   * answer that broke off (what there was of it is posted) nor for an
+   * attempt a reset cut short.
+   */
+  onGiveUp?(delivery: SurfaceDelivery, error: unknown): void | Promise<void>;
 };
 
 /** Checkpoint key: a provider call of this delivery may have started. */
 const POSTING = "posting";
+/** Checkpoint key: the Channel answered that it failed to send. */
+const SEND_FAILED = "sendFailed";
 
 /**
  * Serve a gateway Channel that sends (email today) inside the agent: every
@@ -113,6 +123,14 @@ export function deliverToSurfaces(
           // The Channel answered: what reached the reader is known.
           attempt.checkpoint.set(POSTING, false);
           if (result.status === "delivered") return;
+          // An answer that broke off was posted as far as it went: that is
+          // not a failure to send.
+          // The LAST answer decides: an earlier attempt's failed send does
+          // not make a later interrupted answer, which was posted, a failure.
+          attempt.checkpoint.set(
+            SEND_FAILED,
+            result.error.code !== "CHANNEL_STREAM_INTERRUPTED"
+          );
           const failure = `${result.error.code}: ${result.error.message}`;
           if (result.status === "failed" && result.retryable) {
             throw new Error(failure);
@@ -123,11 +141,13 @@ export function deliverToSurfaces(
               : failure
           );
         },
-        onGiveUp: (error, delivery) => {
+        onGiveUp: (error, delivery, checkpoint) => {
           console.error(
             `[channels] response ${delivery.responseId} was not delivered to ${delivery.surface.label}`,
             error
           );
+          if (checkpoint.get(SEND_FAILED) !== true) return;
+          return options.onGiveUp?.(delivery, error);
         }
       });
     },

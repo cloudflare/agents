@@ -2,7 +2,7 @@
 
 Dynamic agents are child Durable Objects **colocated under and supervised by** a parent agent, built on the runtime's facet primitive. Each child runs in its **own isolate** with its **own SQLite database**, but lives inside the parent's Durable Object: the parent spawns it, can abort or delete it, and is the only way to reach it. Inside an agent they are typed RPC stubs reached via `this.dynamicAgents`; clients reach one directly via a nested URL.
 
-Use dynamic agents for code whose **class or lifecycle the parent owns**: dynamically-loaded or AI-generated code that has no wrangler binding, per-run tool agents, sandboxed components that need isolated storage plus supervised abort/restart. That is what the runtime built facets for.
+Use dynamic agents for code whose **class or lifecycle the parent owns**: dynamically-loaded or AI-generated code that has no Durable Object binding, per-run tool agents, sandboxed components that need isolated storage plus supervised abort/restart. That is what the runtime built facets for.
 
 Do **not** use dynamic agents to model an open-ended set of independent peers — many chats, documents, or sessions per user. Those want one top-level Durable Object each plus a per-user index; see [When to use dynamic agents](#when-to-use-dynamic-agents) and [`examples/next/routing`](https://github.com/cloudflare/agents/tree/main/examples/next/routing).
 
@@ -167,19 +167,19 @@ The child class must:
 
 - Extend `Agent`
 - Be exported from the worker entry point (so `ctx.exports[Cls.name]` can find it)
-- Does NOT need to be registered under `new_sqlite_classes` unless the same class is also bound as a top-level Durable Object elsewhere. Facet storage is created through the top-level parent.
+- Does NOT need an `exports.durableObject()` entry in `cloudflare.config.ts` unless the same class is also bound as a top-level Durable Object elsewhere. Facet storage is created through the top-level parent.
 - _Not_ share a name with the reserved token `"Sub"` (any class whose kebab-cased name equals `"sub"` is rejected; it would collide with the `/sub/` URL separator)
 
 The parent class also has requirements that are implicit for normal usage but worth knowing if you hit the related error:
 
-- Be bound as a Durable Object namespace in `wrangler.jsonc durable_objects.bindings`. (Top-level agents always are — this matters only if you try to call `dynamicAgents.get()` from a class that's exported but unbound.)
+- Be bound as a Durable Object namespace with `bindings.durableObject()` in `cloudflare.config.ts`. (Top-level agents always are — this matters only if you try to call `dynamicAgents.get()` from a class that's exported but unbound.)
 - Have its class name preserved by your bundler. The framework looks the parent up via `ctx.exports[this.constructor.name].idFromName(name)` to give the child its own `ctx.id.name`. If your bundler minifies class identifiers (e.g. esbuild without `keepNames: true`), `this.constructor.name` becomes a short id like `_a` and the lookup fails. The framework throws a descriptive error in that case pointing at the bundler config.
 
 For code with **no static class at all** — dynamically-loaded or generated Durable Object classes from Worker Loader — mount the class as a facet directly with `ctx.facets.get`; see [`examples/next/dynamic-agents`](https://github.com/cloudflare/agents/tree/main/examples/next/dynamic-agents) for the supervised-gadget pattern.
 
 ### Notes for testing
 
-Tests that use `@cloudflare/vitest-plugin` may need to list facet classes as test-only Durable Object bindings so `ctx.exports` provides a facet-compatible class value. Keep those facet classes out of `new_sqlite_classes`; the extra binding belongs only in test `wrangler.jsonc` files and is not a production Worker requirement.
+Tests that use `@cloudflare/vitest-plugin` may need to list facet classes as test-only Durable Object bindings so `ctx.exports` provides a facet-compatible class value. `cf` accepts a binding only to a declared export, so the test `cloudflare.config.ts` also declares those classes with `exports.durableObject({ storage: "sqlite" })`; at runtime the parent owns their storage. The extra binding and export belong only in the test configuration and are not a production Worker requirement.
 
 ### `this.dynamicAgents.delete(Cls, name)`
 

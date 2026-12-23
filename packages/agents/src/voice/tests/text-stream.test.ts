@@ -267,6 +267,50 @@ describe("SSE parsing resilience", () => {
   });
 });
 
+describe("an error part of an AI SDK stream", () => {
+  async function errorOf(error: unknown): Promise<Error | undefined> {
+    async function* stream() {
+      yield { type: "start" };
+      yield { type: "error", error };
+    }
+    const events = await collectEvents(iterateTextEvents(stream()));
+    const last = events.at(-1);
+    return last?.type === "error" ? last.error : undefined;
+  }
+
+  it("is the generic error when the AI SDK wrapped a provider's plain object", async () => {
+    // What ai 7.0.188 makes of `{ error: { message: "provider unavailable" } }`.
+    const wrapped = Object.assign(new Error("provider unavailable"), {
+      name: "AI_StreamProviderError"
+    });
+
+    const error = await errorOf(wrapped);
+
+    expect(error?.message).toBe("AI SDK stream error");
+    expect(error?.name).toBe("Error");
+    // The provider's own error is kept as the cause, not as the text.
+    expect(error?.cause).toBe(wrapped);
+  });
+
+  it("is the generic error for a plain object, with the object as its cause", async () => {
+    const plain = { code: "model_overloaded" };
+
+    const error = await errorOf(plain);
+
+    expect(error?.message).toBe("AI SDK stream error");
+    expect(error?.cause).toBe(plain);
+  });
+
+  it("keeps an Error and a string as they are", async () => {
+    const thrown = new TypeError("bad input");
+
+    expect(await errorOf(thrown)).toBe(thrown);
+    expect((await errorOf("provider unavailable"))?.message).toBe(
+      "provider unavailable"
+    );
+  });
+});
+
 describe("NDJSON parsing resilience", () => {
   it("parses raw newline-delimited JSON response chunks", async () => {
     const encoder = new TextEncoder();

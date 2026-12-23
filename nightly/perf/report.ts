@@ -25,8 +25,8 @@ const WRANGLER = path.join(DIR, "..", "node_modules", ".bin", "wrangler");
 const RELEASE = ["agents", "@cloudflare/ai-chat", "@cloudflare/think"];
 const only = process.argv[2];
 
-/** Bundle the Worker in `cwd` into `out` without deploying. */
-function bundle(cwd: string, out: string) {
+/** Bundle the Worker in `cwd` (its `config`) into `out` without deploying. */
+function bundle(cwd: string, out: string, config = "wrangler.jsonc") {
   execFileSync(
     WRANGLER,
     [
@@ -35,7 +35,7 @@ function bundle(cwd: string, out: string) {
       "--outdir",
       out,
       "--config",
-      path.join(cwd, "wrangler.jsonc")
+      path.join(cwd, config)
     ],
     {
       cwd,
@@ -94,15 +94,24 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 }
 
 /** A local `wrangler dev` of a bundle on fresh state, in its own process group. */
-async function startDev(out: string, port: number): Promise<() => void> {
+async function startDev(
+  out: string,
+  port: number,
+  entry = "worker.js",
+  config = "wrangler.jsonc",
+  /** A state directory to keep: the next runtime started on it finds the same objects. */
+  keep?: string
+): Promise<() => void> {
   if (await alive(port)) throw new Error(`port ${port} is in use`);
-  const state = mkdtempSync(path.join(tmpdir(), "nightly-perf-state-"));
+  const state = keep ?? mkdtempSync(path.join(tmpdir(), "nightly-perf-state-"));
   const dev = spawn(
     WRANGLER,
     [
       "dev",
-      path.join(out, "worker.js"),
+      path.join(out, entry),
       "--no-bundle",
+      "--config",
+      path.join(DIR, config),
       "--port",
       String(port),
       "--inspector-port",
@@ -124,7 +133,7 @@ async function startDev(out: string, port: number): Promise<() => void> {
         // already gone
       }
     }
-    rmSync(state, { recursive: true, force: true });
+    if (!keep) rmSync(state, { recursive: true, force: true });
   };
   running.add(stop);
   for (let i = 0; !(await alive(port)); i++) {
@@ -152,24 +161,32 @@ function alive(port: number): Promise<boolean> {
  */
 async function runLocal(
   out: string,
-  port: number
+  port: number,
+  entry = "worker.js",
+  config = "wrangler.jsonc",
+  /** This bundle has the direct app. */
+  direct = false
 ): Promise<Record<string, Result>> {
-  let stop = await startDev(out, port);
+  let stop = await startDev(out, port, entry, config);
   const results: Record<string, Result> = {};
   const rerun = new Set<string>();
   try {
     for (;;) {
       let next: string | undefined;
-      const batch = await runScenarios(`http://localhost:${port}`, (key) => {
-        if (next || key in results || (only && !new RegExp(only).test(key)))
-          return false;
-        next = key;
-        return true;
-      });
+      const batch = await runScenarios(
+        `http://localhost:${port}`,
+        (key) => {
+          if (next || key in results || (only && !new RegExp(only).test(key)))
+            return false;
+          next = key;
+          return true;
+        },
+        direct
+      );
       if (!next) break;
       if (!(await alive(port))) {
         stop();
-        stop = await startDev(out, port);
+        stop = await startDev(out, port, entry, config);
         if (!rerun.has(next) && Object.values(batch).some(failed)) {
           rerun.add(next);
           continue;
@@ -203,7 +220,9 @@ const METRICS: Record<string, (r: Result) => number | undefined> = {
   sync: (r) => r.counts?.sync,
   "rows left": (r) =>
     r.tables ? userTables(r).reduce((a, t) => a + t.rows, 0) : undefined,
-  jobs: (r) => r.jobs?.length
+  jobs: (r) => r.jobs?.length,
+  // The size of the object's database, with what the scenario left in it.
+  bytes: (r) => r.databaseSize
 };
 
 function table(
@@ -268,16 +287,144 @@ function table(
   return lines.join("\n");
 }
 
+/**
+ * What a start costs for an object the latest release made: the release
+ * makes one object per class in a state directory and restarts it; this
+ * build is then started on the same directory and starts each object twice
+ * (the first start after the upgrade, and a later one); and it restarts an
+ * object it made itself. The upgrade is right when a later start costs what
+ * the born-here object's start costs.
+ */
+async function upgradedStarts(scratch: string, port: number): Promise<string> {
+  const state = mkdtempSync(path.join(tmpdir(), "nightly-perf-upgraded-"));
+  scratchDirs.add(state);
+  const get = async (p: string): Promise<Result> => {
+    try {
+      const res = await fetch(`http://localhost:${port}${p}`, {
+        signal: AbortSignal.timeout(120_000)
+      });
+      return (await res.json()) as Result;
+    } catch (e) {
+      return { ok: false, error: String(e).slice(0, 200) };
+    }
+  };
+  /** A start of the object after a reset: failed unless it is a new instance. */
+  const restart = async (cls: string, room: string): Promise<Result> => {
+    const before = await get(`/since/${cls}/${room}`);
+    await get(`/abort/${cls}/${room}`);
+    const after = await get(`/since/${cls}/${room}`);
+    return !failed(after) && after.constructedAt === before.constructedAt
+      ? { ok: false, error: "the object was not restarted" }
+      : after;
+  };
+  /** An object with one turn (a task for the plain Agent), then its restart. */
+  const make = async (cls: string, room: string): Promise<Result> => {
+    const setup = [
+      await get(`/run/${cls}/${room}/${cls === "agent" ? "noop" : "short"}`),
+      ...(cls === "agent" ? [await get(`/run/agent/${room}/task`)] : [])
+    ];
+    // A fixture whose turn failed is not the object the row is about. A
+    // task that ran out of time says so in its value, not as an error.
+    const timedOut = (r: Result) =>
+      (r.value as { state?: string } | undefined)?.state === "timeout";
+    const broken = setup.find((r) => failed(r) || timedOut(r));
+    if (broken) {
+      return { ok: false, error: `setup failed: ${broken.error ?? "?"}` };
+    }
+    return restart(cls, room);
+  };
+  const classes = ["agent", "chat", "think"];
+  const starts: Record<string, Result[]> = {};
+  try {
+    let stop = await startDev(
+      path.join(scratch, "out"),
+      port,
+      "worker.js",
+      "wrangler.jsonc",
+      state
+    );
+    try {
+      for (const cls of classes) starts[cls] = [await make(cls, `up-${cls}`)];
+    } finally {
+      stop();
+    }
+    // The release's runtime has let the port go (bounded at 30 s).
+    for (let i = 0; i < 150 && (await alive(port)); i++) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    stop = await startDev(
+      path.join(scratch, "main"),
+      port,
+      "worker-main.js",
+      "wrangler.main.jsonc",
+      state
+    );
+    try {
+      for (const cls of classes) {
+        starts[cls].push(await get(`/since/${cls}/up-${cls}`));
+        starts[cls].push(await restart(cls, `up-${cls}`));
+        starts[cls].push(await make(cls, `own-${cls}`));
+      }
+    } finally {
+      stop();
+    }
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+    scratchDirs.delete(state);
+  }
+  const kv = (r: Result) =>
+    sum(r.counts, ["kvPut", "kvDelete", "asyncPut", "asyncDelete"]);
+  const numbers = (r: Result): (number | undefined)[] => [
+    r.counts?.sqlStatements,
+    r.counts?.rowsRead,
+    r.counts?.rowsWritten,
+    kv(r)
+  ];
+  const cell = (r: Result, against?: Result) => {
+    if (failed(r)) return `failed: ${r.error ?? "?"}`;
+    const text = numbers(r)
+      .map((n) => n ?? "–")
+      .join(" / ");
+    const more =
+      against !== undefined &&
+      numbers(r).some((n, i) => {
+        const other = numbers(against)[i];
+        return n != null && other != null && n > other;
+      });
+    return more ? `**${text}**` : text;
+  };
+  return [
+    "## A start of an object the latest release made (statements / rows read / rows written / KV writes)",
+    "",
+    "Bold: a later start of the upgraded object costs more than the start of an object this build made.",
+    "",
+    "| class | the release restarts its own object | this build, first start of the release's object | this build, a later start of it | this build restarts an object it made |",
+    "|---|---|---|---|---|",
+    ...classes.map((cls) => {
+      const [release, first, later, own] = starts[cls];
+      return `| ${cls} | ${cell(release)} | ${cell(first)} | ${cell(later, own)} | ${cell(own)} |`;
+    })
+  ].join("\n");
+}
+
 const scratch = mkdtempSync(path.join(tmpdir(), "nightly-perf-release-"));
 scratchDirs.add(scratch);
 try {
   const versions = releaseBundle(scratch);
-  bundle(DIR, path.join(scratch, "main"));
+  // This build's Worker also has the direct app, which the release cannot
+  // bundle: its rows have no release column.
+  bundle(DIR, path.join(scratch, "main"), "wrangler.main.jsonc");
   // PERF_PORT moves both runtimes (it and the port two above), so two
   // reports can run on one machine.
   const port = Number(process.env.PERF_PORT ?? 8791);
   const release = await runLocal(path.join(scratch, "out"), port);
-  const main = await runLocal(path.join(scratch, "main"), port + 2);
+  const main = await runLocal(
+    path.join(scratch, "main"),
+    port + 2,
+    "worker-main.js",
+    "wrangler.main.jsonc",
+    true
+  );
   const why = (r: Result) =>
     r.error ??
     ((r.value as { timeout?: boolean } | undefined)?.timeout
@@ -321,6 +468,18 @@ try {
   console.log(report);
   if (process.env.GITHUB_STEP_SUMMARY)
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
+  // A filter that names no "upgraded" leaves this section out.
+  if (!only || new RegExp(only).test("upgraded")) {
+    // This section fails nothing: a runtime that does not come up is said,
+    // not thrown.
+    const upgraded = await upgradedStarts(scratch, port + 4).catch(
+      (error: unknown) =>
+        `## A start of an object the latest release made\n\nNot measured: ${String(error).slice(0, 300)}`
+    );
+    console.log(`\n${upgraded}`);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${upgraded}\n`);
+  }
   if (broken.length) process.exitCode = 1;
 } finally {
   rmSync(scratch, { recursive: true, force: true });

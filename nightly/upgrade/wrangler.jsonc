@@ -13,13 +13,19 @@
     "bindings": [
       { "class_name": "ProbeChat", "name": "ProbeChat" },
       { "class_name": "ProbeThink", "name": "ProbeThink" },
-      { "class_name": "ProbeAgent", "name": "ProbeAgent" }
+      { "class_name": "ProbeAgent", "name": "ProbeAgent" },
+      { "class_name": "ProbeHub", "name": "ProbeHub" }
     ]
   },
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["ProbeChat", "ProbeThink", "ProbeAgent"]
+      "new_sqlite_classes": [
+        "ProbeChat",
+        "ProbeThink",
+        "ProbeAgent",
+        "ProbeHub"
+      ]
     }
   ]
 }

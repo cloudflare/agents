@@ -105,6 +105,49 @@ describe("Tasks#register", () => {
     });
   });
 
+  it("counts a run's steps once per attempt and reads no row for a step it knows is new", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        // Every statement the attempt runs, as text.
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        const statements: string[] = [];
+        (sql as { exec: typeof sql.exec }).exec = ((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          statements.push(query);
+          return exec(query, ...bindings);
+        }) as typeof sql.exec;
+        try {
+          const receipt = await instance.tasks.run("manySteps", { count: 20 });
+          const snapshot = await waitForState(instance.tasks, receipt.runId, [
+            "completed"
+          ]);
+          if (snapshot.status !== "completed") throw new Error("unreachable");
+          expect(snapshot.result).toBe(190);
+        } finally {
+          (sql as { exec: typeof sql.exec }).exec = exec;
+        }
+        // The limit on a run's steps is checked against one count, kept in
+        // memory for the attempt: a count per step reads every step row the
+        // run has each time, which grows with the square of the steps.
+        expect(
+          statements.filter((query) => /COUNT\(\*\)[^;]*task_steps/.test(query))
+        ).toHaveLength(1);
+        // That count found the journal empty, so each later step is known
+        // to be new without reading for its row.
+        expect(
+          statements.filter((query) =>
+            /SELECT \*[^;]*task_steps[^;]*step_name/.test(query)
+          )
+        ).toHaveLength(1);
+      }
+    );
+  });
+
   it("runs a registered framework definition through run()", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: TaskHarnessObject) => {

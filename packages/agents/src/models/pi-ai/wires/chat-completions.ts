@@ -23,6 +23,7 @@ import {
   ToolCallArgumentsStream
 } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
+import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { isOpenRouterModel } from "@earendil-works/pi-ai/utils/openrouter-cost";
 import {
   applyOpenRouterNativeFinishReason,
@@ -33,11 +34,12 @@ import {
   type CompatWarning,
   normalizeChatCompletion,
   normalizeChatCompletionsStream,
-  prepareChatCompletionsRequest
+  prepareChatCompletionsRequest,
+  quirksFor
 } from "../../core/chat-completions";
 import { sseDataStream } from "../../core/sse";
 import type { Transport } from "../../core/transport";
-import { CLOUDFLARE_AI_API, wireModelId } from "../catalog";
+import { CLOUDFLARE_AI_API, optionsOf, wireModelId } from "../catalog";
 import { assertOk, failStream } from "../errors";
 import {
   type OpenAIUsage,
@@ -460,9 +462,10 @@ class CompletionAssembler {
       this.output.stopReason = "toolUse";
     }
     if (this.nativeFinishReason !== undefined) {
-      // pi-ai's own check: OpenRouter reports an upstream failure it does not
-      // recognize as "stop", so a stop with no text or tool calls whose native
-      // reason is not a clean stop becomes the retryable empty-response error.
+      // pi-ai's own check: OpenRouter reports Gemini's transient
+      // MALFORMED_RESPONSE as "stop" once reasoning has streamed, so such a
+      // stop with no text or tool calls becomes the retryable empty-response
+      // error. Every other native reason stays a stop, recorded.
       flagOpenRouterEmptyStop(this.output, this.nativeFinishReason);
     }
   }
@@ -545,6 +548,26 @@ function applyReasoning(
   return ignored;
 }
 
+/**
+ * The output cap for a simple call that sets none, for a Workers AI model that
+ * would otherwise stop at 256 tokens: pi-ai's own default, the model's limit
+ * fitted into its context window. The Pi harness sets no cap for a turn.
+ *
+ * Every other model gets no cap, because it already writes up to its own
+ * limit. pi-ai's estimate of the input can be half the real count (Chinese
+ * text), and some models refuse a request whose input and cap together exceed
+ * the window.
+ */
+function defaultMaxTokens(request: WireRequest): number | undefined {
+  const { model, context } = request;
+  if (!request.simple || model.api !== CLOUDFLARE_AI_API) return undefined;
+  if (quirksFor(model.id).uncappedOutput !== "256") return undefined;
+  const cap = clampMaxTokensToContext(model, context, model.maxTokens);
+  // Near a full window the fitted cap falls below the 256 tokens the model
+  // writes without one, so sending it would only shorten the reply.
+  return cap < Math.min(256, model.maxTokens) ? undefined : cap;
+}
+
 /** Streams a chat-completions request and maps it onto pi-ai events. */
 export function streamCompletions(
   request: WireRequest,
@@ -585,8 +608,8 @@ export function streamCompletions(
       if (request.toolChoice !== undefined) {
         strict.tool_choice = request.toolChoice;
       }
-      if (options.maxTokens !== undefined)
-        strict.max_tokens = options.maxTokens;
+      const maxTokens = options.maxTokens ?? defaultMaxTokens(request);
+      if (maxTokens !== undefined) strict.max_tokens = maxTokens;
       if (options.temperature !== undefined) {
         strict.temperature = options.temperature;
       }
@@ -603,7 +626,9 @@ export function streamCompletions(
       if (sampling !== undefined) Object.assign(strict, sampling);
 
       const prepared = workersAI
-        ? prepareChatCompletionsRequest(strict, model.id)
+        ? prepareChatCompletionsRequest(strict, model.id, {
+            workersAI: optionsOf(model)?.workersAI
+          })
         : { body: strict, warnings: [] };
       recordWarnings(output, [...ignored, ...prepared.warnings]);
       const overridden = await options.onPayload?.(prepared.body, model);

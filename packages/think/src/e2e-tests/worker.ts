@@ -4,15 +4,7 @@
  * ThinkRecoveryE2EAgent: mock slow stream with chatRecovery for kill/restart testing.
  */
 import { createWorkersAI } from "workers-ai-provider";
-import { createOpenAI } from "@ai-sdk/openai";
-import { createAnthropic } from "@ai-sdk/anthropic";
 import { Agent, callable, routeAgentRequest } from "agents";
-import {
-  CHAT_RECOVERY_TASK_NAME,
-  createChatFiberSnapshot,
-  wrapChatFiberSnapshot
-} from "agents/chat";
-import type { ReplyStreams } from "agents/chat";
 import {
   EFFECT_TASK,
   effectKeyOf,
@@ -26,6 +18,7 @@ import {
   type MessengerEvent,
   type ThinkMessengers
 } from "../messengers";
+import { sendMessengerReply } from "../messengers/reply-task";
 import { RpcTarget } from "cloudflare:workers";
 import type { WorkflowEvent } from "cloudflare:workers";
 import { tool } from "ai";
@@ -35,7 +28,7 @@ import type { Session } from "../think";
 import type { ObservabilityEvent } from "agents/observability";
 import { Workspace } from "@cloudflare/computer";
 import { action, Think, defaultContextOverflowClassifier } from "../think";
-import type { Action } from "../think";
+import type { Action, ChunkContext } from "../think";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "../workflows";
 import type {
   ChatErrorClassification,
@@ -48,31 +41,11 @@ import type {
   TurnConfig,
   TurnContext
 } from "../think";
+import { TEST_MODEL } from "../../../../scripts/test-model";
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
   return (agent as { _agentTools: unknown })._agentTools;
-}
-
-/** The fiber run table of a release before fibers ran on Tasks. */
-function createLegacyFiberTableForTest(storage: DurableObjectStorage): void {
-  // As a release before the one schema record left the Agent: its version
-  // under its own key, so the start's fiber import is still to run.
-  const record = storage.kv.get<Record<string, number>>(
-    "cf_agents:schema_versions"
-  );
-  if (record && " " in record) {
-    delete record[" "];
-    storage.kv.put("cf_agents:schema_versions", record);
-  }
-  storage.kv.put("cf_agents:schema_version", 14);
-  storage.sql.exec(`
-    CREATE TABLE IF NOT EXISTS cf_agents_runs (
-      id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, snapshot TEXT,
-      created_at INTEGER NOT NULL, completed_at INTEGER, outcome TEXT,
-      error_message TEXT, recovery_crashes INTEGER NOT NULL DEFAULT 0
-    )
-  `);
 }
 
 type Env = {
@@ -97,15 +70,7 @@ type Env = {
   STEP_PROMPT_WORKFLOW: Workflow;
   AI: Ai;
   R2: R2Bucket;
-  // Optional — only set when the corresponding key is exported in the test env.
-  // The OpenAI/Anthropic legs of the structured-output e2e skip when absent.
-  OPENAI_API_KEY?: string;
-  ANTHROPIC_API_KEY?: string;
 };
-
-/** Providers exercised by the cross-provider structured-output e2e (#1685). */
-type StructuredProvider = "workers-ai" | "openai" | "anthropic";
-const STRUCTURED_PROVIDER_KEY = "test:structured-provider";
 
 // AI SDK v3 LanguageModel spec helpers (mirror tests/agents/assistant-agent-loop.ts).
 const v3FinishReason = (unified: "stop" | "tool-calls") => ({
@@ -445,10 +410,9 @@ export class TestAssistant extends Think<Env> {
   override workspace = new Workspace({ storage: this.ctx.storage });
 
   getModel(): LanguageModel {
-    return createWorkersAI({ binding: this.env.AI })(
-      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-      { sessionAffinity: this.sessionAffinity }
-    );
+    return createWorkersAI({ binding: this.env.AI })(TEST_MODEL, {
+      sessionAffinity: this.sessionAffinity
+    });
   }
 
   getSystemPrompt(): string {
@@ -1297,48 +1261,22 @@ export class ThinkRecoveryHelperParent extends Agent<Env> {
 }
 
 /**
- * Cross-provider regression fixture for issue #1685: `step.prompt({ output })`
- * must return a schema-shaped object on Workers AI, OpenAI, and Anthropic.
- *
- * The provider is selected per-instance (persisted so it survives the workflow
- * event re-entry / hibernation) and read synchronously in `getModel()`.
+ * Regression fixture for issue #1685: `step.prompt({ output })` must return a
+ * schema-shaped object on Workers AI, which rejects JSON Schema mode with
+ * streaming.
  */
 export class TestStructuredAgent extends Think<Env> {
   static options = { keepAliveIntervalMs: 2_000 };
   override maxSteps = 6;
-  private _provider: StructuredProvider = "workers-ai";
-
-  override async onStart(): Promise<void> {
-    const stored = (await this.ctx.storage.get(STRUCTURED_PROVIDER_KEY)) as
-      | StructuredProvider
-      | undefined;
-    if (stored) this._provider = stored;
-  }
 
   override getModel(): LanguageModel {
-    switch (this._provider) {
-      case "openai":
-        return createOpenAI({ apiKey: this.env.OPENAI_API_KEY })("gpt-4o-mini");
-      case "anthropic":
-        return createAnthropic({ apiKey: this.env.ANTHROPIC_API_KEY })(
-          "claude-haiku-4-5"
-        );
-      default:
-        return createWorkersAI({ binding: this.env.AI })(
-          "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-          { sessionAffinity: this.sessionAffinity }
-        );
-    }
+    return createWorkersAI({ binding: this.env.AI })(TEST_MODEL, {
+      sessionAffinity: this.sessionAffinity
+    });
   }
 
   override getSystemPrompt(): string {
     return "You are a helpful assistant.";
-  }
-
-  @callable()
-  async setTestProvider(provider: StructuredProvider): Promise<void> {
-    this._provider = provider;
-    await this.ctx.storage.put(STRUCTURED_PROVIDER_KEY, provider);
   }
 
   /**
@@ -1735,6 +1673,12 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
   private _pauseSubmissionAtCutover = false;
   private _submissionAtCutover = false;
   private _structuredSubmission = false;
+  /** Pieces of text the submission's reply has streamed (the public hook). */
+  private _chunksOfSubmission = 0;
+
+  override onChunk(ctx: ChunkContext): void {
+    if (ctx.chunk.type === "text-delta") this._chunksOfSubmission++;
+  }
 
   override getModel(): LanguageModel {
     return this._structuredSubmission
@@ -1817,6 +1761,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
     }
     this._pauseSubmissionAtCutover = true;
     this._structuredSubmission = mode === "output";
+    this._chunksOfSubmission = 0;
     await this.submitMessages(
       [
         {
@@ -1855,12 +1800,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
       // Wait for actual streamed content so abort exercises message cutover,
       // not only the no-parts settlement covered by the Workers regression.
       for (let attempt = 0; attempt < 100; attempt++) {
-        const stream =
-          this._replyStreams.latestActiveStreamInfoForRequest(submissionId);
-        if (
-          stream &&
-          this._replyStreams.getStreamChunks(stream.id).length > 2
-        ) {
+        if (this._chunksOfSubmission > 1) {
           this.abortRequest(submissionId);
           return;
         }
@@ -1931,6 +1871,9 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
     applied: boolean
   ): Promise<void> {
     // Written as an older release left it: the restart moves it into a run.
+    // The release's schema version key with it, which it writes at every
+    // start: the restart reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.ctx.storage.sql.exec(LEGACY_SUBMISSIONS_TABLE);
     const now = Date.now();
     const messagesJson = JSON.stringify([
@@ -1952,198 +1895,6 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
         ${applied ? now : null}, ${now}, NULL
       )
     `;
-  }
-
-  /**
-   * Seed an inert interrupted submission before any model attempt exists. The
-   * next startup runs real chat classification over its user leaf and empty
-   * opened stream, then production schedules the recovered retry.
-   */
-  @callable()
-  async seedRecoverableEmptySubmission(submissionId: string): Promise<void> {
-    this.ctx.storage.sql.exec(LEGACY_SUBMISSIONS_TABLE);
-    const now = Date.now();
-    const userMessage: UIMessage = {
-      id: `user-${submissionId}`,
-      role: "user",
-      parts: [{ type: "text", text: "Recover this empty opened stream" }]
-    };
-    await this.session.appendMessage(userMessage);
-    this.sql`
-      INSERT INTO cf_think_submissions (
-        submission_id, idempotency_key, request_id, stream_id, status,
-        messages_json, metadata_json, error_message, created_at,
-        messages_applied_at, started_at, completed_at
-      ) VALUES (
-        ${submissionId}, NULL, ${submissionId}, NULL, 'running',
-        ${JSON.stringify([userMessage])}, NULL, NULL, ${now},
-        ${now}, ${now}, NULL
-      )
-    `;
-    this.sql`
-      INSERT INTO cf_agents_streams
-        (stream_id, state, tag, metadata, chunk_count, created_at, updated_at, closed_at)
-      VALUES (
-        ${`stream-${submissionId}`}, 'streaming', ${submissionId},
-        ${JSON.stringify({ cfChat: 1 })}, 0, ${now}, ${now}, NULL
-      )
-    `;
-
-    const snapshot = createChatFiberSnapshot({
-      kind: "think-chat-turn",
-      requestId: submissionId,
-      recoveryRootRequestId: submissionId,
-      continuation: false,
-      messages: [userMessage]
-    });
-    const wrapped = wrapChatFiberSnapshot(
-      "__cfThinkChatFiberSnapshot",
-      snapshot,
-      null
-    );
-    createLegacyFiberTableForTest(this.ctx.storage);
-
-    this.sql`
-      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
-      VALUES (
-        ${`fiber-${submissionId}`},
-        ${`${ThinkSubmissionRecoveryE2EAgent.CHAT_FIBER_NAME}:${submissionId}`},
-        ${JSON.stringify(wrapped)},
-        ${now}
-      )
-    `;
-    await this.ctx.storage.put(SUBMISSION_FORCE_STABLE_TIMEOUT_KEY, true);
-  }
-
-  private _submissionBookkeepingPaused = false;
-
-  /** Start a real recovery Task and park only its post-turn incident write. */
-  @callable()
-  async startRecoveryAtLedgerGap(submissionId: string): Promise<void> {
-    await this.seedRunningSubmission(submissionId, submissionId, true);
-    // No restart here: move the seeded row now, as recovery owning it, so
-    // the recovery below finds it and nothing else runs it.
-    await (
-      this as unknown as { _migrateLegacySubmissions(): Promise<void> }
-    )._migrateLegacySubmissions();
-    // Parked, as a submission whose turn chat recovery owns.
-    this.ctx.storage.sql.exec(
-      `UPDATE cf_agents_task_runs
-       SET status = 'pending', wait_reason = 'park', generation = NULL,
-           next_at = NULL
-       WHERE run_id = ?`,
-      submissionId
-    );
-    this.ctx.storage.sql.exec(
-      "DELETE FROM cf_agents_jobs WHERE id = ?",
-      `task:${submissionId}`
-    );
-    const userMessage: UIMessage = {
-      id: `user-${submissionId}`,
-      role: "user",
-      parts: [{ type: "text", text: "Recover before the ledger settles" }]
-    };
-    await this.session.appendMessage(userMessage);
-    const incidentId = `incident-${submissionId}`;
-    // SAFETY: this inert e2e fixture intercepts the existing bookkeeping seam;
-    // Tasks, inference, cutover, submission settlement, and restart stay real.
-    const internals = this as unknown as {
-      _chatRecoveryEngine(): unknown;
-      _turns: {
-        startAttemptRun(
-          attempt: {
-            callback: "_chatRecoveryRetry";
-            data: Record<string, unknown>;
-            delaySeconds: number;
-          },
-          reason: "initial"
-        ): Promise<void>;
-      };
-    };
-    const recoveryEngine = internals._chatRecoveryEngine() as {
-      updateIncident(
-        id: string | undefined,
-        status: string,
-        reason?: string
-      ): Promise<void>;
-    };
-    const updateIncident = recoveryEngine.updateIncident.bind(recoveryEngine);
-    recoveryEngine.updateIncident = async (id, status, reason) => {
-      if (id === incidentId && status === "completed") {
-        this._submissionBookkeepingPaused = true;
-        // The test kills this process at the barrier; there is no live release.
-        await new Promise<void>(() => {});
-      }
-      return updateIncident(id, status, reason);
-    };
-    await internals._turns.startAttemptRun(
-      {
-        callback: "_chatRecoveryRetry",
-        data: {
-          incidentId,
-          originalRequestId: submissionId,
-          recoveredRequestId: submissionId,
-          targetUserId: userMessage.id
-        },
-        delaySeconds: 0
-      },
-      "initial"
-    );
-  }
-
-  /** Observe the barrier only once both predecessor and successor Tasks are gone. */
-  @callable()
-  async isRecoveryAtLedgerGap(): Promise<boolean> {
-    const runs = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
-      WHERE definition IN (${CHAT_RECOVERY_TASK_NAME}, ${ThinkSubmissionRecoveryE2EAgent.CHAT_FIBER_NAME})
-    `;
-    return this._submissionBookkeepingPaused && runs[0]?.count === 0;
-  }
-
-  /** Starting a foreign stream runs real reclaim before inspecting the evidence. */
-  @callable()
-  async reclaimDuringSubmissionGap(submissionId: string): Promise<{
-    streamStatus: string | null;
-    resultStatus: string | null;
-  }> {
-    const submission = await this.inspectSubmission(submissionId);
-    // SAFETY: the fixture uses the host's existing adapter, not synthetic SQL cleanup.
-    const { _replyStreams: stream } = this as unknown as {
-      _replyStreams: ReplyStreams;
-    };
-    const foreign = stream.start(crypto.randomUUID());
-    stream.complete(foreign);
-    return {
-      streamStatus: submission?.requestId
-        ? (stream.latestStreamInfoForRequest(submission.requestId)?.status ??
-          null)
-        : null,
-      resultStatus: ((
-        this.tasks.peek(submissionId)?.metadata?.__cf_progress as
-          | { resultStatus?: string }
-          | undefined
-      )?.resultStatus ?? null) as string | null
-    };
-  }
-
-  /** Report a production-scheduled retry parked in its durable backoff. */
-  @callable()
-  async hasWaitingRecoveryRetry(submissionId: string): Promise<boolean> {
-    // The retry runs in a chat-turn run started only for it.
-    const runs = await this.tasks.list({
-      definition: ThinkSubmissionRecoveryE2EAgent.CHAT_FIBER_NAME,
-      status: ["pending"],
-      limit: Number.MAX_SAFE_INTEGER
-    });
-    return runs.some(
-      (run) =>
-        run.status === "pending" &&
-        run.waitReason !== undefined &&
-        run.metadata?.callback === "_chatRecoveryRetry" &&
-        typeof run.metadata.incidentId === "string" &&
-        run.metadata.recoveredRequestId === submissionId
-    );
   }
 
   @callable()
@@ -2343,7 +2094,7 @@ export class ThinkMessengerRecoveryE2EAgent extends Think<Env> {
     // restart).
     let recorded!: () => void;
     const stageKept = new Promise<void>((resolve) => (recorded = resolve));
-    void this._sendMessengerReply(id, {
+    void sendMessengerReply(this.tasks, id, {
       payload: { event, thread },
       answer: async (record) => {
         if (stage === "streaming") record("streaming");

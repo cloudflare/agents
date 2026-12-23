@@ -375,6 +375,37 @@ describe("withX402", () => {
     });
   });
 
+  it.each([
+    {
+      client: "a UTF-8 token",
+      encode: (json: string) =>
+        btoa(String.fromCharCode(...new TextEncoder().encode(json)))
+    },
+    { client: "a legacy Latin-1 token", encode: (json: string) => btoa(json) }
+  ])("decodes $client", async ({ encode }) => {
+    const server = createMockMcpServer();
+    const augmented = withX402(server, defaultServerConfig);
+    mockResourceServer.buildPaymentRequirements.mockResolvedValue(
+      samplePaymentRequirements
+    );
+    mockResourceServer.findMatchingRequirements.mockReturnValue(
+      samplePaymentRequirements[0]
+    );
+    mockResourceServer.verifyPayment.mockResolvedValue({ isValid: false });
+    augmented.paidTool("paid-tool", "Café", 0.01, {}, {}, vi.fn());
+
+    const fakePayload = { resource: { description: "Café" } };
+    await getRegisteredCallback(server)(
+      {},
+      { _meta: { "x402/payment": encode(JSON.stringify(fakePayload)) } }
+    );
+
+    expect(mockResourceServer.verifyPayment).toHaveBeenCalledWith(
+      fakePayload,
+      samplePaymentRequirements[0]
+    );
+  });
+
   it("returns SETTLEMENT_FAILED when settlement fails", async () => {
     const server = createMockMcpServer();
     const augmented = withX402(server, defaultServerConfig);
@@ -987,7 +1018,8 @@ describe("withX402Client", () => {
       network: "base-sepolia"
     });
 
-    expect(mockPaymentClient.registerPolicy).toHaveBeenCalledOnce();
+    // The network policy, then the cap policy.
+    expect(mockPaymentClient.registerPolicy).toHaveBeenCalledTimes(2);
     const policyFn = mockPaymentClient.registerPolicy.mock.calls[0][0];
 
     // Policy should filter to matching network
@@ -1002,14 +1034,19 @@ describe("withX402Client", () => {
     expect(noMatch).toEqual([{ network: "eip155:999", scheme: "exact" }]);
   });
 
-  it("does not register a policy when network is not provided", () => {
+  it("registers only the cap policy when network is not provided", () => {
     const client = createMockMcpClient();
 
     withX402Client(client, {
       account: mockSigner as unknown as X402ClientConfig["account"]
     });
 
-    expect(mockPaymentClient.registerPolicy).not.toHaveBeenCalled();
+    expect(mockPaymentClient.registerPolicy).toHaveBeenCalledOnce();
+    const policyFn = mockPaymentClient.registerPolicy.mock.calls[0][0];
+    const cheap = { scheme: "exact", amount: "100000" };
+    const dear = { scheme: "exact", amount: "100001" };
+    expect(policyFn(2, [dear, cheap])).toEqual([cheap]);
+    expect(policyFn(2, [dear])).toEqual([dear]);
   });
 
   it("accepts deprecated version field without error", () => {

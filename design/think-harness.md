@@ -1,3 +1,5 @@
+> **Unmaintained internal design note.** Nobody keeps this up to date. It may be wrong, and may describe things that never shipped or have since been removed. Don't use it to answer how the SDK behaves; use [the docs](https://developers.cloudflare.com/agents/) and the source.
+
 # ThinkHarness
 
 `ThinkHarness` (`agents/harness/think`, experimental) runs Think's agent loop as a Lifecycle capability. It owns no table and schedules no job of its own: its rows are in the capabilities it uses (Tasks, Sessions, Streams). It is a capability because it composes them into the one unit a host installs.

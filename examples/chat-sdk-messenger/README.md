@@ -78,23 +78,24 @@ reply. In groups, mention the bot to subscribe the thread; after that, mention
 the bot again or send `/ask ...` for AI, `/menu` for demos, or `/reset` to clear
 that thread's AI history.
 
-This example also uses Workers AI. With the `remote` binding in
-`wrangler.jsonc`, local AI calls run against your Cloudflare account.
+This example also uses Workers AI. With the remote binding in
+`cloudflare.config.ts`, local AI calls run against your Cloudflare account.
 
 ## Deploy
 
-Store secrets:
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass the `.env` file you filled in above:
 
 ```bash
-wrangler secret put TELEGRAM_BOT_TOKEN
-wrangler secret put TELEGRAM_WEBHOOK_SECRET_TOKEN
-wrangler secret put TELEGRAM_BOT_USERNAME
+npx cf deploy --secrets-file .env
 ```
 
-Deploy:
+Later deploys only need `npm run deploy`. To change a secret afterwards:
 
 ```bash
-npm run deploy
+npx cf workers secrets update TELEGRAM_BOT_TOKEN --worker chat-sdk-messenger
+npx cf workers secrets update TELEGRAM_WEBHOOK_SECRET_TOKEN --worker chat-sdk-messenger
+npx cf workers secrets update TELEGRAM_BOT_USERNAME --worker chat-sdk-messenger
 ```
 
 Open the deployed Worker root URL to inspect the admin dashboard, then click

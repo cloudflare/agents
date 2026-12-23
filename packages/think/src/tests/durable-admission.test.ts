@@ -23,7 +23,6 @@ type AdmissionStub = {
   ): Promise<{ status: string }>;
   listSubmissions(): Promise<Array<{ submissionId: string; status: string }>>;
   getMessagesForTest(): Promise<UIMessage[]>;
-  getIncidentsForTest(): Promise<string[]>;
   admissionsRecordedForTest(): Promise<boolean>;
   getAdmissionsForTest(): Promise<
     Array<{ requestId: string; stopped: boolean }>
@@ -138,27 +137,55 @@ async function streaming(frames: Array<Record<string, unknown>>, id: string) {
   if (!started) throw new Error(`${id} never streamed`);
 }
 
-/** Wait until request `id` has its admission record. */
-async function admitted(binding: Binding, room: string, id: string) {
-  // The harness-backed Think keeps no admission records to wait for.
-  if (!(await (await agent(binding, room)).admissionsRecordedForTest())) return;
-  const records = await waitFor(
-    async () => (await agent(binding, room)).getAdmissionsForTest(),
-    (list) => list.some((r) => r.requestId === id),
+/**
+ * Wait until request `id` waits behind the running turn: a tab is shown its
+ * question `messageId` as queued. Think also keeps an admission record for
+ * it, which is waited for first where there is one; the harness-backed
+ * Think keeps none.
+ *
+ * @throws If the record or the queued question never shows.
+ */
+async function admitted(
+  binding: Binding,
+  room: string,
+  id: string,
+  frames: Array<Record<string, unknown>>,
+  messageId: string
+) {
+  if (await (await agent(binding, room)).admissionsRecordedForTest()) {
+    const records = await waitFor(
+      async () => (await agent(binding, room)).getAdmissionsForTest(),
+      (list) => list.some((r) => r.requestId === id),
+      5000
+    );
+    if (!records.some((r) => r.requestId === id)) {
+      throw new Error(`${id} was never admitted`);
+    }
+  }
+  const queued = await waitFor(
+    async () =>
+      frames.some(
+        (f) =>
+          Array.isArray(f.queuedMessageIds) &&
+          (f.queuedMessageIds as string[]).includes(messageId)
+      ),
+    (ok) => ok,
     5000
   );
-  if (!records.some((r) => r.requestId === id)) {
-    throw new Error(`${id} was never admitted`);
-  }
+  if (!queued) throw new Error(`${id} was never shown as queued`);
 }
 
 async function queueBehindSlowTurn(binding: Binding, room: string) {
   const ws = await connect(binding, room);
   const frames = record(ws);
+  // Another tab, which is shown the queued question.
+  const observer = await connect(binding, room);
+  const observed = record(observer);
   send(ws, "r1", [user("u1", "one")], SLOW);
   await streaming(frames, "r1");
   send(ws, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
-  await admitted(binding, room, "r2");
+  await admitted(binding, room, "r2", observed, "u2");
+  observer.close();
   return ws;
 }
 
@@ -180,13 +207,10 @@ async function reset(binding: Binding, room: string) {
 }
 
 describe("durable admission: a request queued behind a turn a reset cuts off", () => {
-  it("gets its own reply after the recovered one, and its tab its stream", async () => {
+  it("gets its own reply after the recovered one, and its tab its stream, by what its tabs and the transcript show", async () => {
     const binding = "ThinkAdmissionTestAgent";
     const room = crypto.randomUUID();
     await queueBehindSlowTurn(binding, room);
-    expect(await (await agent(binding, room)).getAdmissionsForTest()).toEqual([
-      { requestId: "r2", stopped: false }
-    ]);
 
     await reset(binding, room);
     const tab = await connect(binding, room);
@@ -238,7 +262,6 @@ describe("durable admission: a request queued behind a turn a reset cuts off", (
       5000
     );
     expect(frames.some((f) => f.id === "r2" && f.done !== true)).toBe(true);
-    expect(await restarted.getAdmissionsForTest()).toEqual([]);
     tab.close();
   }, 40_000);
 
@@ -311,17 +334,21 @@ describe("durable admission: a request queued behind a turn a reset cuts off", (
     const room = crypto.randomUUID();
     const ws = await connect(binding, room);
     const sent = record(ws);
+    // Another tab, which is shown the waiting questions.
+    const observer = await connect(binding, room);
+    const observed = record(observer);
     send(ws, "r1", [user("u1", "one")], SLOW);
     await streaming(sent, "r1");
     send(ws, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
-    await admitted(binding, room, "r2");
+    await admitted(binding, room, "r2", observed, "u2");
     send(
       ws,
       "r3",
       [user("u1", "one"), user("u2", "two"), user("u3", "three")],
       { ...QUICK, tag: "t" }
     );
-    await admitted(binding, room, "r3");
+    await admitted(binding, room, "r3", observed, "u3");
+    observer.close();
 
     await reset(binding, room);
     const tab = await connect(binding, room);
@@ -493,7 +520,7 @@ describe("a client tool call a reset cut off", () => {
     expect(results.filter((r) => !r.ended)).toEqual([]);
   }, 120_000);
 
-  it("continues with the client's answer, without waiting out recovery", async () => {
+  it("continues with the client's answer, without waiting out recovery, and recovery adds nothing", async () => {
     const binding = "ThinkAdmissionTestAgent";
     const room = crypto.randomUUID();
     const ws = await connect(binding, room);
@@ -533,10 +560,14 @@ describe("a client tool call a reset cut off", () => {
     );
     expect(JSON.stringify(messages)).toContain("Continuation after tool");
     expect(Date.now() - answeredAt).toBeLessThan(15_000);
-    // The answer's continuation took the reply; recovery stepped aside.
-    expect(await restarted.getIncidentsForTest()).toEqual([
-      "skipped:continued_by_interaction"
-    ]);
+    // The answer's continuation took the reply; recovery stepped aside:
+    // once the agent is idle, the continuation is there once.
+    await idle(restarted);
+    expect(
+      JSON.stringify(await restarted.getMessagesForTest()).split(
+        "Continuation after tool"
+      )
+    ).toHaveLength(2);
     // Its done frame is sent after the reply is stored.
     const completed = (list: Array<Record<string, unknown>>) =>
       list.some(

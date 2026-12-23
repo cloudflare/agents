@@ -1,6 +1,6 @@
 # Examples cleanup TODO
 
-Tracked issues from the examples audit. See `AGENTS.md` in this folder for the conventions each example should follow.
+Tracked issues from the examples audit.
 
 ## Missing README.md
 
@@ -20,10 +20,6 @@ Most examples should be full-stack (frontend + backend). Focused server-only MCP
 - [x] `x402/` — added React+Kumo frontend with "Fetch & Pay" UI
 - [x] `x402-mcp/` — added React+Kumo frontend with tool forms and payment modal
 
-## Vite plugin fix
-
-- [ ] `cross-domain/` — add `@cloudflare/vite-plugin` to existing `vite.config.ts` (currently uses `@vitejs/plugin-react` only)
-
 ## Type declarations
 
 - [x] `x402/` — renamed `worker-configuration.d.ts` to `env.d.ts`, regenerated
@@ -31,7 +27,7 @@ Most examples should be full-stack (frontend + backend). Focused server-only MCP
 
 ## Missing env.d.ts
 
-- [ ] `a2a/` — generate `env.d.ts` with `npx wrangler types`
+- [x] `a2a/` — types come from `cf workers types` (`cloudflare.config.ts`)
 - [x] `email-agent/` — generated `env.d.ts`
 - [x] `mcp-worker-authenticated/` — generated `env.d.ts`
 

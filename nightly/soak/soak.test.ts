@@ -210,6 +210,9 @@ async function soak(room: string): Promise<{
       });
       if (!r.ok) throw new Error(`submit: ${r.error}`);
     } else {
+      // A reset turn's reply holds after its first chunk until the reset, so
+      // the reset always lands inside the reply, however fast the model is.
+      if (RESETS.has(turn)) await ctl("think", room, "probeHoldReply");
       const id = tab.request(rid("req"), [user(text)], {
         clientTools: CLIENT_TOOLS
       });

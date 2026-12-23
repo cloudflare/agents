@@ -40,7 +40,10 @@ async function expectTeardownCompleted(
         expect(await ctx.storage.getAlarm()).toBeNull();
       });
     },
-    { timeout: 10_000 }
+    // Under the test's own 10 s, so a teardown that does not complete fails
+    // with what was still there (the marker, or an alarm), not as a bare
+    // test timeout.
+    { timeout: 8_000 }
   );
 }
 
@@ -182,6 +185,32 @@ describe("deferred destroy (#1625)", () => {
         .exec("SELECT id FROM cf_agents_jobs WHERE capability = 'host'")
         .toArray();
       expect(left).toEqual([]);
+    });
+  });
+
+  it("a destroy agents 0.34 deferred before the upgrade still tears the object down", async () => {
+    const name = crypto.randomUUID();
+    const stub = await getAgentByName(env.TestScheduleAgent, name);
+    // As 0.34 leaves it (`_cf_scheduleDestroy`, index.ts:8545 at the tag):
+    // the marker with the time, and its exclusive `host` / `destroy` job.
+    // That job does nothing here; the marker is what tears down.
+    await runInDurableObject(stub, async (_instance, ctx) => {
+      const destroyAt = Date.now() - 1_000;
+      await ctx.storage.put(DESTROY_PENDING_KEY, destroyAt);
+      await ctx.storage.put("app:kept", "something the app stored");
+      ctx.storage.sql.exec(
+        "INSERT INTO cf_agents_jobs (id, capability, fn, time, exclusive) VALUES ('cf:destroy', 'host', 'destroy', ?, 1)",
+        destroyAt
+      );
+      // Far ahead, so only runDurableObjectAlarm below runs it.
+      await ctx.storage.setAlarm(Date.now() + 60_000);
+    });
+    // The teardown ends by aborting the isolate: the stub is not used again.
+    await runDurableObjectAlarm(stub).catch(() => {});
+    await expectTeardownCompleted(scheduleAgentNs(), name);
+    const fresh = await getAgentByName(env.TestScheduleAgent, name);
+    await runInDurableObject(fresh, async (_instance, ctx) => {
+      expect(await ctx.storage.get("app:kept")).toBeUndefined();
     });
   });
 

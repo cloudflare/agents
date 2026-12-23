@@ -10,8 +10,7 @@ import type { MessengerEvent } from "../messengers";
  * Upgrade tests: the messenger rows think@0.24.0 (8d8acd0dd) left, written
  * exactly as that release wrote them, into an object the current code has
  * never started. Its first start is the upgrade: Tasks migrates 0.24's
- * store and Think carries the rows forward. Public behaviour only, so they
- * run on Think and on the harness-backed Think alike.
+ * store and Think carries the rows forward. Public behaviour only.
  */
 
 type Storage = DurableObjectState["storage"];
@@ -187,6 +186,9 @@ async function writeRecoveredReply(
   incidentId: string,
   reply: Record<string, unknown>
 ): Promise<void> {
+  // 0.24.0 writes its schema key at each start: with it, the next start
+  // of this version reads what 0.24.0 kept.
+  storage.kv.put("cf_agents:schema_version", 14);
   await storage.put(`cf_think_messenger_recovery:${incidentId}`, {
     messengerId: "fake",
     threadId: "fake:dm-recovered",
@@ -307,16 +309,21 @@ describe("messenger rows think@0.24.0 left, after the upgrade", () => {
         }
       );
       await writeRecoveredReply(storage, incidentId, {});
-      // As 0.24's `chatRecoveryTaskRunOptions` wrote an initial job: not
-      // retained, keyed by its callback and incident. Due a little after
-      // the upgrade's start, so the held reply's silence is seen first.
+      // As 0.24 left an initial job (`chatRecoveryTaskRunOptions`: not
+      // retained, keyed by its callback and incident) that ran its first
+      // attempt into its `backoff` sleep: the run `waiting` on the sleep,
+      // and the step journaled. It wakes a little after the upgrade's
+      // start, so the held reply's silence is seen first.
+      const runId = `chatrec_${crypto.randomUUID()}`;
+      const wakeAt = now + 3_000;
       storage.sql.exec(
         `INSERT INTO cf_agents_task_runs
            (run_id, definition, input, state, metadata, idempotency_key,
-            retain, attempt, next_at, created_at, updated_at)
-         VALUES (?, '__cf_internal_chat_recovery', ?, 'pending', ?, ?, 0, 0,
-                 ?, ?, ?)`,
-        `chatrec_${crypto.randomUUID()}`,
+            retain, attempt, generation, next_at, wait_reason, created_at,
+            started_at, updated_at)
+         VALUES (?, '__cf_internal_chat_recovery', ?, 'waiting', ?, ?, 0, 1,
+                 NULL, ?, 'sleep', ?, ?, ?)`,
+        runId,
         JSON.stringify({
           callback: "_chatRecoveryRetry",
           data: { incidentId },
@@ -324,7 +331,19 @@ describe("messenger rows think@0.24.0 left, after the upgrade", () => {
         }),
         JSON.stringify({ callback: "_chatRecoveryRetry", incidentId }),
         `chat-recovery:_chatRecoveryRetry:${incidentId}`,
-        now + 3_000,
+        wakeAt,
+        now - 1_000,
+        now - 1_000,
+        now - 1_000
+      );
+      storage.sql.exec(
+        `INSERT INTO cf_agents_task_steps
+           (run_id, step_name, kind, state, attempt, next_at, created_at,
+            started_at, updated_at)
+         VALUES (?, 'backoff', 'sleep', 'waiting', 0, ?, ?, ?, ?)`,
+        runId,
+        wakeAt,
+        now - 1_000,
         now - 1_000,
         now - 1_000
       );
@@ -338,5 +357,82 @@ describe("messenger rows think@0.24.0 left, after the upgrade", () => {
     expect(await postsAfterUpgrade(name, 1)).toEqual([
       INTERRUPTED_MESSENGER_RESPONSE
     ]);
+  }, 30_000);
+
+  it("posts a recovered reply a thread's sub-agent kept, once, after the upgrade", async () => {
+    // 0.24's default: each thread answered in a sub-agent, named
+    // `messenger:<messenger>:<thread>`, which kept the recovered reply.
+    const name = `threads-upgrade-${crypto.randomUUID()}`;
+    const child = "messenger:fake:fake:dm-recovered";
+    const parent = () =>
+      getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+    await (
+      await parent()
+    ).seedThreadChildForTest(
+      child,
+      `cf_think_messenger_recovery:${crypto.randomUUID()}:user-1`,
+      {
+        messengerId: "fake",
+        threadId: "fake:dm-recovered",
+        partialText: "",
+        outcome: "completed",
+        text: "recovered in the thread",
+        posted: 0
+      }
+    );
+    await (await parent()).resetIsolateForTest().catch(() => undefined);
+    const posted = async () => {
+      const agent = await parent();
+      return [
+        ...(await agent.getAdapterCalls()).map((call) => call.content),
+        ...(await agent.threadPostsForTest(child))
+      ];
+    };
+    let posts: string[] = [];
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      posts = await posted();
+      if (posts.includes("recovered in the thread")) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(posts.filter((post) => post === "recovered in the thread")).toEqual([
+      "recovered in the thread"
+    ]);
+  }, 30_000);
+
+  it("posts a recovered reply a resolver's sub-agent without messengers kept, through its parent", async () => {
+    // An `other-thread-…` agent's resolver answers a thread in a sub-agent
+    // of a class with no messengers, named `other:<thread>`.
+    const name = `other-thread-upgrade-${crypto.randomUUID()}`;
+    const child = "other:fake:dm-recovered";
+    const parent = () =>
+      getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+    await (
+      await parent()
+    ).seedOtherThreadChildForTest(
+      child,
+      `cf_think_messenger_recovery:${crypto.randomUUID()}:user-1`,
+      {
+        messengerId: "fake",
+        threadId: "fake:dm-recovered",
+        partialText: "",
+        outcome: "completed",
+        text: "recovered by the other class",
+        posted: 0
+      }
+    );
+    await (await parent()).resetIsolateForTest().catch(() => undefined);
+    let posts: string[] = [];
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const agent = await parent();
+      await agent.wakeOtherThreadChildForTest(child);
+      posts = (await agent.getAdapterCalls()).map((call) => call.content);
+      if (posts.includes("recovered by the other class")) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(
+      posts.filter((post) => post === "recovered by the other class")
+    ).toEqual(["recovered by the other class"]);
   }, 30_000);
 });

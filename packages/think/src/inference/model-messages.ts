@@ -9,6 +9,7 @@ import type { ModelMessage, ToolSet, UIMessage } from "ai";
 import { convertToModelMessages } from "ai";
 import {
   MODEL_RECENT_WINDOW,
+  ensureValidContinueCheckpoint,
   truncateOlderMessages,
   truncateOlderToolResults,
   truncationKeepRecent,
@@ -85,63 +86,9 @@ export function toProviderSafeExecutionOutcomeMessage(
     : message;
 }
 
-// Ephemeral user message appended when a model request would otherwise end in
-// an assistant message (see `ensureValidContinueCheckpoint`).
-/** @internal */
-const CONTINUE_CHECKPOINT_PROMPT =
-  "Continue your previous response from exactly where it left off. Do not repeat any of it.";
-
-/**
- * Ensure a model request does not end in an assistant message.
- *
- * Continuing a partial assistant turn (e.g. after a deploy interrupts a stream)
- * replays a transcript whose final message is that partial assistant message —
- * an "assistant prefill". Modern chat models reject this: Anthropic Claude 4.6+
- * returns a 400 ("This model does not support assistant message prefill. The
- * conversation must end with a user message."). To reach a valid continue
- * checkpoint across providers we append an ephemeral user message. This shapes
- * only the model request; it is never persisted to the transcript.
- *
- * @internal
- */
-export function ensureValidContinueCheckpoint(
-  messages: ModelMessage[]
-): ModelMessage[] {
-  if (messages.length === 0) return messages;
-  if (messages[messages.length - 1]?.role !== "assistant") return messages;
-  return [...messages, { role: "user", content: CONTINUE_CHECKPOINT_PROMPT }];
-}
-
-/**
- * Carry a context reminder (`Context.prepare()`) after the cached
- * prefix without persisting it. It joins the final user message when there is
- * one, since not every provider accepts two user messages in a row. A request
- * ending in a partial assistant message gets the continue checkpoint here,
- * carrying the reminder, so `ensureValidContinueCheckpoint` adds nothing.
- *
- * @internal
- */
-export function withContextReminder(
-  messages: ModelMessage[],
-  reminder: string | null
-): ModelMessage[] {
-  if (!reminder || messages.length === 0) return messages;
-  const part = { type: "text" as const, text: reminder };
-  const lastIndex = messages.length - 1;
-  const last = messages[lastIndex];
-  if (last.role === "user") {
-    const content =
-      typeof last.content === "string"
-        ? [{ type: "text" as const, text: last.content }, part]
-        : [...last.content, part];
-    return [...messages.slice(0, lastIndex), { ...last, content }];
-  }
-  const content =
-    last.role === "assistant"
-      ? [{ type: "text" as const, text: CONTINUE_CHECKPOINT_PROMPT }, part]
-      : [part];
-  return [...messages, { role: "user", content }];
-}
+// The continue prompt and the rule that ends a request in it are the chat
+// module's, shared with `AIChatAgent`.
+export { ensureValidContinueCheckpoint };
 
 /**
  * What {@link modelMessagesFromHistory} needs besides the repaired history.

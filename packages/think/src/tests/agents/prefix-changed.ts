@@ -1,11 +1,11 @@
 /**
- * The harness-backed Think (always, under either test config): its tools
+ * Think: its tools
  * change when a test says so, so a turn's prefix changes.
  */
 import type { LanguageModel, ToolSet } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
-import { Think } from "../../harness/think";
+import { Think } from "../../think";
 import type { StreamCallback } from "../../think";
 
 const LATE_KEY = "test:late";

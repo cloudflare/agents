@@ -53,10 +53,10 @@ const HISTORY_CONTENT_CHUNK_BYTES = 4 * 1024 * 1024;
  * The compactions table, keyed by where an overlay ends, so "does an
  * overlay end at this row" is a primary-key probe. `resume_id` is the row
  * the visible path continues at below the overlay: `''` for the root, NULL
- * while not yet derived (a row written by an earlier release). An overlay
- * applies only once `resume_id` is known. Same name and the same columns as
- * before schema version 2 plus one, so an earlier release still reads and
- * writes it after a rollback.
+ * for a row an earlier release wrote whose continuation could not be
+ * derived (its start is gone, or is not above its end). An overlay applies
+ * only once `resume_id` is known. The table keeps the name it had before
+ * schema version 2: the rebuild replaces it in place.
  */
 const COMPACTIONS_COLUMNS = `
   session_id TEXT NOT NULL,
@@ -108,15 +108,23 @@ const NEWEST_FIRST_WINDOW_ROWS = 8;
 const WALK_BATCH_STEPS = 512;
 
 /**
- * What a byte-budgeted read charges each message beyond its stored bytes.
- * A parsed message holds its JSON as UTF-16 strings plus the objects for
- * the message and its parts, so a budget over stored bytes alone admits
- * any number of tiny messages: 32 MiB took 190,570 messages of 100 bytes
- * on a deployment, a prompt the object could not build without being
- * reset. Charging 1 KiB per message bounds the count as well: at most
- * 32,768 messages under 32 MiB. A bound, stated here, not a measurement.
+ * What one `compact()` round charges each message beyond its stored bytes:
+ * a parsed message holds its JSON as UTF-16 strings plus the objects for
+ * the message and its parts. A bound, stated here, not a measurement.
  */
 const RECENT_MESSAGE_OVERHEAD_BYTES = 1024;
+
+/**
+ * The most messages a byte-budgeted read of recent history returns,
+ * whatever the budget: the released read followed a path for 10,001 rows
+ * and showed a longer one's most recent rows as truncated. The budget
+ * itself counts stored bytes, as it always has (an app's
+ * `hydrationByteBudget` keeps the window it had); this bounds the count,
+ * which stored bytes alone do not: 32 MiB took 190,570 messages of 100
+ * bytes on a deployment, a prompt the object could not build without
+ * being reset.
+ */
+export const RECENT_MESSAGE_LIMIT = 10_001;
 
 /**
  * What one `compact()` round hands the compaction function at most: the
@@ -147,6 +155,10 @@ const MAX_ROOT_FIRST_STEPS = 200_000;
  * runtimes cap a value at about 2.2 MB, which 20,000 ids stay well under.
  */
 const DELETE_BATCH_IDS = 20_000;
+
+/** How many ids one `messagesById` read takes: under the platform's 100
+ * bound values a statement, with the session id. */
+const MESSAGES_BY_ID_MAX = 96;
 
 /**
  * The error a root-first read throws past `MAX_ROOT_FIRST_STEPS`. Named
@@ -690,9 +702,20 @@ export class SessionsCore {
   }
 
   /**
+   * What the one migration of a previous release's storage does for
+   * Sessions: the rebuild and the overlays' continuation, when the
+   * release's compactions table is there. Nothing otherwise.
+   */
+  migrateReleaseStorage(): void {
+    if (!this.#tableExists(this.#t.compactions)) return;
+    this.rebuildCompactions();
+    this.resolveOverlays();
+  }
+
+  /**
    * Derive `resume_id` for overlays that have none: rows from before schema
-   * version 2, and rows an earlier release wrote after a rollback. Runs on
-   * every start; normally it finds no row. An overlay is derived only when
+   * version 2. Runs once, with the rebuild that adds the column. An overlay
+   * is derived only when
    * its start and end rows exist and the start is not newer than the end;
    * for the newest pending overlay of each session the start must also be
    * an ancestor of the end. The rest stay NULL and never apply, as they
@@ -1172,6 +1195,49 @@ export class SessionsCore {
     return found;
   }
 
+  /**
+   * The stored messages with these ids, in one content read (and one more
+   * only when some of them have continuation rows). An id with no row is
+   * absent from the result. The caller bounds how many it asks for.
+   */
+  messagesById(
+    sessionId: string,
+    ids: readonly string[]
+  ): Map<string, SessionMessage> {
+    const result = new Map<string, SessionMessage>();
+    if (ids.length === 0) return result;
+    if (ids.length > MESSAGES_BY_ID_MAX) {
+      throw new Error(
+        `messagesById: ${ids.length} ids in one read; at most ${MESSAGES_BY_ID_MAX}`
+      );
+    }
+    const fetched = this.io.sql<{
+      id: string;
+      content: string;
+      content_chunks: number;
+    }>(
+      // Key lookups, one bound id each: a list read through `json_each`
+      // costs rows of its own. A statement takes at most 100 bound values
+      // (the platform's limit): the caller asks for fewer ids than that.
+      `SELECT id, content, content_chunks FROM ${this.#t.messages}
+       WHERE session_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+      [sessionId, ...ids]
+    );
+    const continued = this.#continuations(
+      sessionId,
+      fetched.filter((row) => row.content_chunks > 0).map((row) => row.id)
+    );
+    for (const row of fetched) {
+      const parsed = this.#parse(
+        row.content_chunks === 0
+          ? row.content
+          : row.content + (continued.get(row.id) ?? "")
+      );
+      if (parsed) result.set(row.id, this.#inline(parsed));
+    }
+    return result;
+  }
+
   getMessage(sessionId: string, id: string): SessionMessage | null {
     const content = this.#content(sessionId, id);
     const parsed = content === null ? null : this.#parse(content);
@@ -1329,6 +1395,12 @@ export class SessionsCore {
   }
 
   getLatestLeaf(sessionId: string): SessionMessage | null {
+    const leafId = this.visibleLeafId(sessionId);
+    return leafId ? this.getMessage(sessionId, leafId) : null;
+  }
+
+  /** The id {@link getLatestLeaf} returns the message of, without reading it. */
+  visibleLeafId(sessionId: string): string | null {
     let leafId = this.latestLeafId(sessionId);
     while (
       leafId !== null &&
@@ -1340,7 +1412,8 @@ export class SessionsCore {
       );
       leafId = row?.parent_id ?? null;
     }
-    return leafId ? this.getMessage(sessionId, leafId) : null;
+    // An empty id names no message, as for `getLatestLeaf`.
+    return leafId || null;
   }
 
   /** Children of a row in `seq` order, hidden overlay rows replaced by theirs. */
@@ -1919,8 +1992,9 @@ export class SessionsCore {
   /**
    * Byte-budgeted read of the most recent visible messages: the walk from
    * the leaf, until the next message would pass `maxContentBytes`. An
-   * overlay counts as its summary, and every message is charged
-   * `RECENT_MESSAGE_OVERHEAD_BYTES` on top of its stored bytes. The newest message is always returned,
+   * overlay counts as its summary. The budget counts stored bytes; the
+   * number of messages is bounded apart from it (`RECENT_MESSAGE_LIMIT`).
+   * The newest message is always returned,
    * even alone over the budget, since returning nothing is worse. There is
    * no message-count floor: one used to admit rows regardless of size.
    * `totalContentBytes` is the size of the visible path. Once the budget
@@ -1948,13 +2022,16 @@ export class SessionsCore {
         const bytes = step.bytes ?? 0;
         totalContentBytes += bytes;
         if (truncated) continue;
-        const cost = bytes + RECENT_MESSAGE_OVERHEAD_BYTES;
-        if (window.length > 0 && used + cost > maxContentBytes) {
+        if (
+          window.length > 0 &&
+          (used + bytes > maxContentBytes ||
+            window.length >= RECENT_MESSAGE_LIMIT)
+        ) {
           truncated = true;
           continue;
         }
         window.push(step);
-        used += cost;
+        used += bytes;
       }
       if (truncated) break;
     }
@@ -2068,11 +2145,13 @@ export class SessionsCore {
     sessionId: string,
     message: SessionMessage,
     parentId: string | null | undefined,
-    tokenEstimate: number
+    tokenEstimate: number,
+    /** The caller has just found no row under the id: it is not asked again. */
+    absent = false
   ): { inserted: boolean; message: SessionMessage } {
     // A repeated append is answered from storage; the common path (a fresh
     // id) costs a key-only probe rather than a content read.
-    if (this.exists(sessionId, message.id)) {
+    if (!absent && this.exists(sessionId, message.id)) {
       const existing = this.getMessage(sessionId, message.id);
       if (existing) return { inserted: false, message: existing };
     }
@@ -2729,6 +2808,14 @@ export class SessionsCore {
     );
     for (const row of rows) found.set(row.message_id, row.value);
     return found;
+  }
+
+  deleteAnnotation(sessionId: string, kind: string, messageId: string): void {
+    this.io.sqlWrite(
+      `DELETE FROM ${this.#t.annotations}
+       WHERE session_id = ? AND message_id = ? AND kind = ?`,
+      [sessionId, messageId, kind]
+    );
   }
 
   setAnnotation(

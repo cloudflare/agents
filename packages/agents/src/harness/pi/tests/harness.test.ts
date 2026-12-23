@@ -214,6 +214,18 @@ describe("PiHarness on pi-durable", () => {
     expect(await stub.messages()).toEqual(["hello", "echo: hello"]);
   });
 
+  it("refuses an operation id Pi cannot store as plain text", async () => {
+    const stub = fresh();
+    for (const operationId of ["", "op-\ud800", "op-\u0000"]) {
+      expect(await stub.trySubmit("hello", { operationId })).toMatchObject({
+        error: "StorageRequestError"
+      });
+    }
+    expect(await stub.messages()).toEqual([]);
+    await stub.submit("hello", { operationId: "op-ok" });
+    expect((await stub.wait("op-ok")).status).toBe("done");
+  });
+
   it("places an input as the entry the caller names, queued or not", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);
@@ -480,7 +492,24 @@ describe("PiHarness on pi-durable", () => {
     await stub.gateStarted(1);
     const kept = await stub.submit("one", { onAbort: "keep" });
     const withdrawn = await stub.submit("two");
-    await stub.abort();
+    const steered = await stub.submit("four", { whenBusy: "steer" });
+    // The abort answers what it withdrew, to hand back to the senders.
+    expect(await stub.abort()).toEqual({
+      withdrawn: [
+        {
+          session: "1",
+          operationId: withdrawn.operationId,
+          input: "two",
+          whenBusy: "followUp"
+        },
+        {
+          session: "1",
+          operationId: steered.operationId,
+          input: "four",
+          whenBusy: "steer"
+        }
+      ]
+    });
 
     expect((await stub.wait(running.operationId)).status).toBe("unanswered");
     expect(await stub.wait(withdrawn.operationId)).toMatchObject({
@@ -885,15 +914,17 @@ describe("PiHarness on pi-durable", () => {
     // The breaker resets the object once it records the strike. The reopened
     // pi reruns the gate tool, which keeps the alarm's work outstanding, so
     // nothing clears the strike while the test reads it.
+    // The reset and pi's reopening take seconds on a loaded machine: the
+    // wait is on the strike, bounded well past that.
     let strikes = 0;
-    for (let i = 0; i < 100 && strikes === 0; i++) {
+    for (let i = 0; i < 1000 && strikes === 0; i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
       strikes = await fresh(name)
         .memoryLimitStrikes()
         .catch(() => 0);
     }
     expect(strikes).toBe(1);
-  });
+  }, 40_000);
 
   it("leaves one alarm, at the deadline, for a background task sleeping days out", async () => {
     const stub = fresh();
@@ -1063,7 +1094,7 @@ describe("PiHarness with parked tool calls", () => {
     await quiet(stub);
     await evictDurableObject(stub);
     stub = fresh(name);
-    expect(await stub.abort()).toBe(true);
+    expect(await stub.abort()).toEqual({ withdrawn: [] });
     expect(await stub.wait(op.operationId)).toMatchObject({
       status: "unanswered",
       reason: "aborted"
@@ -1129,7 +1160,7 @@ describe("PiHarness with parked tool calls", () => {
     const op = await stub.submit("subagent:gate");
     await parked(stub);
     await stub.gateStarted(1);
-    expect(await stub.abort()).toBe(true);
+    expect(await stub.abort()).toEqual({ withdrawn: [] });
     expect(await stub.wait(op.operationId)).toMatchObject({
       status: "unanswered",
       reason: "aborted"
@@ -1280,6 +1311,9 @@ describe("PiHarness's root session", () => {
     expect(await stub.pending()).toEqual([]);
     expect(await stub.rootExists()).toBe(false);
     const before = await stub.instance();
+    // The first open's wake, if any, has run: one still due would survive
+    // the restart below and be read as the second open's.
+    expect(await alarmCleared(stub)).toBe(true);
 
     await abortAllDurableObjects();
     stub = fresh(name);

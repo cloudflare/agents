@@ -13,6 +13,24 @@
  */
 
 export { TaskSettlement } from "../tasks/settlement";
+export { RECENT_MESSAGE_LIMIT } from "../sessions/core";
+export { moveReleaseStreams } from "../streams/release-migration";
+export {
+  chatOriginIn,
+  distrustHeld,
+  heldTrustIn,
+  originContext,
+  whileConnected
+} from "../chat/chat-host";
+export { onlyServerToolCalls } from "../chat/tab-tool-calls";
+export { SUPERSEDED_BY } from "../tasks/tasks";
+export { importTaskRun, type ImportedTaskRun } from "../tasks/store";
+export { setSessionConfig } from "../sessions/release-config";
+export { removeReleaseTable } from "../release-migration";
+export {
+  GAVE_UP_TEXT_MAX,
+  TURN_NOT_CONTINUED
+} from "../harness/think/not-continued";
 export { CONTEXT_REMINDER_MESSAGE_ID } from "../context/context";
 export {
   MAX_FRAMEWORK_METADATA_BYTES,
@@ -85,6 +103,11 @@ export {
 } from "./delivery";
 export { ExtensionManager, toolsOf } from "../harness/think/extensions/manager";
 export {
+  loadInWorker,
+  type WorkerExtension,
+  type WorkerExtensionHandle
+} from "../harness/think/extensions/in-worker";
+export {
   EXTENSION_WORKER_RUNTIME,
   EXTENSION_WORKER_RUNTIME_VERSION
 } from "../harness/think/extensions/worker-runtime.generated";
@@ -112,3 +135,23 @@ export {
 } from "../experimental/channels/chat-sdk";
 export { chunksOfMessage } from "./message-chunks";
 export { REPLAY_PAGE_BYTES, utf8Length } from "./platform-limits";
+
+/**
+ * @internal The Tasks definition a released fiber row is carried onto (its
+ * name in the run's input), for a host that looks for one it still owes.
+ */
+export {
+  FIBER_TASK,
+  legacyFiberOpen,
+  legacyFiberSnapshot,
+  legacyOpenFibers
+} from "../fiber-runs";
+export {
+  openAISDKOperation,
+  runInAISDKOperation,
+  type AISDKOperationTrace
+} from "../observability/ai/wrapper/wrap";
+export { tracer as agentTracer } from "../observability/tracing/cloudflare";
+export type { AgentTracer } from "../observability/tracing/tracer";
+export { turnTelemetryV6 } from "../harness/think/telemetry";
+export { recordingOf, resolveTracing } from "../observability/otlp/tracing";

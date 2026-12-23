@@ -198,6 +198,23 @@ export class Channels extends LifecycleCapability {
   }
 
   /**
+   * @internal Add a channel after construction. For a host that installs
+   * Channels before it can know its channels (its app declares them in a
+   * method that may only run once the host has started): it installs
+   * Channels with what it knows, and adds the rest before any event is
+   * delivered. The channel is mounted here, as the constructor mounts one.
+   *
+   * @throws If a channel is already mounted under `channelKey`.
+   */
+  internal_addChannel(channelKey: string, channel: ConversationChannel): void {
+    if (this.#channels.some(([key]) => key === channelKey)) {
+      throw new Error(`Channel "${channelKey}" is already mounted`);
+    }
+    this.#channels.push([channelKey, channel]);
+    channel.mount(this.#host(channelKey));
+  }
+
+  /**
    * The WebSockets the channels share. Install it with Lifecycle. Throws
    * when no channel uses WebSockets.
    */
@@ -496,7 +513,10 @@ export class Channels extends LifecycleCapability {
       const chunks = batch.map(
         (item) => item.chunk as unknown as ResponseChunk
       );
-      wrote ||= chunks.some((chunk) => chunk.type === "text-delta");
+      // Blank text shows the reader nothing, like no text.
+      wrote ||= chunks.some(
+        (chunk) => chunk.type === "text-delta" && chunk.delta.trim() !== ""
+      );
       finished ||= chunks.some(finishesSomething);
       options.onChunks(batch[0].seq, chunks);
       cursor = batch[batch.length - 1].seq + 1;
@@ -504,9 +524,12 @@ export class Channels extends LifecycleCapability {
     const ending = await streams.status(responseId);
     if (ending?.state !== "errored") return "ended";
     // It finished a step (saved): a later run goes on from there and does
-    // not repeat it, so what this one holds is part of the answer.
+    // not repeat it, so what this one holds is part of the answer. A step
+    // that wrote no text (a tool call), or only blank text, leaves the
+    // reader nothing to show, so it still waits to learn whether a later
+    // response answers.
     if (
-      finished ||
+      (finished && wrote) ||
       ((options.from ?? 0) > 0 && !(await this.#replaceable(responseId)))
     ) {
       return "interrupted";

@@ -26,13 +26,11 @@ export type PromptCacheScenario = {
   firstTurnMediaChars?: number;
   /** Attach a data-URL image of this size to every user message. */
   everyTurnMediaChars?: number;
-  /** Run a Think media eviction pass after each turn. */
-  mediaEviction?: MediaEvictionConfig;
   /**
-   * With `mediaEviction`: let passes run on their own, as an app's do, and
-   * wait after each turn until none is queued, instead of running one.
+   * Turn Think's media eviction on. Its passes run on their own, as an
+   * app's do, and the scenario waits after each turn until none is queued.
    */
-  evictOnItsOwn?: boolean;
+  mediaEviction?: MediaEvictionConfig;
   /** Compact every older message into one summary past this token estimate. */
   compactAfterTokens?: number;
   /** Override `truncationStep`. */
@@ -83,6 +81,29 @@ export class ThinkPromptCacheTestAgent extends Think {
   /** Make the next model call fail after its request is captured. */
   protected failNextCall = false;
 
+  /**
+   * When set, the next model call fails in its stream with a provider 503
+   * (a transient error Think tries again), and the environment block
+   * changes to this text as it fails.
+   */
+  protected transientFailureThenEnvironment: string | null = null;
+
+  /** Called after each model request is captured. */
+  private _onRequest: (() => void) | undefined;
+
+  /** Resolves once `count` model requests have been captured in all. */
+  protected requestsReach(count: number): Promise<void> {
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.requestCountForTest() < count) return;
+        this._onRequest = undefined;
+        resolve();
+      };
+      this._onRequest = check;
+      check();
+    });
+  }
+
   override getModel(): LanguageModel {
     const requests = this._requests;
     const useTool = () => this._toolOutputChars > 0;
@@ -91,6 +112,13 @@ export class ThinkPromptCacheTestAgent extends Think {
       this.failNextCall = false;
       return fail;
     };
+    const takeTransient = () => {
+      const changeTo = this.transientFailureThenEnvironment;
+      this.transientFailureThenEnvironment = null;
+      return changeTo;
+    };
+    const setEnvironment = (value: string) => this.setEnvironmentForTest(value);
+    const requested = () => this._onRequest?.();
     return {
       specificationVersion: "v3",
       provider: "test",
@@ -101,8 +129,27 @@ export class ThinkPromptCacheTestAgent extends Think {
       },
       doStream(options: { prompt: unknown[] }) {
         requests.push(options.prompt);
+        requested();
         if (failNext()) {
           return Promise.reject(new Error("model unavailable"));
+        }
+        const changeTo = takeTransient();
+        if (changeTo !== null) {
+          setEnvironment(changeTo);
+          return Promise.resolve({
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.error(
+                  Object.assign(new Error("service unavailable"), {
+                    name: "AI_APICallError",
+                    statusCode: 503,
+                    isRetryable: true
+                  })
+                );
+              }
+            })
+          });
         }
         const call = requests.length;
         const last = options.prompt.at(-1) as { role?: string } | undefined;
@@ -251,11 +298,7 @@ export class ThinkPromptCacheTestAgent extends Think {
         });
       }
       await this.saveMessages([{ id: `u${turn}`, role: "user", parts }]);
-      if (scenario.mediaEviction && scenario.evictOnItsOwn) {
-        await this.evictionPassesSettledForTest();
-      } else if (scenario.mediaEviction) {
-        await this._evictAgedMediaBestEffort();
-      }
+      if (scenario.mediaEviction) await this.evictionPassesSettledForTest();
 
       const current = this._requests[before];
       const previous = this._requests[before - 1];
@@ -423,10 +466,11 @@ export class ThinkUpgradeTestAgent extends ThinkPromptCacheTestAgent {
   }
 
   /**
-   * A turn whose first attempt fails after its request is sent (recording
-   * nothing new), a remind change, then chat recovery retries the turn.
+   * A turn whose first model call fails with a transient error, and the
+   * environment changes as it fails: what the first attempt, its retry and
+   * the next new message sent, through public steps only.
    */
-  async recoveredTurnForTest(): Promise<{
+  async transientRetryAcrossAChangeForTest(): Promise<{
     first: string[];
     retry: string[];
     next: string[];
@@ -439,14 +483,15 @@ export class ThinkUpgradeTestAgent extends ThinkPromptCacheTestAgent {
       { id: "u0", role: "user", parts: [{ type: "text", text: "u0" }] }
     ]);
     const firstIndex = this.requestCountForTest();
-    this.failNextCall = true;
+    this.transientFailureThenEnvironment = "Today is Tuesday.";
+    // Its retry may come after the turn's caller hears back.
+    const retried = this.requestsReach(firstIndex + 2);
     await this.saveMessages([
       { id: "u1", role: "user", parts: [{ type: "text", text: "u1" }] }
-    ]).catch(() => undefined);
-    this.setEnvironmentForTest("Today is Tuesday.");
-    const retryIndex = this.requestCountForTest();
-    await this._chatRecoveryRetry({ targetUserId: "u1" });
+    ]);
+    await retried;
     await this.waitUntilStable();
+    const retryIndex = firstIndex + 1;
     const nextIndex = this.requestCountForTest();
     await this.saveMessages([
       { id: "u2", role: "user", parts: [{ type: "text", text: "u2" }] }

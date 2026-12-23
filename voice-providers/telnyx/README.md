@@ -148,11 +148,11 @@ that transport does not decode non-PCM formats.
 | `TELNYX_API_KEY`                  | Yes            | Telnyx API key. Store as a Worker secret.                                     |
 | `TELNYX_CREDENTIAL_CONNECTION_ID` | Telephony only | Credential connection ID used by `TelnyxJWTEndpoint` for WebRTC login tokens. |
 
-Set secrets with Wrangler:
+Set secrets with `cf`:
 
 ```bash
-wrangler secret put TELNYX_API_KEY
-wrangler secret put TELNYX_CREDENTIAL_CONNECTION_ID
+npx cf workers secrets update TELNYX_API_KEY --worker <your-worker>
+npx cf workers secrets update TELNYX_CREDENTIAL_CONNECTION_ID --worker <your-worker>
 ```
 
 ## Attribution

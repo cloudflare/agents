@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import type { UIMessage } from "ai";
 import {
   reconcileMessages,
-  resolveToolMergeId,
   reconcileOrphanPartial,
   assistantContentKey
 } from "../message-reconciler";
@@ -865,91 +864,6 @@ describe("reconcileMessages — composed stages", () => {
     ];
     const result = reconcileMessages([msg], server);
     expect(result[0].id).toBe("srv-a1");
-  });
-});
-
-// ── resolveToolMergeId ────────────────────────────────────────────
-
-describe("resolveToolMergeId", () => {
-  it("adopts server ID when toolCallId matches a different server message", () => {
-    const server = [
-      toolAssistantMsg("srv-a1", "tc1", "output-available", { output: 1 })
-    ];
-    const msg = toolAssistantMsg("cli-a1", "tc1", "input-available", {
-      input: {}
-    });
-    const result = resolveToolMergeId(msg, server);
-    expect(result.id).toBe("srv-a1");
-  });
-
-  it("returns message unchanged when toolCallId matches same ID", () => {
-    const server = [
-      toolAssistantMsg("a1", "tc1", "output-available", { output: 1 })
-    ];
-    const msg = toolAssistantMsg("a1", "tc1", "input-available", {
-      input: {}
-    });
-    const result = resolveToolMergeId(msg, server);
-    expect(result.id).toBe("a1");
-    expect(result).toBe(msg);
-  });
-
-  it("returns message unchanged when no matching toolCallId", () => {
-    const server = [
-      toolAssistantMsg("srv-a1", "tc-other", "output-available", { output: 1 })
-    ];
-    const msg = toolAssistantMsg("cli-a1", "tc1", "input-available", {
-      input: {}
-    });
-    const result = resolveToolMergeId(msg, server);
-    expect(result.id).toBe("cli-a1");
-    expect(result).toBe(msg);
-  });
-
-  it("returns non-assistant messages unchanged", () => {
-    const server = [
-      toolAssistantMsg("srv-a1", "tc1", "output-available", { output: 1 })
-    ];
-    const msg = userMsg("u1", "hi");
-    const result = resolveToolMergeId(msg, server);
-    expect(result).toBe(msg);
-  });
-
-  it("returns message unchanged with empty server array", () => {
-    const msg = toolAssistantMsg("cli-a1", "tc1", "input-available", {
-      input: {}
-    });
-    const result = resolveToolMergeId(msg, []);
-    expect(result).toBe(msg);
-  });
-
-  it("uses first matching tool part when multiple exist", () => {
-    const server = [
-      toolAssistantMsg("srv-a1", "tc1", "output-available", { output: 1 }),
-      toolAssistantMsg("srv-a2", "tc2", "output-available", { output: 2 })
-    ];
-    const msg: ChatMessage = {
-      id: "cli-a1",
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-calc",
-          toolCallId: "tc1",
-          toolName: "calc",
-          state: "input-available",
-          input: {}
-        } as unknown as ChatMessage["parts"][number],
-        {
-          type: "tool-calc",
-          toolCallId: "tc2",
-          toolName: "calc",
-          state: "input-available",
-          input: {}
-        } as unknown as ChatMessage["parts"][number]
-      ]
-    } as ChatMessage;
-    const result = resolveToolMergeId(msg, server);
-    expect(result.id).toBe("srv-a1");
   });
 });
 

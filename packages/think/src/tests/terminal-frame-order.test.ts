@@ -135,12 +135,12 @@ describe("Think — terminal frame ordering (#2119)", () => {
     ws.close();
   });
 
-  it("broadcasts the persisted partial before the error frame when chat() fails mid-stream", async () => {
+  it("broadcasts the persisted partial before the error frame when chat()'s model fails mid-stream", async () => {
     const { agent, ws } = await freshAgent();
     await settle();
 
     const frames = recordUntilDone(ws);
-    const result = await agent.testChatWithError("boom");
+    const result = await agent.testChatWithModelError("boom");
     expect(result.error).toContain("boom");
 
     const recorded = await frames;

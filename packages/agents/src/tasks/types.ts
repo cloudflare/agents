@@ -498,10 +498,37 @@ export interface TaskRegisterOptions {
    */
   maxAttempts?: number;
   /**
+   * Called in host context when the alarm's memory-limit breaker seals a
+   * run of this definition, before the run is failed and its row dropped:
+   * the definition's last chance to say how the run ended. A throw is
+   * logged and the seal goes on.
+   */
+  onSealed?(runId: string): void | Promise<void>;
+  /**
    * Keep a run's checkpoint after it settles, until the run is deleted:
    * managed fibers are inspected with their last snapshot.
    */
   keepCheckpoint?: boolean;
+  /**
+   * @internal
+   * A settled run of this definition keeps no input: nothing runs it
+   * again, so nothing reads it. The input goes in the write that records
+   * the terminal `onStatus` call as delivered, so no statement is added.
+   * Needs `onStatus`.
+   */
+  dropInput?: boolean;
+  /**
+   * @internal
+   * Of the settled runs of this definition in a lane, keep the ones at
+   * the last `count` lane places and delete the older ones, except those
+   * whose metadata has `spareMetadataKey` (a spared run still takes a
+   * place). Older runs are looked for when a run of ANY definition
+   * settles at a lane place that `every` divides (a lane's places are
+   * shared), so the other settles pay no statement for it and a lane
+   * holds fewer than `count + every` such runs. Open runs are never
+   * touched.
+   */
+  keepSettled?: { count: number; every: number; spareMetadataKey?: string };
   /**
    * How long an attempt's claim lasts before its run counts as interrupted;
    * renewed by its wake while the attempt runs in this isolate, so that

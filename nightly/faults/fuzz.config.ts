@@ -12,9 +12,10 @@ export default defineConfig({
     retry: 0,
     // Every test's name, with its seed, also on a green run.
     reporters: ["verbose"],
-    // The four rooms run at once: the fuzz time, then up to 150 s to
-    // settle and a minute for the late tab and the checks.
-    maxConcurrency: 4,
+    // Every room runs at once (the night's four and the pinned ones): the
+    // fuzz time, then up to 150 s to settle and a minute for the late tab
+    // and the checks.
+    maxConcurrency: 8,
     testTimeout: (minutes * 60 + 300) * 1000
   }
 });

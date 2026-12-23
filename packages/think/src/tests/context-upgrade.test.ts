@@ -132,12 +132,13 @@ describe("Think context upgrade", () => {
     expect(sent.split("Today is Tuesday.").length).toBe(2);
     expect(next.messages.at(-1)).not.toContain("Today is Tuesday.");
   });
-  it("sends a recovered turn as its first attempt; a change since waits", async () => {
+  it("sends a retried attempt as its first; a change since waits for the next message", async () => {
     const agent = await getAgentByName(
       env.ThinkUpgradeTestAgent,
       crypto.randomUUID()
     );
-    const { first, retry, next } = await agent.recoveredTurnForTest();
+    const { first, retry, next } =
+      await agent.transientRetryAcrossAChangeForTest();
     expect(retry.length).toBeGreaterThan(0);
     // The retry opens with exactly what the first attempt sent.
     expect(retry.slice(0, first.length)).toEqual(first);

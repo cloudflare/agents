@@ -348,6 +348,72 @@ describe("runFiber", () => {
       ]);
     });
 
+    it("runs the release-storage migration once, only on an object the release left, and removes the release's key after it", async () => {
+      const name = `migration-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.TestRunFiberAgent, name);
+      await agent.armMigrationForTest();
+      await evictDurableObject(agent);
+      // Born here: the release's key is not there, and no step runs.
+      const born = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await born.migrationRanForTest()).toEqual([]);
+      await born.leaveAsReleasedForTest();
+      expect(await born.releaseKeyForTest()).toBe(true);
+      await evictDurableObject(born);
+      // The release left it: every step runs, in order, and the key goes.
+      const upgraded = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await upgraded.migrationRanForTest()).toEqual(["first", "second"]);
+      expect(await upgraded.releaseKeyForTest()).toBe(false);
+      await evictDurableObject(upgraded);
+      // A later start runs none.
+      const later = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await later.migrationRanForTest()).toEqual(["first", "second"]);
+    });
+
+    it("leaves the storage as the release left it when a migration step fails, and runs every step again at the next start", async () => {
+      const name = `migration-fails-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.TestRunFiberAgent, name);
+      await agent.leaveAsReleasedForTest();
+      // The second step fails once.
+      await agent.armMigrationForTest(1);
+      await evictDurableObject(agent);
+      // That start fails: nothing of the first step is kept.
+      await expect(
+        (async () =>
+          (
+            await getAgentByName(env.TestRunFiberAgent, name)
+          ).migrationRanForTest())()
+      ).rejects.toThrow(/the second step failed/);
+      // The next start runs both: the first step's work is there once.
+      const again = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await again.migrationRanForTest()).toEqual(["first", "second"]);
+      expect(await again.releaseKeyForTest()).toBe(false);
+      // The table and the row of the failed attempt went with it: one row.
+      expect(await again.migrationRowsForTest()).toBe(1);
+    });
+
+    it("starts when a fiber the release left has a key another run already holds", async () => {
+      const name = `recovery-key-held-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.TestRunFiberAgent, name);
+      // A run holds the name the fiber's key takes here (as a Task the app
+      // ran under that name does once its runs are carried).
+      const held = await agent.startManagedAndWait("first", "order-42");
+      await agent.insertLedgerFiberUnderHeldKey("release-order-42", "order-42");
+      await evictDurableObject(agent);
+
+      // The object still starts and serves; the key names the run that
+      // held it, and the release's fiber is not carried.
+      const woken = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await woken.inspectManagedFiberByKey("order-42")).toMatchObject({
+        fiberId: held.fiberId
+      });
+      // Again: nothing is left that fails every later start.
+      await evictDurableObject(woken);
+      const again = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await again.inspectManagedFiberByKey("order-42")).toMatchObject({
+        fiberId: held.fiberId
+      });
+    });
+
     it("should pass snapshot data to recovery", async () => {
       const agent = await getAgentByName(
         env.TestRunFiberAgent,

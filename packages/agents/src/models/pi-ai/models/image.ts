@@ -226,6 +226,22 @@ export async function generateImages(
   });
   const input = built.input;
   const warnings: CompatWarning[] = built.warnings;
+  // pi-ai's own image knobs, which it passes as-is to OpenRouter and pi-image,
+  // have no Workers AI field: these models size an image by pixels, not by
+  // ratio or tier. flux-1 takes no pixel size either, so it gets the same
+  // warning as its other dropped knobs, once.
+  const piAiKnobMessage = (feature: string) =>
+    built.body === "prompt-and-steps"
+      ? `${model.id} takes only a prompt and steps.`
+      : `Workers AI image models take width and height, not ${feature}.`;
+  for (const feature of ["aspectRatio", "size"] as const) {
+    if (options?.[feature] === undefined) continue;
+    const message = piAiKnobMessage(feature);
+    const reported = warnings.some(
+      (warning) => warning.feature === feature && warning.message === message
+    );
+    if (!reported) warnings.push({ feature, message });
+  }
   let multipart: MultipartFields | undefined;
   if (built.body === "multipart") {
     multipart = imageMultipartFields(

@@ -15,7 +15,7 @@ import { createAI } from "agents/models/pi-ai";
  * without the prefix, and takes a model the same two ways:
  *
  * - `?model=@cf/...` — Workers AI, the catalog Cloudflare keeps.
- * - `?vendor=anthropic:claude-opus-4-8` / `?vendor=openai:gpt-5-mini` — a
+ * - `?vendor=anthropic:claude-opus-4-8` / `?vendor=openai:gpt-5.4-mini` — a
  *   model from that vendor's own pi-ai registry, routed through AI Gateway.
  *   No vendor id or wire format lives in `agents`.
  */
@@ -42,7 +42,7 @@ const getWeather: AgentTool<typeof weatherParameters, Record<string, never>> = {
   parameters: weatherParameters
 };
 
-/** `anthropic:claude-opus-4-8` / `openai:gpt-5-mini`, from pi-ai's registries. */
+/** `anthropic:claude-opus-4-8` / `openai:gpt-5.4-mini`, from pi-ai's registries. */
 function vendorModel(spec: string): Model<Api> {
   const [vendor, ...rest] = spec.split(":");
   const id = rest.join(":");
@@ -215,7 +215,7 @@ export async function handlePi(url: URL, env: Env): Promise<Response> {
       // the Workers AI leg answers. `message.model` names the leg that
       // answered and a `cloudflare-fallback` diagnostic lists the attempts.
       const target = vendorModel(
-        url.searchParams.get("vendor") ?? "openai:gpt-5-mini"
+        url.searchParams.get("vendor") ?? "openai:gpt-5.4-mini"
       );
       const message = await ai.completeSimple(
         ai(target, { fallback: [DEFAULT_MODEL] }),

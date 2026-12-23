@@ -1,8 +1,33 @@
 import { env } from "cloudflare:workers";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { UIMessage as ChatMessage } from "ai";
-import { connectChatWS } from "./test-utils";
+import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
 import { getAgentByName } from "agents";
+import { MessageType } from "../types";
+
+function waitForDone(ws: WebSocket, requestId: string, timeoutMs = 5000) {
+  return new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      ws.removeEventListener("message", onMessage);
+      reject(new Error(`Timed out waiting for done: ${requestId}`));
+    }, timeoutMs);
+
+    function onMessage(event: MessageEvent) {
+      const data = JSON.parse(event.data as string);
+      if (
+        isUseChatResponseMessage(data) &&
+        data.id === requestId &&
+        data.done
+      ) {
+        clearTimeout(timeout);
+        ws.removeEventListener("message", onMessage);
+        resolve();
+      }
+    }
+
+    ws.addEventListener("message", onMessage);
+  });
+}
 
 describe("Message Sanitization", () => {
   it("strips OpenAI itemId from persisted messages", async () => {
@@ -663,6 +688,127 @@ describe("Message Sanitization", () => {
     const textParts = persisted[0].parts.filter((p) => p.type === "text");
     expect(textParts.length).toBe(1);
 
+    ws.close(1000);
+  });
+
+  it("runs the hook on incoming user messages saved with saveMessages", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);
+    const agentStub = await getAgentByName(env.CustomSanitizeAgent, room);
+
+    await agentStub.saveUserMessageWithToolOutput({
+      id: "user-hook",
+      role: "user",
+      parts: [
+        {
+          type: "tool-myTool",
+          toolCallId: "call_user1",
+          state: "output-available",
+          input: {},
+          output: { content: "client data" }
+        }
+      ] as ChatMessage["parts"]
+    });
+
+    const persisted = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    const user = persisted.find((m) => m.id === "user-hook");
+    expect(user).toBeDefined();
+    const output = (user!.parts[0] as Record<string, unknown>).output as Record<
+      string,
+      unknown
+    >;
+    expect(output.content).toBe("[custom-redacted]");
+
+    ws.close(1000);
+  });
+
+  it("runs the hook on incoming user messages sent in a chat request", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);
+    const agentStub = await getAgentByName(env.CustomSanitizeAgent, room);
+
+    const requestId = "req-sanitize-incoming";
+    const done = waitForDone(ws, requestId);
+    const userMessage: ChatMessage = {
+      id: "user-ws-hook",
+      role: "user",
+      parts: [
+        {
+          type: "tool-myTool",
+          toolCallId: "call_ws_user1",
+          state: "output-available",
+          input: {},
+          output: { content: "client data" }
+        }
+      ] as ChatMessage["parts"]
+    };
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: requestId,
+        init: {
+          method: "POST",
+          body: JSON.stringify({ messages: [userMessage] })
+        }
+      })
+    );
+    await done;
+
+    const persisted = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    const user = persisted.find((m) => m.id === "user-ws-hook");
+    expect(user).toBeDefined();
+    const output = (user!.parts[0] as Record<string, unknown>).output as Record<
+      string,
+      unknown
+    >;
+    expect(output.content).toBe("[custom-redacted]");
+
+    ws.close(1000);
+  });
+
+  it("runs the hook on a tool result a tab sends, before it is stored or sent to tabs", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/custom-sanitize-agent/${room}`);
+    const updates: Array<{ message?: ChatMessage }> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(event.data as string) as {
+        type?: string;
+        message?: ChatMessage;
+      };
+      if (frame.type === "cf_agent_message_updated") updates.push(frame);
+    });
+    const agentStub = await getAgentByName(env.CustomSanitizeAgent, room);
+    await agentStub.persistMessages([
+      {
+        id: "msg-call",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-myTool",
+            toolCallId: "call_answer",
+            state: "input-available",
+            input: { query: "test" }
+          }
+        ] as ChatMessage["parts"]
+      }
+    ]);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_tool_result",
+        toolCallId: "call_answer",
+        toolName: "myTool",
+        output: { content: "sensitive data", metadata: "keep" },
+        autoContinue: false
+      })
+    );
+    // The tabs are sent the answered message, redacted.
+    await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0));
+    const persisted = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    const output = (persisted[0].parts[0] as { output?: { content?: string } })
+      .output;
+    expect(output?.content).toBe("[custom-redacted]");
+    expect(JSON.stringify(updates)).not.toContain("sensitive data");
+    expect(JSON.stringify(updates)).toContain("[custom-redacted]");
     ws.close(1000);
   });
 

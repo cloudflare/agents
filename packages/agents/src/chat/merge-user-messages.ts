@@ -35,40 +35,6 @@ export function mergeUserMessages(messages: readonly UIMessage[]): UIMessage {
   return { ...last, parts };
 }
 
-/**
- * The transcript with the run of user messages that starts at `start`
- * merged into one message, or `null` when fewer than two are there.
- *
- * @param warn - Told when `start` does not point at a user message.
- *
- * @internal
- */
-export function mergeQueuedUserMessages(
-  messages: readonly UIMessage[],
-  start: number,
-  warn: (message: string) => void = console.warn
-): UIMessage[] | null {
-  let end = start;
-  while (messages[end]?.role === "user") {
-    end++;
-  }
-  if (end === start && start < messages.length) {
-    warn(
-      `merge: expected user messages at index ${start} ` +
-        `but found role="${messages[start]?.role}"; skipping merge`
-    );
-  }
-  const queued = messages.slice(start, end);
-  if (queued.length < 2) {
-    return null;
-  }
-  return [
-    ...messages.slice(0, start),
-    mergeUserMessages(queued),
-    ...messages.slice(end)
-  ];
-}
-
 function appendText(parts: UIMessage["parts"], text: string): void {
   if (text.length === 0) {
     return;

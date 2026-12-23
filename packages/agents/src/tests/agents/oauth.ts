@@ -379,14 +379,24 @@ export class TestOAuthAgent extends Agent {
    * Start a connection attempt that ends waiting for authorization, the way
    * a restore or post-callback reconnect would, without awaiting it.
    */
+  /** Lets the connection {@link startTrackedAuthentication} began go on. */
+  private releaseAuthentication = () => {};
+
+  /**
+   * Start connecting `serverId`; the connection stays `connecting` until
+   * {@link releaseTrackedAuthentication}, then asks for authorization.
+   */
   startTrackedAuthentication(serverId: string, authUrl: string): void {
     const connection = this.mcp.mcpConnections[serverId];
     if (!connection) {
       throw new Error(`Test error: MCP connection ${serverId} not found`);
     }
     connection.connectionState = MCPConnectionState.CONNECTING;
+    const released = new Promise<void>((resolve) => {
+      this.releaseAuthentication = resolve;
+    });
     connection.init = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await released;
       await connection.options.transport.authProvider?.redirectToAuthorization(
         new URL(authUrl)
       );
@@ -394,6 +404,10 @@ export class TestOAuthAgent extends Agent {
       return undefined;
     };
     void this.mcp.connectToServer(serverId);
+  }
+
+  releaseTrackedAuthentication(): void {
+    this.releaseAuthentication();
   }
 
   setMcpConnectionState(

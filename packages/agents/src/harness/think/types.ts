@@ -6,6 +6,8 @@
  *
  * @experimental The API may change between releases.
  */
+import type { AgentTracer } from "../../observability/tracing/tracer";
+import type { TracingContent } from "../../observability/otlp/recording";
 import type {
   JSONValue,
   LanguageModel,
@@ -18,6 +20,7 @@ import type {
   streamText
 } from "ai";
 import type { ClientToolSchema } from "../../chat/client-tools";
+import type { ChatOrigin } from "../../chat/chat-host";
 import type {
   ChatRecoveryConfig,
   ChatRecoveryOptions
@@ -36,10 +39,14 @@ import type { TaskJson } from "../../tasks/types";
 import type { ThinkExtension } from "./extensions/types";
 
 /**
- * @internal An extension a host installs with the harness, by name.
+ * An extension shipped for ThinkHarness, made by its function (such as
+ * `codemode()` from `agents/harness/think/extensions`).
+ *
+ * @experimental
  */
 export type ThinkShippedExtension = {
   readonly name: string;
+  /** @internal */
   readonly extension: ThinkExtension;
   /** Load it after the harness's own instead of ahead of them. */
   readonly after?: boolean;
@@ -106,6 +113,12 @@ export type ThinkSubmitOptions = {
    */
   readonly clientTools?: readonly ClientToolSchema[];
   /**
+   * @internal The request body this operation's turn runs with, for a host
+   * that hands it to its own `beforeTurn` (the harness-backed Think's
+   * `continueLastTurn(body)`). Kept on the operation.
+   */
+  readonly body?: Record<string, unknown>;
+  /**
    * For a tool result or an approval: whether to continue the turn once
    * nothing else is awaited. Default `true`. With `false` the answer is
    * recorded and the turn waits for `session.continue()`.
@@ -134,6 +147,12 @@ export type ThinkReceipt = Receipt;
 export type ThinkOperationResult = OperationResult & {
   /** The assistant message the operation wrote, if it wrote one. */
   readonly messageId?: string;
+  /**
+   * @internal For an operation recovery gave up (`unanswered`, reason
+   * `"interrupted"`): what its last model call failed with, as text, or
+   * the turn definition's terminal sentence when no call failed.
+   */
+  readonly gaveUpWith?: string;
 };
 
 /** A prompt's result, with the transcript after it. @experimental */
@@ -212,6 +231,12 @@ export type ThinkStreamCallback = {
   onDone(): void | Promise<void>;
   /** The operation ended unanswered, with the reason. */
   onError(error: string): void | Promise<void>;
+  /**
+   * A model call was cut off and the harness tries again. The chunks that
+   * follow are the new attempt's; `onDone` or `onError` still ends the
+   * operation.
+   */
+  onInterrupted?(): void | Promise<void>;
 };
 
 /** A session the harness knows of. @experimental */
@@ -253,7 +278,7 @@ export type ThinkRecoveryOptions = {
   readonly maxAttempts?: number;
   /**
    * A model stream that sends nothing for this long is treated as
-   * interrupted and recovered. `0` turns the watchdog off. Default 120000.
+   * interrupted and recovered. `0` turns the watchdog off. Default `0`.
    */
   readonly stallTimeoutMs?: number;
   /**
@@ -296,6 +321,45 @@ export type ThinkTurnContext = ThinkHookContext & {
    * passes it on as `abortSignal`).
    */
   readonly signal: AbortSignal;
+  /**
+   * @internal Say that the turn's configuration is done and the model call
+   * starts: the reply's `start` goes out now, ahead of the call's first
+   * chunk. For a host whose own hooks run inside this one (the
+   * harness-backed Think calls it between its `beforeTurn` and
+   * `beforeStep`, where Think's stream has started). `messageMetadata` is
+   * the writer for that `start`, which is not asked again for it.
+   */
+  readonly begin: (
+    messageMetadata?: (options: { readonly part: unknown }) => unknown
+  ) => void;
+  /**
+   * @internal How the model call came about, for a host that names what
+   * admitted the turn (the harness-backed Think's `trigger`): the attempt
+   * (above 1 after a reset or a stall), whether it answers or continues a
+   * reply a cut-off attempt left, what placed it, and whether it came
+   * through the shared chat dispatch (a tab's request or answer).
+   */
+  readonly origin?: {
+    readonly attempt: number;
+    readonly mode: "answer" | "continue";
+    readonly trigger:
+      | "submit-message"
+      | "regenerate-message"
+      | "tool-answer"
+      | "server";
+    readonly web: boolean;
+  };
+  /**
+   * @internal The request body the turn was asked with (a tab's, past its
+   * messages), for a host that hands it to its own `beforeTurn`.
+   */
+  readonly body?: Record<string, unknown>;
+  /**
+   * @internal `messages` as the model request would carry them: converted,
+   * with older tool results cut as the harness cuts them. For a host whose
+   * own `beforeTurn` takes model messages.
+   */
+  readonly modelMessages: () => Promise<ModelMessage[]>;
 };
 
 /**
@@ -305,6 +369,12 @@ export type ThinkTurnContext = ThinkHookContext & {
  * @experimental
  */
 export type ThinkTurnConfig = {
+  /**
+   * @internal Extra tools for this model call, merged over the session
+   * tools, for a host that hands its own hook's tools on (the
+   * harness-backed Think's `TurnConfig.tools`).
+   */
+  readonly tools?: ToolSet;
   readonly model?: LanguageModel;
   readonly system?: string;
   /** Replace the model messages the transcript converts to. */
@@ -323,6 +393,20 @@ export type ThinkTurnConfig = {
   readonly callSettings?: ThinkCallSettings;
   /** @internal Whether reasoning reaches the stream; default true. */
   readonly sendReasoning?: boolean;
+  /**
+   * @internal Metadata for the reply from the model's stream parts, as
+   * the AI SDK's `toUIMessageStream({ messageMetadata })` takes it. It is
+   * merged onto the reply's metadata.
+   */
+  readonly messageMetadata?: (options: {
+    readonly part: { readonly type: string };
+  }) => Record<string, unknown> | undefined;
+  /**
+   * @internal The AI SDK's structured output spec (`Output.object(...)`),
+   * passed to `streamText`. The last model call's parsed output is the
+   * operation's `output`; one that does not parse fails the operation.
+   */
+  readonly output?: unknown;
 };
 
 /**
@@ -338,7 +422,9 @@ export type ThinkCallSettings = Pick<
   | "stopSequences"
   | "seed"
   | "maxRetries"
+  | "timeout"
   | "headers"
+  | "experimental_telemetry"
   | "experimental_transform"
   | "experimental_repairToolCall"
 >;
@@ -350,6 +436,12 @@ export type ThinkToolCallContext = ThinkHookContext & {
   readonly input: unknown;
   /** Runs of this call so far, counting this one. */
   readonly attempt: number;
+  /** @internal The model call that made it, counted from the turn's first. */
+  readonly step?: number;
+  /** @internal The messages the tool's `execute` is given. */
+  readonly messages?: readonly ModelMessage[];
+  /** @internal Aborted when the turn is stopped. */
+  readonly signal?: AbortSignal;
 };
 
 /**
@@ -373,7 +465,15 @@ export type ThinkToolCallDecision =
 export type ThinkToolCallResultContext = ThinkToolCallContext &
   (
     | { readonly ok: true; readonly output: unknown }
-    | { readonly ok: false; readonly errorText: string }
+    | {
+        readonly ok: false;
+        readonly errorText: string;
+        /**
+         * @internal What `execute` threw, in the isolate that ran it. The
+         * stored outcome is `errorText`.
+         */
+        readonly error?: unknown;
+      }
   );
 
 /** Context for `onStepFinish`. @experimental */
@@ -384,6 +484,8 @@ export type ThinkStepFinishContext = ThinkHookContext & {
   readonly finishReason: string | undefined;
   /** @internal The model call's token usage, when the provider gave it. */
   readonly usage?: LanguageModelUsage;
+  /** @internal The AI SDK's own record of the model call's one step. */
+  readonly record?: unknown;
 };
 
 /** Context for `onChunk`. @experimental */
@@ -395,6 +497,17 @@ export type ThinkChunkContext = ThinkHookContext & {
 export type ThinkTurnEndContext = ThinkOperationResult & {
   /** The assistant message the operation wrote, as persisted. */
   readonly message?: UIMessage;
+  /**
+   * @internal The tab whose request or tool answer the operation ran for
+   * (its run's `chat` metadata), when the shared chat dispatch started it.
+   */
+  readonly origin?: ChatOrigin;
+  /**
+   * @internal Whether the operation's last model call continued a reply,
+   * as `beforeTurn` was told. From the stored result, so a report made
+   * again after a reset says the same.
+   */
+  readonly continuation?: boolean;
 };
 
 /**
@@ -421,6 +534,12 @@ export type ThinkRecoveryContext = ThinkHookContext & {
    * @internal For Think's `onChatRecovery`.
    */
   readonly recoveryData?: unknown;
+  /**
+   * @internal The interrupted turn's request body and the client tools it
+   * ran with, for the same hook (`lastBody`, `lastClientTools`).
+   */
+  readonly body?: Record<string, unknown>;
+  readonly clientTools?: readonly ClientToolSchema[];
 };
 
 /**
@@ -465,6 +584,55 @@ export type ThinkHarnessHooks = {
   ) => void | Promise<void>;
   /** For each UI chunk the model streams. */
   readonly onChunk?: (context: ThinkChunkContext) => void;
+  /**
+   * @internal The reply as it is stored, for a host that keeps some of its
+   * parts out of the transcript. A reply left with no parts is not stored.
+   */
+  readonly storedReply?: (message: UIMessage) => UIMessage;
+  /**
+   * @internal Metadata for the reply's finish, asked once as the turn's
+   * stream ends (an answer, or a wait for a client or an approval).
+   */
+  readonly finishMetadata?: (context: {
+    readonly session: ThinkSessionId;
+    readonly operationId: string;
+  }) =>
+    | Record<string, unknown>
+    | undefined
+    | Promise<Record<string, unknown> | undefined>;
+  /**
+   * @internal The turn's model loop ended, with an answer or waiting for a
+   * client (an approval, a client tool). Throw to fail the operation with
+   * the error's message instead.
+   */
+  readonly beforeTurnEnd?: (context: {
+    readonly session: ThinkSessionId;
+    readonly operationId: string;
+    readonly message?: UIMessage;
+  }) => void | Promise<void>;
+  /**
+   * @internal A model call overflowed the context window. Return whether
+   * room was made, so the call is tried again; without this hook the
+   * harness compacts the session and tries again.
+   */
+  readonly onContextOverflow?: (context: {
+    readonly session: ThinkSessionId;
+    readonly operationId: string;
+    /** Aborts when the operation is stopped. */
+    readonly signal: AbortSignal;
+  }) => Promise<boolean>;
+  /**
+   * @internal What the tabs are told of a model call that failed for good,
+   * in place of the error's own message. Return the text.
+   */
+  readonly errorText?: (
+    error: unknown,
+    context: {
+      readonly session: ThinkSessionId;
+      readonly operationId: string;
+      readonly requestId: string;
+    }
+  ) => string;
   /** After an operation settles. */
   readonly onTurnEnd?: (context: ThinkTurnEndContext) => void | Promise<void>;
   /** Observe a model call's error, before it is classified. */
@@ -472,8 +640,16 @@ export type ThinkHarnessHooks = {
     error: unknown,
     context: ThinkHookContext
   ) => void | Promise<void>;
-  /** Classify a model call's error. Default: everything is `fail`. */
-  readonly classifyError?: (error: unknown) => ThinkErrorClass;
+  /**
+   * Classify a model call's error. Default: a rate limit (429), a
+   * provider's transient failure (408, 5xx, overloaded) and a platform
+   * transient are `retry`; everything else is `fail`.
+   */
+  readonly classifyError?: (
+    error: unknown,
+    /** @internal The model call's operation, for a host that stops it. */
+    context?: { readonly session: ThinkSessionId; readonly operationId: string }
+  ) => ThinkErrorClass;
   /**
    * Decide what to do with an interrupted model call. Default: `continue`
    * while within `recovery.maxAttempts`.
@@ -497,6 +673,47 @@ export type PerSession<T> =
   | T
   | ((context: ThinkSessionContext) => T | Promise<T>);
 
+/** What a `ThinkHarnessOptions.tracing` read gives. */
+export interface ThinkTracing {
+  /** The agent's name on the spans (`gen_ai.agent.name`). */
+  readonly agentName?: string;
+  /** The agent instance (`gen_ai.agent.id`). */
+  readonly agentId?: string;
+  /** The conversation (`gen_ai.conversation.id`). */
+  readonly conversationId?: string;
+  /** The turn the call belongs to: the `cloudflare.agents.turn.*` attributes. */
+  readonly turn?: {
+    readonly requestId: string;
+    readonly trigger: string;
+    readonly admission: string;
+    readonly channel?: string;
+    readonly continuation?: boolean;
+    readonly generation?: number;
+  };
+  /** Other attributes every span of the call carries. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  /**
+   * Content recording policy from the host's tracing config. `messages`,
+   * `tools` and `toolCalls` may be booleans or functions asked each time a
+   * span records.
+   */
+  readonly recording?: TracingContent;
+  /**
+   * Store model input and output on `chat` spans. Default: false. A boolean
+   * is the legacy fallback when `recording` does not set `messages` or
+   * `content`.
+   */
+  readonly storeMessages?: boolean;
+  /**
+   * Store tool input and output on `execute_tool` spans. Default: false. A
+   * boolean is the legacy fallback when `recording` does not set `toolCalls`
+   * or `content`.
+   */
+  readonly storeTools?: boolean;
+  /** @internal GenAI operations only. Defaults to native Workers tracing. */
+  readonly tracer?: AgentTracer;
+}
+
 /** `ThinkHarness`'s options. @experimental */
 export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
   /**
@@ -514,6 +731,75 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    * @internal The harness-backed Think passes its `truncationStep`.
    */
   readonly truncationStep?: PerSession<number | undefined>;
+  /**
+   * A stored message as the model is sent it, when that differs from how it
+   * is stored. The transcript is not changed.
+   *
+   * @internal The harness-backed Think sends its execution-outcome notes,
+   * stored as system messages, as user context.
+   */
+  readonly providerMessage?: (message: UIMessage) => UIMessage;
+  /**
+   * @internal Server-owned metadata the host stamps on the user messages
+   * an operation brings, written with them when they are placed (the
+   * harness-backed Think's channel for a browser's request). Without it a
+   * host that stamps afterwards writes the message twice, and the second
+   * write lands after the turn read its window.
+   */
+  readonly questionMetadata?: (
+    operationId: string
+  ) => Record<string, unknown> | undefined;
+  /**
+   * @internal The most bytes of transcript a turn reads and its tabs are
+   * sent with it: the newest messages that fit. The harness-backed Think's
+   * `hydrationByteBudget`, read when a turn starts.
+   */
+  readonly hydrationByteBudget?: () => number;
+  /**
+   * @internal What the host says of a tool call that is asked for approval:
+   * kept on the stored call (`approval.descriptor`) and sent with the
+   * approval request (`approvalDescriptor`), for an approval UI to show.
+   */
+  readonly approvalDescriptor?: (toolCallId: string) => unknown;
+  /**
+   * How this harness's model calls and tool runs are traced. Read at each
+   * model call. With Workers tracing enabled a call is a `chat {model}`
+   * span and each tool run an `execute_tool {tool}` span; this names the
+   * agent on them and says whether their payloads are stored.
+   */
+  readonly tracing?: (call?: {
+    readonly session: ThinkSessionId;
+    readonly operationId: string;
+    /** Whether the turn continues a reply stored before it began. */
+    readonly continuation: boolean;
+    /** @internal Identifies submissions and tool-answer continuations. */
+    readonly origin?: "submission" | "tool-answer";
+  }) => ThinkTracing;
+  /**
+   * The ids of the replies a tab's request sent, when the host still holds
+   * them. A reply among them that is stored as sent is the tab's copy of
+   * that row, so another reply of the request is not taken for it.
+   *
+   * @internal The harness-backed Think reads them from the tab's frame.
+   */
+  readonly repliesSentWith?: (
+    operationId: string
+  ) => ReadonlySet<string> | undefined;
+  /**
+   * Settle a tool call an interruption left without a result, before the
+   * next model call. `repaired` is the harness's own answer: the call as it
+   * was for a tool safe to run again, an errored result otherwise. What is
+   * returned takes the call's place. Unset, the harness's answer stands.
+   *
+   * @internal The harness-backed Think passes its protected
+   * `repairInterruptedToolPart`.
+   */
+  readonly repairInterruptedToolPart?: (
+    part: UIMessage["parts"][number],
+    repaired: UIMessage["parts"][number],
+    /** The names of the tools the session's client runs. */
+    clientToolNames: ReadonlySet<string>
+  ) => UIMessage["parts"][number];
   /**
    * Server tools, which the harness runs itself, one durable call at a
    * time, and tools without `execute`, which a client runs. A server tool
@@ -563,7 +849,7 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    */
   readonly tasks?: Tasks;
   /**
-   * @internal Shipped extensions the host installs, in order, ahead of the
+   * @experimental Shipped extensions to install, in order, ahead of the
    * harness's own (the context's tools, then these options), or after them
    * when marked `after`. A later extension's tool of the same name replaces
    * an earlier one's in place.

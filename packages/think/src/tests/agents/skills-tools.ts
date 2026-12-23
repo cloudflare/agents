@@ -6,6 +6,7 @@
 import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
 import { streamText, type LanguageModel } from "ai";
 import { loadSkillCatalog } from "agents/skills";
+import type { SkillScriptRunner } from "agents/skills";
 import { createSkillTools } from "agents/skills/tools/ai-sdk";
 import { Think } from "../../think";
 import * as skills from "../../skills";
@@ -71,6 +72,26 @@ export class ThinkSkillsToolsTestAgent extends Think {
 
   override getSkills() {
     return [skills.workspace(this.workspace)];
+  }
+
+  #scriptRunner: SkillScriptRunner | null = null;
+
+  override getSkillScriptRunner(): SkillScriptRunner | null {
+    return this.#scriptRunner;
+  }
+
+  /** From now on this agent returns a script runner (one that runs nothing). */
+  async useSkillScriptRunnerForTest(): Promise<void> {
+    this.#scriptRunner = {
+      async run() {
+        return null;
+      }
+    };
+  }
+
+  /** The names of the tools the last turn sent the model. */
+  async lastTurnToolNames(): Promise<string[]> {
+    return (this.#requests.at(-1) ?? []).map((tool) => tool.name ?? "");
   }
 
   /** Think's default getSystemPrompt(), which this agent keeps. */
