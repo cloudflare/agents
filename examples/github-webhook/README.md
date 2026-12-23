@@ -94,9 +94,9 @@ Browser ← WebSocket ← Agent broadcasts state updates ←─────┘
      secret,
      { name: "HMAC", hash: "SHA-256" },
      false,
-     ["sign"]
+     ["verify"]
    );
-   const signature = await crypto.subtle.sign("HMAC", key, payload);
+   const valid = await crypto.subtle.verify("HMAC", key, signature, payload);
    ```
 
 3. **Event Storage in SQLite**
