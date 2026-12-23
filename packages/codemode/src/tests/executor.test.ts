@@ -115,6 +115,22 @@ describe("DynamicWorkerExecutor", () => {
     }
   });
 
+  it("should return a string error and logs when an error's message is not a string", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const cases = [
+      ["42", "Error: 42"],
+      ['Symbol("s")', "Unserializable error thrown"]
+    ];
+    for (const [message, error] of cases) {
+      const result = await executor.execute(
+        `async () => { console.log("seen"); const e = new Error("m"); e.message = ${message}; throw e; }`,
+        [codemodeProvider({})]
+      );
+      expect(result.error).toBe(error);
+      expect(result.logs).toEqual(["seen"]);
+    }
+  });
+
   it("should report an error thrown with an empty message", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
     const failed = await executor.execute(
