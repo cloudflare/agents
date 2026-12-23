@@ -19,11 +19,14 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
-      // Set in .env for local development (see .env.example).
-      OPENAI_API_KEY: bindings.secret(),
       TicTacToe: bindings.durableObject({
         worker,
         exportName: "TicTacToe"
+      }),
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
       })
     }
   }
