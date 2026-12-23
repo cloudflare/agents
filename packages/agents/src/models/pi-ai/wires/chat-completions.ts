@@ -562,7 +562,10 @@ function defaultMaxTokens(request: WireRequest): number | undefined {
   const { model, context } = request;
   if (!request.simple || model.api !== CLOUDFLARE_AI_API) return undefined;
   if (quirksFor(model.id).uncappedOutput !== "256") return undefined;
-  return clampMaxTokensToContext(model, context, model.maxTokens);
+  const cap = clampMaxTokensToContext(model, context, model.maxTokens);
+  // Near a full window the fitted cap falls below the 256 tokens the model
+  // writes without one, so sending it would only shorten the reply.
+  return cap < Math.min(256, model.maxTokens) ? undefined : cap;
 }
 
 /** Streams a chat-completions request and maps it onto pi-ai events. */

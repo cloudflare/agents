@@ -149,21 +149,31 @@ describe("pi-ai: Workers AI chat completions", () => {
   describe("without maxTokens", () => {
     async function sentMaxTokens(
       model: string,
-      { prompt = "hi", simple = true, ...options }: SentOptions = {}
+      {
+        prompt = "hi",
+        simple = true,
+        callMaxTokens,
+        ...options
+      }: SentOptions = {}
     ): Promise<unknown> {
       const binding = fakeBinding(() => sseResponse(workersAITextStream()));
       const ai = createAI({ binding: asAi(binding) });
       const target = ai(model as typeof MODEL, options);
       const context = userContext(prompt);
       await collectEvents(
-        simple ? ai.streamSimple(target, context) : ai.stream(target, context)
+        simple
+          ? ai.streamSimple(target, context, { maxTokens: callMaxTokens })
+          : ai.stream(target, context)
       );
       return field(binding.calls[0]?.input, "max_tokens");
     }
     type SentOptions = {
       prompt?: string;
       simple?: boolean;
+      /** The model's own limit. */
       maxTokens?: number;
+      /** The limit set for this one call. */
+      callMaxTokens?: number;
     };
 
     // Workers AI stops these at 256 tokens when a request sets no cap (#2681).
@@ -172,6 +182,25 @@ describe("pi-ai: Workers AI chat completions", () => {
       expect(
         await sentMaxTokens("@cf/openai/gpt-oss-120b", { maxTokens: 2_000 })
       ).toBe(2_000);
+    });
+
+    it("sends the call's own maxTokens instead when it has one", async () => {
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { callMaxTokens: 100 })
+      ).toBe(100);
+    });
+
+    it("sends no cap when the room left is under 256 tokens", async () => {
+      // About 19,850 of the 24,000 tokens, which leaves 54 after pi-ai's 4,096.
+      expect(
+        await sentMaxTokens("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+          prompt: "x".repeat(69_475)
+        })
+      ).toBeUndefined();
+      // A model limit under 256 is still the limit.
+      expect(
+        await sentMaxTokens("@cf/openai/gpt-oss-120b", { maxTokens: 100 })
+      ).toBe(100);
     });
 
     it("leaves room for the input in the context window", async () => {

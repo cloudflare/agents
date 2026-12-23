@@ -323,6 +323,10 @@ providers. That covers the Pi harness, which sets no `maxTokens` for a turn. Eve
 gets no cap and writes up to its own limit. `stream` and `complete` send only the `maxTokens` you
 pass.
 
+pi-ai doesn't list every Workers AI model. One it doesn't list is taken to have a 128,000-token
+context window and to write up to 8,192 tokens. If its real limits are lower, pass them:
+`ai(id, { contextWindow, maxTokens })`.
+
 ### Thinking shapes
 
 On the `openai-completions` wire this package builds one thinking shape: OpenAI's
