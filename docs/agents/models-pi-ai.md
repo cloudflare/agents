@@ -142,6 +142,22 @@ A `dynamic/<route>` id runs on `env.AI.run` with the Workers AI wire, under the 
 route was created on. It answers in the chat-completions shape whichever model the route
 picked, and takes the same metadata defaults and overrides as a Workers AI id.
 
+If **every target** of a route is Workers AI, opt in per model with `workersAI: true`:
+
+```ts
+const model = ai("dynamic/query-rewrite", {
+  workersAI: true,
+  reasoningEffort: null
+});
+```
+
+This applies the generic Workers AI request profile, so `chatTemplateKwargs` is sent and
+`reasoningEffort: null` becomes `chat_template_kwargs: { enable_thinking: false }`. The
+underlying model must support turning thinking off; the route name does not reveal
+model-family-specific quirks. Do not enable it for mixed-provider routes. It is ignored on
+other ids and is not inherited by fallback legs; pass `ai("dynamic/backup", { workersAI: true })`
+as the leg to opt one in. Without it, a route keeps the strict OpenAI behaviour.
+
 ## Running a model
 
 The instance carries pi-ai's four entry points, so nothing global is registered:

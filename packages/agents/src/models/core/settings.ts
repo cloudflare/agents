@@ -141,6 +141,13 @@ export interface ModelOptions<
    * `{ enable_thinking: false }`.
    */
   chatTemplateKwargs?: Record<string, unknown>;
+  /**
+   * Per-model opt-in for a dynamic route whose targets are all Workers AI.
+   * Applies the generic Workers AI request profile, including chat templates
+   * and `reasoningEffort: null`. Ignored for other model ids. Not a per-call
+   * option, and not inherited by fallback legs.
+   */
+  workersAI?: boolean;
 }
 
 /** A gateway config with the id filled in. */

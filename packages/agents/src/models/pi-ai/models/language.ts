@@ -88,6 +88,8 @@ function dispatchOne(
  * registry — and inheriting them bills the leg's answer at the primary's
  * prices. The leg's own `fallback` is dropped for the same reason `ai()`
  * expands a chain once: a leg is already part of one.
+ * `workersAI` asserts something about one route's targets, so it stays with
+ * the model it was written on.
  */
 function legOptions(
   options: PiModelOptions | undefined
@@ -101,6 +103,7 @@ function legOptions(
     maxTokens: _maxTokens,
     reasoning: _reasoning,
     input: _input,
+    workersAI: _workersAI,
     ...rest
   } = options;
   return rest;

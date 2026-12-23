@@ -110,6 +110,87 @@ describe("pi-ai: Workers AI chat completions", () => {
     expect(message.stopReason).toBe("stop");
   });
 
+  it("opts a dynamic route in to Workers AI reasoning controls", async () => {
+    const binding = fakeBinding(() => sseResponse(workersAITextStream()));
+    const ai = createAI({ binding: asAi(binding) });
+    const { message } = await collectEvents(
+      ai.stream(
+        ai("dynamic/support", { workersAI: true, reasoningEffort: null }),
+        userContext("hi")
+      )
+    );
+
+    expect(binding.calls[0]?.input).toMatchObject({
+      chat_template_kwargs: { enable_thinking: false }
+    });
+    expect(binding.calls[0]?.input).not.toHaveProperty("reasoning_effort");
+    expect(
+      message.diagnostics?.find((d) => d.type === "cloudflare-compat")
+    ).toBeUndefined();
+  });
+
+  it("keeps a dynamic route strict without the per-model opt-in", async () => {
+    const binding = fakeBinding(() => sseResponse(workersAITextStream()));
+    const ai = createAI({ binding: asAi(binding) });
+    for (const workersAI of [undefined, false]) {
+      const { message } = await collectEvents(
+        ai.stream(
+          ai("dynamic/support", { workersAI, reasoningEffort: null }),
+          userContext("hi")
+        )
+      );
+      expect(binding.calls.at(-1)?.input).not.toHaveProperty(
+        "chat_template_kwargs"
+      );
+      const warnings = (
+        message.diagnostics?.find((d) => d.type === "cloudflare-compat")
+          ?.details as { warnings: { feature: string }[] } | undefined
+      )?.warnings;
+      expect(warnings?.map((warning) => warning.feature)).toContain(
+        "reasoning-off"
+      );
+    }
+  });
+
+  it("keeps a route opt-in local to its fallback leg", async () => {
+    const binding = fakeBinding((call) =>
+      call.kind === "run" && call.model === "dynamic/support"
+        ? jsonResponse(billingError(), { status: 402 })
+        : sseResponse(workersAITextStream())
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    for (const fallback of [
+      // A string leg inherits `reasoningEffort` from the chain, not `workersAI`.
+      "dynamic/backup",
+      ai("dynamic/backup", { reasoningEffort: null, workersAI: true })
+    ]) {
+      await collectEvents(
+        ai.stream(
+          ai("dynamic/support", {
+            fallback: [fallback],
+            reasoningEffort: null,
+            workersAI: true
+          }),
+          userContext("hi")
+        )
+      );
+      expect(binding.calls.at(-2)?.input).toHaveProperty(
+        "chat_template_kwargs.enable_thinking",
+        false
+      );
+      if (typeof fallback === "string") {
+        expect(binding.calls.at(-1)?.input).not.toHaveProperty(
+          "chat_template_kwargs"
+        );
+      } else {
+        expect(binding.calls.at(-1)?.input).toHaveProperty(
+          "chat_template_kwargs.enable_thinking",
+          false
+        );
+      }
+    }
+  });
+
   it("reads OpenAI chunks that carry usage: null until the last one", async () => {
     // A dynamic route served by an OpenAI model streams OpenAI's own chunks:
     // `usage` is `null` on every chunk but the final one (live capture).

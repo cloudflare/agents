@@ -39,7 +39,7 @@ import {
 } from "../../core/chat-completions";
 import { sseDataStream } from "../../core/sse";
 import type { Transport } from "../../core/transport";
-import { CLOUDFLARE_AI_API, wireModelId } from "../catalog";
+import { CLOUDFLARE_AI_API, optionsOf, wireModelId } from "../catalog";
 import { assertOk, failStream } from "../errors";
 import {
   type OpenAIUsage,
@@ -626,7 +626,9 @@ export function streamCompletions(
       if (sampling !== undefined) Object.assign(strict, sampling);
 
       const prepared = workersAI
-        ? prepareChatCompletionsRequest(strict, model.id)
+        ? prepareChatCompletionsRequest(strict, model.id, {
+            workersAI: optionsOf(model)?.workersAI
+          })
         : { body: strict, warnings: [] };
       recordWarnings(output, [...ignored, ...prepared.warnings]);
       const overridden = await options.onPayload?.(prepared.body, model);
