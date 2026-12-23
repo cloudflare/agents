@@ -1337,6 +1337,69 @@ describe("Think — error handling", () => {
     expect(responses[0].message.parts.length).toBeGreaterThan(0);
   }, 60_000);
 
+  it("hands onChatResponse the stored partial reply of a turn a tab stopped while a server tool ran", async () => {
+    const room = `stop-response-tool-${crypto.randomUUID()}`;
+    const agent = (await getAgentByName(
+      env.ThinkTestAgent,
+      room
+    )) as unknown as {
+      callToolThatHangsForTest(): Promise<void>;
+      slowToolRunsForTest(): Promise<number>;
+      stableWithinForTest(timeout: number): Promise<boolean>;
+      getMessages(): Promise<UIMessage[]>;
+      getResponseMessagesForTest(): Promise<
+        Array<{ status: string; message: UIMessage }>
+      >;
+    };
+    await agent.callToolThatHangsForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-stop-tool",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-stop-tool",
+                role: "user",
+                parts: [{ type: "text", text: "run the slow tool" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(
+      async () => expect(await agent.slowToolRunsForTest()).toBe(1),
+      { timeout: 10_000, interval: 20 }
+    );
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_chat_request_cancel",
+        id: "req-stop-tool"
+      })
+    );
+    await vi.waitFor(
+      async () => expect(await agent.stableWithinForTest(1_000)).toBe(true),
+      {
+        timeout: 15_000,
+        interval: 100
+      }
+    );
+    ws.close();
+    const stored = ((await agent.getMessages()) as UIMessage[]).at(-1)!;
+    expect(stored.role).toBe("assistant");
+    expect(stored.parts.some((part) => part.type === "tool-slowTool")).toBe(
+      true
+    );
+    const responses = await agent.getResponseMessagesForTest();
+    expect(responses.map((r) => r.status)).toEqual(["aborted"]);
+    expect(responses[0].message.id).toBe(stored.id);
+    expect(responses[0].message.parts).toEqual(stored.parts);
+  }, 60_000);
+
   // #2704: transport EOF is not the model's finish.
   it("recovers a tab's turn whose model stream closed with no finish, and settles it completed once", async () => {
     const room = `cut-stream-${crypto.randomUUID()}`;
