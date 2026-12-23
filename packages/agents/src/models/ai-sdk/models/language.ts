@@ -306,13 +306,13 @@ export class CloudflareLanguageModel implements LanguageModelV4 {
     return this.#withFallback(
       call,
       (model) => model.doGenerate(legOptions),
-      async (modelId) => {
+      async (modelId, primary) => {
         const request = buildRequest(
           modelId,
           options,
           resolved,
           false,
-          modelId === this.modelId ? this.#options?.workersAI : undefined
+          primary ? this.#options?.workersAI : undefined
         );
         const response = await this.#send(modelId, request, options, resolved);
         const raw = await this.#readBody(modelId, request, response);
@@ -349,13 +349,13 @@ export class CloudflareLanguageModel implements LanguageModelV4 {
     return this.#withFallback(
       call,
       (model) => model.doStream(legOptions),
-      async (modelId) => {
+      async (modelId, primary) => {
         const request = buildRequest(
           modelId,
           options,
           resolved,
           true,
-          modelId === this.modelId ? this.#options?.workersAI : undefined
+          primary ? this.#options?.workersAI : undefined
         );
         const response = await this.#send(modelId, request, options, resolved);
         const providerMetadata = cloudflareMetadata(
@@ -459,7 +459,7 @@ export class CloudflareLanguageModel implements LanguageModelV4 {
   #withFallback<T>(
     call: ModelOptions | undefined,
     runLeg: (model: LanguageModelV4) => PromiseLike<T>,
-    runSelf: (modelId: string) => Promise<T>,
+    runSelf: (modelId: string, primary: boolean) => Promise<T>,
     mode: "generate" | "stream" = "generate"
   ): Promise<T> {
     const legs: FallbackLeg[] = fallbackLegs(this.#options, call);
@@ -471,14 +471,17 @@ export class CloudflareLanguageModel implements LanguageModelV4 {
           ) as Promise<T>)
         : withFallbackLegs(attempts, this.#config.transport.url);
     return chain([
-      { model: this.modelId, run: () => runSelf(this.modelId) },
+      { model: this.modelId, run: () => runSelf(this.modelId, true) },
       ...legs.map((leg) =>
         typeof leg === "string"
           ? // Belt and braces: `ai()` and the per-call bag both gate their
             // legs, and a vendor id must never reach `env.AI.run`. Checked
             // as the chain is built, so the throw is not swallowed as one
             // more failed leg.
-            { model: requireLanguageModelId(leg), run: () => runSelf(leg) }
+            {
+              model: requireLanguageModelId(leg),
+              run: () => runSelf(leg, false)
+            }
           : { model: leg.modelId, run: () => runLeg(leg) }
       )
     ]);

@@ -215,6 +215,39 @@ describe("AI Gateway dynamic routes", () => {
     }
   });
 
+  it.each([false, true])(
+    "does not pass the opt-in to a same-route fallback id (stream=%s)",
+    async (stream) => {
+      let calls = 0;
+      const binding = fakeBinding(() =>
+        calls++ === 0
+          ? jsonResponse(
+              { errors: [{ code: 1, message: "nope" }] },
+              { status: 500 }
+            )
+          : stream
+            ? sseResponse(routeStream)
+            : jsonResponse(routeBody)
+      );
+      const ai = createAI({ binding: asAi(binding) });
+      const model = ai(ROUTE, {
+        workersAI: true,
+        reasoningEffort: null,
+        fallback: [ROUTE]
+      });
+      const result = stream
+        ? await model.doStream(callOptions())
+        : await model.doGenerate(callOptions());
+      if ("stream" in result) await collect(result.stream);
+      expect(binding.calls).toHaveLength(2);
+      expect(binding.calls[0].input).toHaveProperty(
+        "chat_template_kwargs.enable_thinking",
+        false
+      );
+      expect(binding.calls[1].input).not.toHaveProperty("chat_template_kwargs");
+    }
+  );
+
   it("works through generateText", async () => {
     const binding = fakeBinding(() => jsonResponse(routeBody));
     const ai = createAI({ binding: asAi(binding) });
