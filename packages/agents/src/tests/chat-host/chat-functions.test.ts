@@ -153,11 +153,14 @@ describe("chat functions over a minimal host", () => {
       await instance.lifecycle.start();
       const sent: Array<Record<string, unknown>> = [];
       instance.tabs.push(recordingTab("tab-save", sent));
-      // The store of the finished reply fails.
+      // The store of the finished reply fails. The hook also sees the
+      // incoming question, which is stored as usual.
       const hooks = instance.host.hooks as {
         sanitizeForPersistence?: (message: unknown) => never;
       };
-      hooks.sanitizeForPersistence = () => {
+      hooks.sanitizeForPersistence = (message: unknown) => {
+        if ((message as { role?: string }).role !== "assistant")
+          return message as never;
         throw new Error("disk full");
       };
       const done = instance.nextResult();
@@ -179,6 +182,42 @@ describe("chat functions over a minimal host", () => {
       // The question stays; no reply was stored.
       const history = await instance.sessions.session("s1").getHistory();
       expect(history.map((m) => m.role)).toEqual(["user"]);
+    });
+  });
+
+  it("a question whose sanitize hook throws ends its request as an error, and the tab is told", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-question", sent));
+      const hooks = instance.host.hooks as {
+        sanitizeForPersistence?: (message: unknown) => never;
+      };
+      hooks.sanitizeForPersistence = (message: unknown) => {
+        if ((message as { role?: string }).role !== "user")
+          return message as never;
+        throw new Error("cannot sanitize");
+      };
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      expect(await done).toMatchObject({
+        requestId: "r1",
+        status: "error",
+        error: "cannot sanitize"
+      });
+      delete hooks.sanitizeForPersistence;
+      expect(sent.filter((frame) => frame.done === true)).toMatchObject([
+        { id: "r1", error: true, outcome: "error", body: "cannot sanitize" }
+      ]);
+      // Neither the unsanitized question nor a reply was stored.
+      const history = await instance.sessions.session("s1").getHistory();
+      expect(history).toEqual([]);
     });
   });
 
