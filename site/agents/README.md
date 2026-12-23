@@ -18,17 +18,13 @@ Then run the development server:
 npm start
 ```
 
-Open [http://localhost:4321](http://localhost:4321) with your browser to see the result.
+Open [http://localhost:4321](http://localhost:4321) with your browser to see the result. The [MCP server](#agents-mcp-server) runs with it, at `/mcp`.
 
 ## Cloudflare Deployment
 
-The site is built with Astro and deployed to Cloudflare Workers:
+The site is built with Astro and deployed to Cloudflare Workers. This builds and deploys it:
 
 ```bash
-# Build the site
-npm run build
-
-# Deploy to Cloudflare
 npm run deploy
 ```
 
@@ -81,7 +77,7 @@ It pulls the docs from Github, chunks them with a recursive chunker, and indexes
 
 ### Ratelimiting
 
-To avoid ratelimiting by GitHub, you can set the `GITHUB_TOKEN` environment variable with `wrangler secret put GITHUB_TOKEN`
+To avoid ratelimiting by GitHub, you can set the `GITHUB_TOKEN` secret with `npx cf workers secrets update GITHUB_TOKEN --worker agents-site`. For local development, copy `src/.env_example` to `.env`.
 
 ## Development
 
@@ -89,7 +85,7 @@ To run this server locally, you can use the following command:
 
 ```bash
 npm install
-npm run dev
+npm start
 ```
 
 You can test this server with the MCP Inspector.

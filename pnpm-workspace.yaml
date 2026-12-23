@@ -57,3 +57,9 @@ minimumReleaseAgeExclude:
   - "@opentui/*"
 overrides:
   "@earendil-works/pi-agent-core>@earendil-works/pi-ai": "~1.11.0"
+packageExtensions:
+  # Its types import shiki, which it doesn't list. Without this they get
+  # whichever shiki pnpm hoists, and with 4.6 the examples fail to typecheck.
+  streamdown@2.5.0:
+    dependencies:
+      shiki: ^3.19.0
