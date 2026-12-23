@@ -1254,6 +1254,16 @@ export class PiNoDefaultsTestObject extends DurableObject<Cloudflare.Env> {
   async alarmTime(): Promise<number | null> {
     return this.ctx.storage.getAlarm();
   }
+
+  /** The harness's pending Lifecycle jobs: its wake, until that has run. */
+  wakeJobs(): string[] {
+    return this.ctx.storage.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM cf_agents_jobs WHERE capability = 'pi-harness'"
+      )
+      .toArray()
+      .map((row) => row.id);
+  }
 }
 
 /** A bare object whose SQLite database the storage conformance suite uses. */
