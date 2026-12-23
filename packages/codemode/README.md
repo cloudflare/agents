@@ -476,7 +476,7 @@ Connector calls go via **Workers RPC** directly to the host-side connector bindi
 3. Code is normalized via AST parsing (acorn) and sent to the executor
 4. `DynamicWorkerExecutor` spins up an isolated Worker via `WorkerLoader`, with one `ToolDispatcher` per namespace
 5. Inside the sandbox, a `Proxy` per namespace intercepts calls and routes them back via Workers RPC
-6. Console output is captured and returned alongside the result
+6. Console output is captured and returned alongside the result. The returned result and logs are capped at about 6,000 tokens (24,000 characters), with a `--- TRUNCATED ---` marker where content was cut. When the code throws, the error message and console output share the same cap
 
 ### Network isolation
 
