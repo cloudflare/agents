@@ -25,13 +25,18 @@ export async function runCode({
   );
 
   if (executeResult.error) {
+    // The error and the console output share one budget. The error gets at most
+    // half, so a huge one (a thrown response body) leaves room for the logs.
+    const error = truncateResponse(executeResult.error, {
+      maxChars: MAX_MODEL_OUTPUT_CHARS / 2
+    });
     const logCtx = executeResult.logs?.length
       ? `\n\nConsole output:\n${truncateResponse(
           executeResult.logs.join("\n"),
-          { maxChars: MAX_MODEL_OUTPUT_CHARS }
+          { maxChars: MAX_MODEL_OUTPUT_CHARS - error.length }
         )}`
       : "";
-    throw new Error(`Code execution failed: ${executeResult.error}${logCtx}`);
+    throw new Error(`Code execution failed: ${error}${logCtx}`);
   }
 
   return executeResult.logs?.length

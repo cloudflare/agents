@@ -589,6 +589,34 @@ describe("createCodeTool output cap", () => {
     expect((err as Error).message.length).toBeLessThan(25_000);
     expect((err as Error).message).toContain("--- TRUNCATED ---");
   });
+
+  it("truncates a huge error and keeps the console output", async () => {
+    const { executor } = createMockExecutor({
+      result: undefined,
+      error: "E".repeat(200_000),
+      logs: ["seen", "A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const err = await Promise.resolve(
+      t.execute?.(
+        { code: "async () => 1" },
+        {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+      )
+    ).catch((e: Error) => e);
+    const { message } = err as Error;
+    expect(message.length).toBeLessThan(25_000);
+    expect(message).toMatch(/^Code execution failed: E+\n\n--- TRUNCATED ---/);
+    expect(message).toContain("Console output:\nseen\nA");
+  });
 });
 
 describe("createCodeTool output cap with no return value", () => {
