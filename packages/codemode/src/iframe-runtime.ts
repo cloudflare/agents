@@ -114,6 +114,17 @@ function iframeSandboxRuntimeMain(): void {
     );
   }
 
+  // Sandbox code can throw anything, including values that cannot be
+  // converted to a string. The conversion must not throw, or no result is
+  // posted and the host waits out its timeout.
+  function errorText(err: unknown): string {
+    try {
+      return err instanceof Error ? err.message || String(err) : String(err);
+    } catch {
+      return "Unserializable error thrown";
+    }
+  }
+
   function executeCode(
     nonce: string,
     code: string,
@@ -135,13 +146,13 @@ function iframeSandboxRuntimeMain(): void {
         .then((result: unknown) => {
           post({ type: "execution-result", nonce, result: { result, logs } });
         })
-        .catch((err: Error) => {
+        .catch((err: unknown) => {
           post({
             type: "execution-result",
             nonce,
             result: {
               result: undefined,
-              error: err.message || String(err),
+              error: errorText(err),
               logs
             }
           });
@@ -152,7 +163,7 @@ function iframeSandboxRuntimeMain(): void {
         nonce,
         result: {
           result: undefined,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorText(err),
           logs
         }
       });

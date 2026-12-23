@@ -197,6 +197,34 @@ describe("IframeSandboxExecutor", () => {
     expect(result.result).toBeUndefined();
   });
 
+  it("should return error and logs when the thrown value cannot be read as an Error", async () => {
+    // A short timeout: a conversion that throws posts no result, and the
+    // run would otherwise end as a timeout.
+    const executor = new IframeSandboxExecutor({ timeout: 5000 });
+    const cases: Array<[string, string]> = [
+      ["throw null", "null"],
+      ["throw undefined", "undefined"],
+      ["await Promise.reject()", "undefined"],
+      ["throw Object.create(null)", "Unserializable error thrown"],
+      [
+        'throw { toString() { throw new Error("no string"); } }',
+        "Unserializable error thrown"
+      ],
+      [
+        'const e = new Error("m"); Object.defineProperty(e, "message", { get() { throw new Error("no message"); } }); throw e',
+        "Unserializable error thrown"
+      ]
+    ];
+    for (const [body, error] of cases) {
+      const result = await executor.execute(
+        `async () => { console.log("seen"); ${body}; }`,
+        [codemodeProvider({})]
+      );
+      expect(result.error, body).toBe(error);
+      expect(result.logs, body).toEqual(["seen"]);
+    }
+  });
+
   it("should enforce timeout for long-running code", async () => {
     const executor = new IframeSandboxExecutor({ timeout: 500 });
     const result = await executor.execute(
