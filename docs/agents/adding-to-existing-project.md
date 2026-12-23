@@ -420,9 +420,12 @@ export default {
 Add the class to `exports` in `cloudflare.config.ts`:
 
 ```typescript
-exports: {
-  YourAgentClass: exports.durableObject({ storage: "sqlite" });
-}
+const worker = defineWorker({
+  // ...
+  exports: {
+    YourAgentClass: exports.durableObject({ storage: "sqlite" })
+  }
+});
 ```
 
 ### WebSocket connection fails

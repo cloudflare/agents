@@ -99,9 +99,12 @@ This is useful when you want environment variable-style naming (`COUNTER_DO`) bu
 `exports` tells Cloudflare how to set up storage for your Durable Objects:
 
 ```typescript
-exports: {
-  MyAgent: exports.durableObject({ storage: "sqlite" });
-}
+const worker = defineWorker({
+  // ...
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
 ```
 
 | Entry                                                    | Description                                                 |
@@ -777,9 +780,12 @@ A Durable Object class change cannot be rolled back to a version from before the
 The class isn't in `exports`:
 
 ```typescript
-exports: {
-  MissingClassName: exports.durableObject({ storage: "sqlite" }); // Add it here
-}
+const worker = defineWorker({
+  // ...
+  exports: {
+    MissingClassName: exports.durableObject({ storage: "sqlite" }) // Add it here
+  }
+});
 ```
 
 ### "Cannot find module" in types
