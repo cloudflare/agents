@@ -51,7 +51,7 @@ export interface CreateBrowserToolsOptions {
   /**
    * WorkerLoader binding for sandboxed code execution.
    *
-   * Requires `"worker_loaders": [{ "binding": "LOADER" }]` in wrangler.jsonc.
+   * Requires `LOADER: bindings.workerLoader()` in cloudflare.config.ts.
    */
   loader: WorkerLoader;
 
@@ -59,9 +59,9 @@ export interface CreateBrowserToolsOptions {
    * Browser Rendering binding (Fetcher).
    *
    * This is the primary way to connect — works both locally in
-   * `wrangler dev` and when deployed to Cloudflare Workers.
+   * `cf dev` and when deployed to Cloudflare Workers.
    *
-   * Requires `"browser": { "binding": "BROWSER" }` in wrangler.jsonc.
+   * Requires `BROWSER: bindings.browser()` in cloudflare.config.ts.
    */
   browser?: BrowserBinding;
 
@@ -351,8 +351,8 @@ export type QuickActionToolName =
 export interface CreateQuickActionToolsOptions {
   /**
    * Browser Run binding with Quick Actions support (`env.BROWSER`). Requires a
-   * Worker `compatibility_date` of `2026-03-24`+ and `remote: true` for local
-   * `wrangler dev`.
+   * Worker `compatibilityDate` of `2026-03-24`+ and `dev: { remote: true }`
+   * for local `cf dev`.
    */
   browser: QuickActionBinding;
 

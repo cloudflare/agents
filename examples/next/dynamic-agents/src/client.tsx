@@ -186,7 +186,7 @@ function App() {
               <div className="p-4">
                 <Text size="sm" variant="secondary">
                   No gadgets yet. Each one runs your code in its own facet: its
-                  own isolate, its own SQLite, no wrangler binding.
+                  own isolate, its own SQLite, no config binding.
                 </Text>
               </div>
             ) : (
@@ -334,7 +334,7 @@ function App() {
               <Empty
                 icon={<CubeIcon size={24} />}
                 title="Create or pick a gadget"
-                description="The supervisor stores your code, loads it with Worker Loader, and mounts the exported Sandbox class as a facet — durable, isolated storage for code that has no wrangler binding."
+                description="The supervisor stores your code, loads it with Worker Loader, and mounts the exported Sandbox class as a facet — durable, isolated storage for code that has no config binding."
               />
             </div>
           )}

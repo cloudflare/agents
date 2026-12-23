@@ -538,14 +538,23 @@ class NodeVMExecutor implements Executor {
 
 ## Configuration
 
-### Wrangler bindings
+### Bindings
 
-```jsonc
-// wrangler.jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "compatibility_flags": ["nodejs_compat"]
-}
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    name: "my-worker",
+    entrypoint: "src/index.ts",
+    compatibilityDate: "2026-06-11",
+    compatibilityFlags: ["nodejs_compat"],
+    env: {
+      LOADER: bindings.workerLoader()
+    }
+  }
+});
 ```
 
 ### DynamicWorkerExecutor options

@@ -56,9 +56,14 @@ design: a model this package cannot name exactly is yours to construct.
 
 ## Quick start
 
-```jsonc
-// wrangler.jsonc
-{ "ai": { "binding": "AI" } }
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { AI: bindings.ai() }
+  }
+});
 ```
 
 ```sh

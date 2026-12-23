@@ -156,7 +156,7 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 
 ## Operations
 
-- [Configuration](./configuration.md) - wrangler.jsonc setup, types, secrets, and deployment
+- [Configuration](./configuration.md) - `cloudflare.config.ts` setup, types, secrets, and deployment
 - [Trace your first agent turn](./getting-started-with-tracing.md) - Configure an OTLP binding and find your first trace in the dashboard
 - [Observability](./observability.md) - Monitoring and tracing agent activity
 - [Cross-Domain Authentication](./cross-domain-authentication.md) - Auth across different domains

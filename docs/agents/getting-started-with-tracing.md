@@ -10,16 +10,23 @@ If you already collect traces, see [Migrate to OTLP tracing](./migration-to-otlp
 
 Enable agent tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
 
-Merge these settings into `wrangler.jsonc`. Keep your existing bindings and any other observability settings.
+Merge these settings into your Worker configuration in `cloudflare.config.ts`. Keep your existing bindings and any other observability settings.
 
-```jsonc
-{
-  "otlp": { "binding": "OTLP" },
-  "observability": {
-    "enabled": true,
-    "traces": { "enabled": true }
+```ts
+import { bindings, defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    // ...your existing settings
+    env: {
+      OTLP: bindings.otlp()
+    },
+    observability: {
+      enabled: true,
+      traces: { enabled: true }
+    }
   }
-}
+});
 ```
 
 The binding gives your code an exporter named `env.OTLP`. Enabling Workers traces alone does not send model calls to that view.
@@ -27,7 +34,7 @@ The binding gives your code an exporter named `env.OTLP`. Enabling Workers trace
 Regenerate your Worker types:
 
 ```sh
-npx wrangler types
+npx cf workers types
 ```
 
 ## 2. Choose one integration
@@ -142,7 +149,7 @@ After the request or alarm runs the harness work, call `this.ctx.waitUntil(traci
 Deploy the Worker:
 
 ```sh
-npx wrangler deploy
+npx cf deploy
 ```
 
 Send a message to the deployed agent through your usual client. For example, if your agent has a weather tool, ask it to check the current temperature in London.

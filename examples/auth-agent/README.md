@@ -149,17 +149,18 @@ your production callback URL:
 https://your-domain.example/auth/callback
 ```
 
-Then set the secrets:
+Then, with that app's client ID and secret in `.env`, deploy. The first deploy
+of a new Worker is refused unless it supplies the secrets, so pass the file:
 
 ```sh
-wrangler secret put GITHUB_CLIENT_ID
-wrangler secret put GITHUB_CLIENT_SECRET
+npx cf deploy --secrets-file .env
 ```
 
-Finally deploy:
+Later deploys only need `npm run deploy`. To change a secret afterwards:
 
 ```sh
-npm run deploy
+npx cf workers secrets update GITHUB_CLIENT_ID --worker auth-agent
+npx cf workers secrets update GITHUB_CLIENT_SECRET --worker auth-agent
 ```
 
 ## Notes

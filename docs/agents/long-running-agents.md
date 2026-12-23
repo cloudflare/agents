@@ -255,7 +255,7 @@ export class ProjectManager extends Agent<Env, ProjectState> {
 
 The pattern is: **checkpoint before expensive work, recover from the last checkpoint.** This is not automatic replay — you decide what recovery means for your domain.
 
-> **Testing recovery locally:** In `wrangler dev`, fiber recovery works identically to production. Kill the wrangler process (Ctrl-C or SIGKILL), restart it, and recovery fires automatically. If a request or WebSocket connection arrives first, startup runs fiber recovery eagerly, before `onStart()`. If the agent has no incoming connections, the persisted alarm fires on its own and runs the same recovery — this is critical for background agents that have no clients. Either path calls your `onFiberRecovered` hook. SQLite and alarm state persist to disk between restarts.
+> **Testing recovery locally:** In `cf dev` (or `vite dev`), fiber recovery works identically to production. Kill the dev server process (Ctrl-C or SIGKILL), restart it, and recovery fires automatically. If a request or WebSocket connection arrives first, startup runs fiber recovery eagerly, before `onStart()`. If the agent has no incoming connections, the persisted alarm fires on its own and runs the same recovery — this is critical for background agents that have no clients. Either path calls your `onFiberRecovered` hook. SQLite and alarm state persist to disk between restarts.
 
 For the full API reference — `FiberContext`, `FiberRecoveryContext`, concurrent fibers, inline vs fire-and-forget patterns — see [Durable Execution](./durable-execution.md).
 
@@ -654,14 +654,14 @@ export class ProjectManager extends Agent<Env, ProjectState> {
 
 Both Workflows and agent-internal primitives (schedules, fibers, queues) support long-running work. The right choice depends on the nature of the work:
 
-|                    | Agent-internal                                         | Workflows                                |
-| ------------------ | ------------------------------------------------------ | ---------------------------------------- |
-| **Best for**       | Agent-centric work: scheduling, polling, state updates | Independent multi-step pipelines         |
-| **Durability**     | SQLite (survives eviction)                             | Workflow engine (survives everything)    |
-| **Retries**        | `this.retry()`, schedule-level retries                 | Per-step retries with backoff            |
-| **Max duration**   | Minutes per activation (with `keepAlive`)              | 30 minutes per step, unlimited steps     |
-| **Human approval** | Build it yourself (state + WebSocket)                  | Built-in `waitForApproval()`             |
-| **Complexity**     | Lower — everything is in the agent                     | Higher — separate class, wrangler config |
+|                    | Agent-internal                                         | Workflows                             |
+| ------------------ | ------------------------------------------------------ | ------------------------------------- |
+| **Best for**       | Agent-centric work: scheduling, polling, state updates | Independent multi-step pipelines      |
+| **Durability**     | SQLite (survives eviction)                             | Workflow engine (survives everything) |
+| **Retries**        | `this.retry()`, schedule-level retries                 | Per-step retries with backoff         |
+| **Max duration**   | Minutes per activation (with `keepAlive`)              | 30 minutes per step, unlimited steps  |
+| **Human approval** | Build it yourself (state + WebSocket)                  | Built-in `waitForApproval()`          |
+| **Complexity**     | Lower — everything is in the agent                     | Higher — separate class and export    |
 
 A pragmatic rule: if the work is about the agent managing its own lifecycle (checking deadlines, syncing state, sending reminders), use schedules and fibers. If the work is a discrete pipeline that could fail and retry independently (deploy, data processing, report generation), use a Workflow.
 

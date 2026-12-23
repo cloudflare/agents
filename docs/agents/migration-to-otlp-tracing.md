@@ -41,8 +41,10 @@ instance so you can call `ctx.waitUntil(tracing.flush())` after the work that
 ends spans.
 
 Enable agent tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
-If you previously added an `agents` block under `observability` in Wrangler,
-remove that block. Keep the OTLP binding and your Workers trace settings.
+If you previously added an `agents` block under `observability`, remove it.
+`cloudflare.config.ts` rejects the block, and `cf migrate` copies it from a
+Wrangler configuration, so remove it there too. Keep the OTLP binding and your
+Workers trace settings.
 For the full span and attribute reference, refer to
 [AI SDK tracing](./observability.md#ai-sdk-tracing).
 

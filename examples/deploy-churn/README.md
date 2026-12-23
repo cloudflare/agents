@@ -1,7 +1,7 @@
 # Deploy churn — durable chat recovery under real deploys
 
 A reliability harness that drives a long durable chat turn against a **deployed**
-Worker, then fires **repeated real `wrangler deploy`s mid-turn** to see how chat
+Worker, then fires **repeated real `cf deploy`s mid-turn** to see how chat
 recovery behaves when a Durable Object is reset by a live code update.
 
 ## Why this exists
@@ -11,7 +11,7 @@ The kill/restart e2e tests (`packages/ai-chat/src/e2e-tests/chat-recovery.test.t
 covers one class of eviction — same code, fresh isolate — but a **real deploy is
 different**:
 
-- `wrangler deploy` ships a **new script version**.
+- `cf deploy` ships a **new script version**.
 - A Durable Object still running the **old** version is reset with
   `Durable Object reset because its code was updated`.
 - Storage calls on that stale isolate keep throwing for the rest of the
@@ -50,11 +50,28 @@ and records what actually happens.
 ## Prerequisites
 
 ```bash
-wrangler login   # the worker deploys to <name>.<your-subdomain>.workers.dev
+npx cf auth login        # the worker deploys to <name>.<your-subdomain>.workers.dev
 ```
 
 The default worker name is `agents-deploy-churn`, so with subdomain
 `threepointone` it deploys to `https://agents-deploy-churn.threepointone.workers.dev`.
+
+The first deploy of a new Worker is refused unless it supplies the
+`ANTHROPIC_API_KEY` secret. Before running anything below that deploys, do this
+once from `examples/deploy-churn`. The default runs use a mock model, so the
+example file's placeholder key works unless you use the Anthropic provider
+(`--provider anthropic`, or `provider=anthropic` on the probe route):
+
+```bash
+cp .dev.vars.example .dev.vars   # for the Anthropic provider, fill in a real key
+npx cf deploy --secrets-file .dev.vars
+```
+
+To change the key afterwards:
+
+```bash
+npx cf workers secrets update ANTHROPIC_API_KEY --worker agents-deploy-churn
+```
 
 ## Run the scripted repro
 
@@ -72,7 +89,7 @@ The orchestrator will:
 
 1. Deploy once (so the worker exists and is current), then `reset` agent state.
 2. Start a long streaming turn and drop the socket (the turn runs server-side).
-3. Fire `--deploys` real `wrangler deploy`s while the turn is in flight,
+3. Fire `--deploys` real `cf deploy`s while the turn is in flight,
    capturing each new **version id**.
 4. Reconnect through every deploy bounce (mirrors the browser reconnect storm)
    and poll the agent's recovery state.
@@ -170,7 +187,7 @@ authenticated, query the `agents-deploy-churn` worker:
   `event`, `incidentId`, `scriptVersion`) and their values to build precise
   filters.
 
-`observability.logs` is already enabled in `wrangler.jsonc`. Events can lag a
+`observability.logs` is already enabled in `cloudflare.config.ts`. Events can lag a
 minute or two, so run observability queries after the churn run completes.
 
 ## Related

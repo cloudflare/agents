@@ -23,7 +23,7 @@ Before running this example, you need:
 
 2. **A verified sender address** in the Cloudflare dashboard
    - The example defaults to `mailbox-7f3a@example.com`
-   - Change `EMAIL_FROM` in `wrangler.jsonc` to your verified address
+   - Change `EMAIL_FROM` in `cloudflare.config.ts` to your verified address
 
 3. **DNS propagation** (usually 5-15 minutes, up to 24 hours)
 
@@ -35,18 +35,14 @@ cp .env.example .env
 npm start
 ```
 
-Before you send real email, review `wrangler.jsonc`:
+Before you send real email, review `cloudflare.config.ts`:
 
-1. Update `vars.EMAIL_FROM` to your verified sender address
-2. Optional: add `EMAIL_SECRET` if you want signed reply routing:
-
-```bash
-wrangler secret put EMAIL_SECRET
-```
+1. Update `EMAIL_FROM` (a `bindings.text()` value) to your verified sender address
+2. Set `EMAIL_SECRET` in `.env` if you want signed reply routing. It is optional in local development, but the first deploy needs it (see [Deploying for real email](#deploying-for-real-email))
 
 The `send_email` binding is configured with `remote: true`, so `npm start` can call the real Email Service API from local development.
 
-If `EMAIL_SECRET` is missing, the example still runs. Inbound mail uses address-based routing only, and auto-replies are sent unsigned.
+If `EMAIL_SECRET` is missing in local development, the example still runs. Inbound mail uses address-based routing only, and auto-replies are sent unsigned.
 
 ### Common Errors
 
@@ -120,8 +116,19 @@ That request creates a mock `ForwardableEmailMessage` and runs it through the sa
 
 1. Onboard your domain in Cloudflare Email Service for both sending and routing
 2. Verify the sender address used by `EMAIL_FROM`
-3. Deploy this Worker with `npm run deploy`
+3. Set `EMAIL_SECRET` in `.env` to a long random value, not the example one, and deploy this Worker. The first deploy of a new Worker is refused unless it supplies the secret, so pass the file:
+
+```bash
+npx cf deploy --secrets-file .env
+```
+
 4. Add an Email Service routing rule that sends `EMAIL_FROM` to this Worker
+
+Later deploys only need `npm run deploy`. To change the secret afterwards:
+
+```bash
+npx cf workers secrets update EMAIL_SECRET --worker agents-email-agent
+```
 
 ## Related docs
 

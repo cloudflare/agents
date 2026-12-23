@@ -73,12 +73,15 @@ export default {
 };
 ```
 
-Your `wrangler.jsonc` needs the binding:
+Your `cloudflare.config.ts` needs the binding:
 
-```jsonc
-{
-  "ai": { "binding": "AI" }
-}
+```typescript
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { AI: bindings.ai() }
+  }
+});
 ```
 
 Streaming, tools, and structured output are ordinary AI SDK calls, on every

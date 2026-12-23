@@ -1382,7 +1382,8 @@ export class Lifecycle<
     throw new Error(
       `${this.#parentClassName} could not determine its Durable Object name. ` +
         "Address it with idFromName() or getByName(). In local development, " +
-        "update Wrangler/workerd and use a current compatibility_date. " +
+        "update your dev server (@cloudflare/vite-plugin or Wrangler) and " +
+        "use a current compatibilityDate. " +
         "newUniqueId(), idFromString(), and names over 1,024 bytes do not " +
         "expose ctx.id.name. Alarms created before 2026-03-15 must be " +
         "rescheduled from a named fetch or RPC handler."

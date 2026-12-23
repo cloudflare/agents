@@ -77,7 +77,7 @@ pnpm run start
 ```
 
 The example uses the remote Workers AI binding, which may incur Workers AI
-usage. It needs no API key. If your Wrangler login can see more than one
+usage. It needs no API key. If your `cf` login can see more than one
 account, set `CLOUDFLARE_ACCOUNT_ID` when starting.
 
 Each browser gets its own Durable Object, named by a random id kept in
@@ -131,4 +131,4 @@ model sometimes starts over or wraps up early.
 
 `vite.config.ts` stubs one file inside `effect`, which OpenCode is built on:
 the Scalar API reference UI, which Vite's import analysis can't parse and
-OpenCode never serves here. Wrangler builds the Worker without the stub.
+OpenCode never serves here.

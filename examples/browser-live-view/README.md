@@ -37,7 +37,7 @@ Then open the **Live browser** panel, complete the step, and reply "continue".
 > [!NOTE]
 > Live View URLs are minted by the real Browser Run service, so this example
 > runs the `browser` (and `AI`) bindings in **remote** mode even during local
-> `pnpm run start`. You need a Cloudflare account (`wrangler login`). Live View
+> `pnpm run start`. You need a Cloudflare account (`npx cf auth login`). Live View
 > is not available against the local Browser Rendering simulator.
 
 ## How it works
@@ -77,7 +77,7 @@ export { CodemodeRuntime } from "agents/browser";
 
 ## Configuration
 
-`wrangler.jsonc` binds Workers AI (`AI`), Browser Run (`BROWSER`, remote), and a
+`cloudflare.config.ts` binds Workers AI (`AI`), Browser Run (`BROWSER`, remote), and a
 Worker Loader (`LOADER`) for the sandboxed `execute` tool.
 
 ## Related

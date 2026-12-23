@@ -33,7 +33,7 @@ export class MyAgent extends VoiceAgent<Env> {
 }
 ```
 
-Provide the key as a Worker secret: `npx wrangler secret put ASSEMBLYAI_API_KEY`. Get a key from the [AssemblyAI dashboard](https://www.assemblyai.com/dashboard/api-keys).
+Provide the key as a Worker secret: `npx cf workers secrets update ASSEMBLYAI_API_KEY --worker <your-worker>`. Get a key from the [AssemblyAI dashboard](https://www.assemblyai.com/dashboard/api-keys).
 
 As the user speaks, the client receives `transcript_interim` messages — exposed by the `useVoiceAgent` React hook as `interimTranscript` — for a live transcript. These are stable partial segments (not word-by-word), kept flowing during long turns by `continuousPartials`.
 

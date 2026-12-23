@@ -57,14 +57,13 @@ Each pattern is implemented as a Durable Object, providing persistence, real-tim
    AI_GATEWAY_TOKEN=your_key_here
    ```
 
-4. Edit `wrangler.json` to set your account ID and ai gateway ID details:
+4. Edit `cloudflare.config.ts` to set your account ID and AI Gateway details:
 
-   ```json
-   "account_id": "your_account_id_here"
-   "vars": {
-     "AI_GATEWAY_ACCOUNT_ID": "your_account_id_here",
-     "AI_GATEWAY_ID": "your_gateway_id_here"
-   }
+   ```ts
+   accountId: "your_account_id_here",
+   // ...
+   AI_GATEWAY_ACCOUNT_ID: bindings.text("your_account_id_here"),
+   AI_GATEWAY_ID: bindings.text("your_gateway_id_here"),
    ```
 
 5. Run the development server:
@@ -74,17 +73,27 @@ Each pattern is implemented as a Durable Object, providing persistence, real-tim
 
 ## Deployment
 
-The application is designed to be deployed to Cloudflare Workers:
+The application is designed to be deployed to Cloudflare Workers.
+
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass your `.env` file:
 
 ```bash
-npm run deploy
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `npm run deploy`. To change a secret afterwards:
+
+```bash
+npx cf workers secrets update OPENAI_API_KEY --worker anthropic-agent-patterns
+npx cf workers secrets update AI_GATEWAY_TOKEN --worker anthropic-agent-patterns
 ```
 
 ## Implementation Details
 
 ### Durable Objects
 
-We have an `createAgent` factory function that creates a new Durable Object class for a given pattern/workflow. The template for the class includes basic state management and websocket communication. So by calling `createAgent(async () => {/* run the pattern */})` we get a new Durable Object class that can be used to create an instance. We create the 5 types of agents and export them from the worker, and wire them up as bindings in `wrangler.jsonc`.
+We have an `createAgent` factory function that creates a new Durable Object class for a given pattern/workflow. The template for the class includes basic state management and websocket communication. So by calling `createAgent(async () => {/* run the pattern */})` we get a new Durable Object class that can be used to create an instance. We create the 5 types of agents and export them from the worker, and wire them up as bindings in `cloudflare.config.ts`.
 
 ### WebSocket Communication
 
