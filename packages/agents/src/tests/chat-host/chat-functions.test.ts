@@ -153,11 +153,14 @@ describe("chat functions over a minimal host", () => {
       await instance.lifecycle.start();
       const sent: Array<Record<string, unknown>> = [];
       instance.tabs.push(recordingTab("tab-save", sent));
-      // The store of the finished reply fails.
+      // The store of the finished reply fails. The hook also sees the
+      // incoming question, which is stored as usual.
       const hooks = instance.host.hooks as {
         sanitizeForPersistence?: (message: unknown) => never;
       };
-      hooks.sanitizeForPersistence = () => {
+      hooks.sanitizeForPersistence = (message: unknown) => {
+        if ((message as { role?: string }).role !== "assistant")
+          return message as never;
         throw new Error("disk full");
       };
       const done = instance.nextResult();
