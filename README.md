@@ -149,7 +149,7 @@ export default defineConfig({
 | [`@cloudflare/worker-bundler`](packages/worker-bundler) | Build and bundle Workers at runtime, for use with the Worker Loader binding                   |
 | [`hono-agents`](packages/hono-agents)                   | Hono middleware for adding agents to Hono apps                                                |
 
-> AI-chat modules used to live in `agents/ai-chat-agent`, `agents/chat`, `agents/ai-react`, and `agents/ai-types`. Those entry points still re-export, but they're deprecated — import from `@cloudflare/ai-chat` directly. New chat-from-scratch projects should look at `@cloudflare/think`.
+> New chat-from-scratch projects should look at `@cloudflare/think`.
 
 ## Examples
 

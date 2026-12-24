@@ -5,10 +5,10 @@ import { createWorkersAI } from "workers-ai-provider";
 import { generateText, Output } from "ai";
 import { createScorer, evalite } from "evalite";
 import {
-  type Schedule,
+  type ParsedSchedule,
   getSchedulePrompt,
   scheduleSchema
-} from "../src/schedule";
+} from "../src/schedules/parser";
 
 const workersai = createWorkersAI({
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
@@ -29,7 +29,7 @@ function assert(condition: unknown, message: string): asserts condition {
 }
 
 // scorers
-const getsType = createScorer<string, Schedule>({
+const getsType = createScorer<string, ParsedSchedule>({
   description: "Checks if the output is the right type",
   name: "getsType",
   scorer: ({ output, expected }) => {
@@ -37,7 +37,7 @@ const getsType = createScorer<string, Schedule>({
   }
 });
 
-const getsDetail = createScorer<string, Schedule>({
+const getsDetail = createScorer<string, ParsedSchedule>({
   description: "Checks if the output is the right detail",
   name: "getsDetail",
   scorer: ({ output, expected }) => {
@@ -73,7 +73,7 @@ const getsDetail = createScorer<string, Schedule>({
   }
 });
 
-const getsDescription = createScorer<string, Schedule>({
+const getsDescription = createScorer<string, ParsedSchedule>({
   description: "Checks if the output is the right description",
   name: "getsDescription",
   scorer: ({ input: _input, output, expected }) => {
@@ -84,7 +84,7 @@ const getsDescription = createScorer<string, Schedule>({
   }
 });
 
-evalite<string, Schedule>("Evals for scheduling", {
+evalite<string, ParsedSchedule>("Evals for scheduling", {
   // A function that returns an array of test data
   data: async () => {
     return [
