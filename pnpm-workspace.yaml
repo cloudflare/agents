@@ -14,7 +14,6 @@ packages:
   - "nightly"
   - "nightly/fixtures/*"
   - "voice-providers/*"
-  - "guides/*"
   - "openai-sdk/*"
   - "site/*"
 linkWorkspacePackages: true

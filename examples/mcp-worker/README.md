@@ -48,6 +48,5 @@ export default {
 
 ## Related examples
 
-- [`mcp`](../mcp/) — stateful MCP server with `McpAgent` and Durable Objects
 - [`mcp-worker-authenticated`](../mcp-worker-authenticated/) — adding OAuth authentication
 - [`mcp-client`](../mcp-client/) — connecting to MCP servers as a client

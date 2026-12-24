@@ -20,7 +20,7 @@ npm run start
 
 The UI lets you add MCP server URLs, see their connection state, browse their tools, prompts, and resources, and run tools. If a tool call triggers an elicitation, a card appears asking for your input.
 
-To test with an authenticated server, run [`mcp-worker-authenticated`](../mcp-worker-authenticated/) alongside this example and add its URL. For **Stateless Elicitation**, run [`mcp-elicitation-mrtr`](../mcp-elicitation-mrtr/) and call `increase-counter`. To test pushed form- and URL-mode **Legacy Elicitation**, run [`mcp-elicitation`](../mcp-elicitation/). Each endpoint is `/mcp` (for example, `http://localhost:8787/mcp`).
+To test with an authenticated server, run [`mcp-worker-authenticated`](../mcp-worker-authenticated/) alongside this example and add its URL. For **Stateless Elicitation**, run [`mcp-elicitation-mrtr`](../mcp-elicitation-mrtr/) and call `increase-counter`. Each endpoint is `/mcp` (for example, `http://localhost:8787/mcp`).
 
 ## Environment variables
 
@@ -99,5 +99,5 @@ const agent = useAgent({
 
 ## Related examples
 
-- [`mcp`](../mcp/) — stateful MCP server (good target to connect to)
+- [`mcp-worker`](../mcp-worker/) — stateless MCP server (good target to connect to)
 - [`mcp-worker-authenticated`](../mcp-worker-authenticated/) — authenticated server (tests the OAuth flow)

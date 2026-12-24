@@ -532,7 +532,7 @@ React hook for chat interactions. Wraps the AI SDK's `useChat` with WebSocket tr
 ## Examples
 
 - [Resumable streaming chat](../../examples/resumable-stream-chat/) -- automatic stream resumption
-- [Human-in-the-loop guide](../../guides/human-in-the-loop/) -- tool approval with `needsApproval` + `onToolCall`
+- [AI chat](../../examples/ai-chat/) -- tool approval with `needsApproval`, plus client tools with `onToolCall`
 - [Playground](../../examples/playground/) -- kitchen-sink demo of all SDK features
 
 ## License

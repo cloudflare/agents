@@ -104,5 +104,5 @@ This follows the [x402 MCP transport specification](https://github.com/coinbase/
 
 ## Related examples
 
-- [`mcp`](../mcp/) — stateful MCP server (no payments)
+- [`mcp-worker`](../mcp-worker/) — stateless MCP server (no payments)
 - [`mcp-client`](../mcp-client/) — connecting to MCP servers as a client

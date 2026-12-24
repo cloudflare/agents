@@ -70,4 +70,3 @@ No API keys needed — uses Workers AI.
 ## Related examples
 
 - [`ai-chat`](../ai-chat) — Tools, approval, and MCP integration
-- [`human-in-the-loop` guide](../../guides/human-in-the-loop) — Tool execution approval pattern
