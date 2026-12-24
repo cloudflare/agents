@@ -2050,7 +2050,7 @@ export class TestChatAgent extends AIChatAgent<Env> {
     this.messages = [];
   }
 
-  seedLegacyMessagesForTest(): void {
+  seedLegacyMessagesForTest(later: Array<{ id: string }> = []): void {
     this.sql`
       CREATE TABLE cf_ai_chat_agent_messages (
         id TEXT PRIMARY KEY,
@@ -2074,6 +2074,23 @@ export class TestChatAgent extends AIChatAgent<Env> {
         '2026-01-01 00:00:01'
       )
     `;
+    for (const message of later) {
+      this.sql`
+        INSERT INTO cf_ai_chat_agent_messages (id, message, created_at)
+        VALUES (${message.id}, ${JSON.stringify(message)}, '2026-01-01 00:00:02')
+      `;
+    }
+  }
+
+  /** Store messages in Sessions exactly as given, as an older lift left them. */
+  async importMessagesForTest(messages: ChatMessage[]): Promise<void> {
+    let parentId: string | null = null;
+    for (const [index, message] of messages.entries()) {
+      await this.sessions
+        .session()
+        .importMessage(message, { parentId, createdAt: index });
+      parentId = message.id;
+    }
   }
 
   legacyMessageTableNamesForTest(): string[] {
