@@ -15,15 +15,9 @@ importers:
 
   .:
     devDependencies:
-      '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/google':
         specifier: ^4.0.0
         version: 4.0.130(zod@4.6.7)
-      '@ai-sdk/react':
-        specifier: ^4.0.0
-        version: 4.0.193(react@19.2.7)(zod@4.6.7)
       '@changesets/changelog-github':
         specifier: ^0.7.0
         version: 0.7.0
@@ -69,9 +63,6 @@ importers:
       '@vitest/browser-playwright':
         specifier: ^4.1.11
         version: 4.1.11(msw@2.14.6(@types/node@26.0.1)(typescript@6.0.3))(playwright@1.61.1)(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(vitest@4.1.11)
-      '@vitest/runner':
-        specifier: ^4.1.10
-        version: 4.1.10
       agents:
         specifier: workspace:*
         version: link:packages/agents
