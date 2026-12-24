@@ -6,13 +6,12 @@
   "description": "Think agent that reproduces and fixes cloudflare/agents GitHub issues in a container-backed Workspace. Invoked as `@agent-think repro|pr` via the gh-app webhook service; streams a live thread UI and reports back on the issue.",
   "author": "Matt Carey <mcarey@cloudflare.com>",
   "scripts": {
-    "dev": "wrangler dev --ip 0.0.0.0",
-    "build:client": "vite build",
-    "deploy": "vite build && wrangler deploy",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tests-e2e/tsconfig.json",
-    "gen-types": "wrangler types",
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "typecheck": "pnpm run types && tsc --noEmit && tsc --noEmit -p tests-e2e/tsconfig.json",
+    "types": "cf workers types --no-include-runtime",
     "seed:r2": "node ./scripts/seed-skills.mjs",
-    "test": "vitest run --config test/vitest.config.ts && vitest run test/model.test.ts --environment node",
+    "test": "vitest run --config test/vitest.config.ts && vitest run --config test/vitest.node.config.ts",
     "test:e2e": "vitest run --config tests-e2e/vitest.config.ts"
   },
   "dependencies": {
@@ -33,15 +32,17 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.2",
     "@cloudflare/vitest-plugin": "1.13.2",
+    "@cloudflare/workers-types": "^5.20261014.1",
     "@types/node": "^26.0.1",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "cf": "1.3.0",
     "msw": "^2.7.0",
     "typescript": "^6.0.3",
     "vite": "^8.1.7",
-    "vitest": "4.1.11",
-    "wrangler": "^4.176.2"
+    "vitest": "4.1.11"
   }
 }

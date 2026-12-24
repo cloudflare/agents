@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 import { stripNodeModulesSourceMapReferences } from "../../scripts/vitest/strip-node-modules-source-map-references";
 
 // FAST unit harness: runs the worker inside the Vitest plugin (miniflare /
-// workerd), NOT a real `wrangler dev`. This exercises the pure HTTP-surface
+// workerd), NOT a real `cf dev`. This exercises the pure HTTP-surface
 // logic in src/index.ts — help text, routing, 404s — with real bindings
 // (ThinkAgent DO namespace, R2_SKILLS, AI, ASSETS) but WITHOUT the "container"
 // backend, which cannot boot under miniflare. A full agent turn (submitMessages
@@ -31,12 +31,15 @@ export default defineConfig({
       // calls AI (that only happens inside a container turn), so disabling
       // remote bindings keeps startup hermetic and fast.
       remoteBindings: false,
-      wrangler: {
-        // A STRIPPED test config (no `containers`, no warm-pool cron) so
-        // miniflare never tries to boot a Cloudflare Container or fire the
-        // pool alarm — both of which throw "Failed to start container" here.
-        // The container path is exercised by the e2e suite instead.
-        configPath: path.join(testDir, "wrangler.jsonc")
+      // A STRIPPED test config (no container, no warm-pool cron) so miniflare
+      // never tries to boot a Cloudflare Container or fire the pool alarm —
+      // both of which throw "Failed to start container" here. The container
+      // path is exercised by the e2e suite instead.
+      config: path.join(testDir, "cloudflare.config.ts"),
+      miniflare: {
+        // A committed fixture (not the Vite output), so the suite is hermetic
+        // on CI with no client build.
+        assets: { directory: path.join(testDir, "client-fixture") }
       }
     })
   ],

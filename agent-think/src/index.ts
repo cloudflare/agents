@@ -21,7 +21,7 @@
  *
  * The ThinkAgent class and the Workspace loopback proxies are
  * re-exported so the runtime can find them by class name (DO /
- * container bindings in wrangler.jsonc). There is no Workflow: the
+ * container bindings in cloudflare.config.ts). There is no Workflow: the
  * turn runs natively via the Think agent's durable submitMessages.
  */
 
@@ -182,7 +182,7 @@ export default {
   async fetch(request: Request, env: AgentThinkEnv): Promise<Response> {
     const url = new URL(request.url);
 
-    // Dev-only local trigger + readback, so `wrangler dev --local` can drive a
+    // Dev-only local trigger + readback, so `cf dev` can drive a
     // real run end-to-end (real container, real Workspace) without gh-app. The
     // production deploy sets no LOCAL_DEV var, so these 404 there.
     if ((env as { LOCAL_DEV?: string }).LOCAL_DEV === "1") {
@@ -359,7 +359,7 @@ function sessionName(repo: string, issueNumber: number): string {
 
 /**
  * Public origin for building share links. Set `PUBLIC_BASE_URL` in
- * wrangler vars to the worker's route; falls back to the workers.dev
+ * cloudflare.config.ts to the worker's route; falls back to the workers.dev
  * hostname pattern otherwise.
  */
 function publicBaseUrl(env: Env): string {
