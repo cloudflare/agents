@@ -3717,13 +3717,6 @@
     "RoutedAgentsOptions",
     "RoutingRetryOptions"
   ],
-  "agents/schedule": [
-    "getSchedulePrompt",
-    "Schedule",
-    "scheduleSchema",
-    "unstable_getSchedulePrompt",
-    "unstable_scheduleSchema"
-  ],
   "agents/schedules": [
     "Schedule",
     "ScheduleCriteria",

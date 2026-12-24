@@ -325,11 +325,6 @@
       "import": "./dist/state/index.js",
       "require": "./dist/state/index.js"
     },
-    "./schedule": {
-      "types": "./dist/schedule.d.ts",
-      "import": "./dist/schedule.js",
-      "require": "./dist/schedule.js"
-    },
     "./queue": {
       "types": "./dist/queue/index.d.ts",
       "import": "./dist/queue/index.js",
