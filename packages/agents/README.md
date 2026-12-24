@@ -586,14 +586,6 @@ export default {
 
 ---
 
-## Coming Soon
-
-- **Browse the Web** — Headless browser for web scraping and automation
-- **Cloudflare Sandboxes** — Isolated environments for code execution
-- **SMS, Voice, Messengers** — Multi-channel communication
-
----
-
 ## Learn More
 
 The published package includes the complete documentation tree at

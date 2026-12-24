@@ -102,7 +102,6 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Email Service](./email.md) - Sending, receiving, and replying to emails
 - [Webhooks](./webhooks.md) - Receiving and sending webhook events
 - [Push Notifications](./push-notifications.md) - Browser push notifications via Web Push API and scheduled delivery
-- TODO: [SMS](./sms.md) - Text message integration (Twilio, etc.)
 - [Voice Agents](./voice.md) - Build voice agents with real-time speech-to-text, text-to-speech, and conversation persistence
 - [Chat SDK State](./chat-sdk.md) - Store Chat SDK subscriptions, locks, queues, and history in Agents sub-agents
 
@@ -115,8 +114,6 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Client Tools Continuation](./client-tools-continuation.md) - Handling tool calls across client/server
 - [Resumable Streaming](./resumable-streaming.md) - Automatic stream resumption on client disconnect
 - [Long-Running Agents](./long-running-agents.md) - Building agents that persist for weeks or months: lifecycle, recovery, async operations, and planning
-- TODO: [SQL API](./sql.md) - Using `this.sql` for direct database queries
-- TODO: [Memory & Persistence](./memory.md) - Long-term storage patterns
 
 ## Think (Experimental)
 
@@ -133,9 +130,6 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 
 ## Models and tools
 
-- TODO: [AI SDK Integration](./ai-sdk.md) - Using Vercel AI SDK with agents
-- TODO: [TanStack Integration](./tanstack.md) - Using TanStack AI with agents
-- TODO: [Using AI Models](./using-ai-models.md) - OpenAI, Anthropic, Workers AI, and other providers
 - [Models](./models.md) - `createAI` — one AI SDK provider for Workers AI and third-party catalog models, same string space
 - [Models for pi-ai](./models-pi-ai.md) - `createAI` for pi-ai: Workers AI ids and third-party models through AI Gateway, as a pi-ai provider
 - [Workspace](https://github.com/cloudflare/computer/tree/main/packages/computer) - `@cloudflare/computer`: a durable filesystem, shell, JavaScript and container execution backends, git, and AI SDK tools for a Durable Object
@@ -143,8 +137,6 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Browse the Web](./browse-the-web.md) - Full CDP access for web inspection, scraping, and debugging
 - [Search the Web (Beta)](./search-the-web.md) - A `websearch` tool over Cloudflare's Web Search API for the pi harness, the AI SDK, and TanStack AI
 - [Fetch the Web (Beta)](./fetch-the-web.md) - A `web_fetch` tool that reads a URL as Markdown, JSON, or text, with a host-controlled URL policy, for the pi harness, the AI SDK, TanStack AI, and Think
-- TODO: [Cloudflare Sandboxes](./sandboxes.md) - Isolated environments for coding agents, ffmpeg, and heavy compute
-- TODO: [RAG (Retrieval Augmented Generation)](./rag.md) - Vector search with Vectorize
 
 ## MCP (Model Context Protocol)
 
@@ -160,26 +152,15 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Trace your first agent turn](./getting-started-with-tracing.md) - Configure an OTLP binding and find your first trace in the dashboard
 - [Observability](./observability.md) - Monitoring and tracing agent activity
 - [Cross-Domain Authentication](./cross-domain-authentication.md) - Auth across different domains
-- TODO: [Securing your Agents](./securing-agents.md) - Authentication, authorization, and access control
-- TODO: [Testing](./testing.md) - Unit tests, integration tests, mocking agents
-- TODO: [Evals](./evals.md) - Evaluating AI agent quality and behavior
-- TODO: [Agent Studio](./agent-studio.md) - Local dev tool for inspecting and interacting with agent instances
 
 ## Migration guides
 
-- [Migration to AI SDK v5](./migration-to-ai-sdk-v5.md)
 - [Migration to AI SDK v6](./migration-to-ai-sdk-v6.md)
 - [Migration to OTLP tracing](./migration-to-otlp-tracing.md)
   - [Think](./migration-to-otlp-tracing-think.md)
   - [AIChatAgent](./migration-to-otlp-tracing-ai-chat.md)
   - [AI SDK v6 and v7](./migration-to-otlp-tracing-ai-sdk.md)
   - [PiHarness and pi-durable content defaults](./migration-to-otlp-tracing-pi.md)
-
-## Reference
-
-- TODO: [API Reference](./api-reference.md) - Complete API documentation
-- TODO: [FAQ / How is this different from Durable Objects?](./faq.md)
-- TODO: [Resources & Further Reading](./resources.md)
 
 ---
 
