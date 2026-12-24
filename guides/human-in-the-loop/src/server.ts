@@ -27,7 +27,7 @@ export class HumanInTheLoop extends AIChatAgent {
       messageMetadata: ({ part }) => {
         if (part.type === "start") {
           return {
-            model: "gpt-4o",
+            model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
             createdAt: Date.now(),
             messageCount: this.messages.length
           };

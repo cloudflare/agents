@@ -10,7 +10,7 @@ export default defineConfig({
       enabled: true
     },
     env: {
-      AI: bindings.ai({})
+      AI: bindings.ai({ dev: { remote: true } })
     }
   }
 });

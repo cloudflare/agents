@@ -1,6 +1,6 @@
-import { createLegacyMcpHandler } from "agents/mcp";
+import { createMcpHandler } from "agents/mcp/server";
 import { routeAgentRequest } from "agents";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { env } from "cloudflare:workers";
 
 const getWidgetHtml = async (host: string) => {
@@ -15,24 +15,25 @@ const getWidgetHtml = async (host: string) => {
 function createServer() {
   const server = new McpServer({ name: "Chess", version: "v1.0.0" });
 
+  // Register a UI resource that ChatGPT can render
   server.registerResource(
     "chess",
     "ui://widget/index.html",
     {},
-    async (_uri, extra) => {
-      console.log("HEADERS", extra.requestInfo?.headers);
+    async (_uri, ctx) => {
       return {
         contents: [
           {
             uri: "ui://widget/index.html",
             mimeType: "text/html+skybridge",
-            text: await getWidgetHtml(extra.requestInfo?.headers.host as string)
+            text: await getWidgetHtml(ctx.http?.req?.headers.get("host") ?? "")
           }
         ]
       };
     }
   );
 
+  // Register a tool that ChatGPT can call to render the UI
   server.registerTool(
     "playChess",
     {
@@ -54,11 +55,14 @@ function createServer() {
   return server;
 }
 
+// createMcpHandler builds a fresh server from the factory for every request
+const mcpHandler = createMcpHandler(createServer);
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(req.url);
-    if (url.pathname.startsWith("/mcp")) {
-      return createLegacyMcpHandler(createServer())(req, env, ctx);
+    if (url.pathname === "/mcp") {
+      return mcpHandler(req, env, ctx);
     }
 
     return (
@@ -66,6 +70,6 @@ export default {
       new Response("Not found", { status: 404 })
     );
   }
-};
+} satisfies ExportedHandler<Env>;
 
 export { ChessGame } from "./chess";
