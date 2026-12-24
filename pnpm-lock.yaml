@@ -3663,9 +3663,6 @@ importers:
 
   examples/tictactoe:
     dependencies:
-      '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.128(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -3684,9 +3681,9 @@ importers:
       react-dom:
         specifier: ^19.2.7
         version: 19.2.7(react@19.2.7)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
+      workers-ai-provider:
+        specifier: ^4.0.0
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 2.2.2
@@ -4560,9 +4557,6 @@ importers:
       '@cloudflare/vite-plugin':
         specifier: 2.2.2
         version: 2.2.2(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261217.1)
-      '@modelcontextprotocol/sdk':
-        specifier: 1.32.2
-        version: 1.32.2(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7)
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0

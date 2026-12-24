@@ -23,7 +23,11 @@ export default defineConfig({
         worker,
         exportName: "HumanInTheLoop"
       }),
-      AI: bindings.ai({})
+      AI: bindings.ai({
+        dev: {
+          remote: true
+        }
+      })
     }
   }
 });
