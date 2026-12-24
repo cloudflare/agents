@@ -14,7 +14,7 @@ The current `agents` and `@cloudflare/ai-chat` releases support both AI SDK v6 a
 
 ## Coming from AI SDK v4
 
-`AIChatAgent` converts plain text messages stored by AI SDK v4 when it loads them, so you don't need to migrate them by hand. Old replies with reasoning or tool calls may not convert fully and can lose their text, so if you need them, copy them out of the `cf_ai_chat_agent_messages` table before you upgrade. To convert messages you store elsewhere, use `autoTransformMessages()` from `@cloudflare/ai-chat/ai-chat-v5-migration`, which has the same limits. For the code changes, follow the [AI SDK v5 migration guide](https://ai-sdk.dev/docs/migration-guides/migration-guide-5-0) first, then this page.
+`AIChatAgent` converts messages stored by AI SDK v4 when it loads them, so you don't need to migrate them by hand. Attachments and annotations stay on the message as they were: the model isn't sent them, and your app can read them from `experimental_attachments` and `annotations`. To convert messages you store elsewhere, use `autoTransformMessages()` from `@cloudflare/ai-chat/ai-chat-v5-migration`. For the code changes, follow the [AI SDK v5 migration guide](https://ai-sdk.dev/docs/migration-guides/migration-guide-5-0) first, then this page.
 
 ## Breaking changes
 
