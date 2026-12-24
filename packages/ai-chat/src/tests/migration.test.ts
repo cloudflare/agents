@@ -667,6 +667,53 @@ describe("AI SDK v5 Migration", () => {
         ]);
       });
 
+      it("split at text between two calls of one step, as v4 did", async () => {
+        // v4 (ai 4.3.19) sent the first call's result before the text too,
+        // with or without the marker. It sent the text and the second call
+        // as two assistant messages in a row.
+        for (const start of [[{ type: "step-start" }], []]) {
+          expect(
+            await sent({
+              id: "text-between",
+              role: "assistant",
+              parts: [
+                ...start,
+                part(lookup("a", 0)),
+                { type: "text", text: "Checking both." },
+                part(lookup("b", 0))
+              ]
+            })
+          ).toEqual([
+            "assistant: a",
+            "tool: a",
+            "assistant: Checking both., b",
+            "tool: b"
+          ]);
+        }
+      });
+
+      it("do not split at reasoning between calls, as v4 did not", async () => {
+        const thought = { type: "reasoning", reasoning: "Hmm.", details: [] };
+        const parts = (step: number) => [
+          part(lookup("a", 0)),
+          thought,
+          part(lookup("b", step)),
+          done
+        ];
+        expect(
+          await sent({ id: "one-step", role: "assistant", parts: parts(0) })
+        ).toEqual(["assistant: a, Hmm., b", "tool: a, b", "assistant: Done."]);
+        expect(
+          await sent({ id: "two-steps", role: "assistant", parts: parts(1) })
+        ).toEqual([
+          "assistant: a, Hmm.",
+          "tool: a",
+          "assistant: b",
+          "tool: b",
+          "assistant: Done."
+        ]);
+      });
+
       it("do not make text beside an unanswered call an answer", () => {
         expect(
           autoTransformMessage({
