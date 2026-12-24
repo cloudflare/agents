@@ -16,11 +16,6 @@ const server = cfDevServer({
   port: 18798
 });
 
-// Use a literal IPv4 address rather than `localhost`: resolving `localhost`
-// triggers happy-eyeballs dual-stack racing, which intermittently throws a
-// connect-time `setTypeOfService` EINVAL on the abandoned socket while probing
-// a server that is mid-SIGKILL/restart.
-
 const AGENT_NAME = "chat-recovery-e2e";
 
 type RecoveryStatus = {

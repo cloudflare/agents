@@ -8,8 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cfDevServer } from "../../../../scripts/e2e/cf-dev";
 
 const server = cfDevServer({
-  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/otel"),
-  port: 18790
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/otel")
 });
 
 type Row = {
@@ -85,10 +84,7 @@ async function trace(pathname: string, expected: readonly string[]) {
   return { body, rows, span, spans, parentOf, childrenOf };
 }
 
-beforeAll(async () => {
-  await server.clean();
-  await server.start();
-});
+beforeAll(() => server.start());
 
 afterAll(() => server.clean());
 

@@ -7,15 +7,20 @@
  * it is started in, and only when that folder's own package.json declares
  * Wrangler. That is why each fixture Worker is a workspace package.
  */
-import { execSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import "./harden-sockets";
 
 export type CfDevOptions = {
   /** The fixture's folder, which holds its `cloudflare.config.ts`. */
   fixtureDir: string;
-  port: number;
+  /**
+   * Without one, `start()` takes a free port. Give one only when something has
+   * to know it before the server starts.
+   */
+  port?: number;
   /**
    * Where the Worker's state is kept. It survives `kill()` and `restart()`.
    * Defaults to a folder in the fixture, named after the port.
@@ -30,17 +35,20 @@ export type CfDevOptions = {
 };
 
 export type CfDevServer = {
-  /** `http://127.0.0.1:<port>` */
+  /** `http://127.0.0.1:<port>`. Without a given port, known once started. */
   readonly url: string;
-  /** Start the server and wait until it answers. */
+  /**
+   * Start the server and wait until it answers. Throws when another process
+   * has the port.
+   */
   start(): Promise<void>;
   /** SIGKILL the server and everything it spawned. Does nothing when it is not running. */
   kill(): Promise<void>;
   /** `kill()`, then `start()` on the same state, as after a Durable Object's eviction. */
   restart(): Promise<void>;
   /**
-   * `kill()`, kill what an aborted earlier run left on the port, and delete the
-   * state. For `beforeEach` and `afterEach`.
+   * `kill()`, kill the same fixture's server if an aborted earlier run left it
+   * on the port, and delete the state. For `beforeEach` and `afterEach`.
    */
   clean(): Promise<void>;
   /** What the server has printed to stdout since it was last started. */
@@ -92,30 +100,79 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** The lines a command prints; none when it fails or isn't installed. */
+function lines(command: string, args: string[]): string[] {
+  const { stdout } = spawnSync(command, args, { encoding: "utf8" });
+  return (stdout ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+const processGroup = (pid: number) =>
+  Number(lines("ps", ["-o", "pgid=", "-p", String(pid)])[0]);
+
 /**
- * SIGKILL whatever listens on `port`: a server left behind by an aborted
- * earlier run. Only the listener: `lsof -ti tcp:<port>` also lists clients,
- * which includes this vitest worker once a test has fetched from the port, and
- * killing that makes vitest report "Worker exited unexpectedly" after every
- * test passed.
+ * SIGKILL a server of `fixtureDir` that an aborted earlier run left on `port`:
+ * a listener that runs in that folder, with its process group (wrangler would
+ * respawn a workerd killed alone). Any other process keeps the port, and
+ * `start()` then fails. Only listeners: `lsof -ti tcp:<port>` also lists
+ * clients, which includes this vitest worker once a test has fetched from the
+ * port, and killing that makes vitest report "Worker exited unexpectedly"
+ * after every test passed.
  */
-export function killProcessOnPort(port: number): void {
-  let output = "";
-  try {
-    output = execSync(`lsof -tiTCP:${port} -sTCP:LISTEN 2>/dev/null || true`)
-      .toString()
-      .trim();
-  } catch {
-    // lsof unavailable.
-  }
-  for (const pid of output.split("\n").filter(Boolean)) {
+function killStaleServer(port: number, fixtureDir: string): boolean {
+  let killed = false;
+  const cwd = `n${fs.realpathSync(fixtureDir)}`;
+  for (const line of lines("lsof", [`-tiTCP:${port}`, "-sTCP:LISTEN"])) {
+    const pid = Number(line);
+    if (!lines("lsof", ["-a", "-p", line, "-d", "cwd", "-Fn"]).includes(cwd)) {
+      continue;
+    }
+    const group = processGroup(pid);
     try {
-      process.kill(Number(pid), "SIGKILL");
+      // A server started by hand can share this process's group.
+      process.kill(
+        group && group !== processGroup(process.pid) ? -group : pid,
+        "SIGKILL"
+      );
+      killed = true;
       console.log(`[setup] Killed stale process ${pid} on port ${port}`);
     } catch {
       // Already dead.
     }
   }
+  return killed;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as net.AddressInfo;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function portInUse(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, "127.0.0.1");
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+async function portFree(port: number): Promise<void> {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (!(await portInUse(port))) return;
+    await sleep(100);
+  }
+  throw new Error(`Port ${port} did not free within 15s`);
 }
 
 function spawnCfDev(fixtureDir: string, args: string[]): ChildProcess {
@@ -157,7 +214,7 @@ function spawnCfDev(fixtureDir: string, args: string[]): ChildProcess {
  */
 function killProcessGroup(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
-    if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
+    if (!child.pid) {
       resolve();
       return;
     }
@@ -171,23 +228,25 @@ function killProcessGroup(child: ChildProcess): Promise<void> {
     child.stdout?.destroy();
     child.stderr?.destroy();
 
-    // Clear the fallback timer once the child exits: an uncleared timer keeps
-    // the vitest worker's event loop alive and can push teardown past the
-    // pool's termination window.
-    const fallback = setTimeout(resolve, 3000);
-    child.once("exit", () => {
-      clearTimeout(fallback);
-      resolve();
-    });
+    const exited = child.exitCode !== null || child.signalCode !== null;
+    if (!exited) {
+      // Clear the fallback timer once the child exits: an uncleared timer keeps
+      // the vitest worker's event loop alive and can push teardown past the
+      // pool's termination window.
+      const fallback = setTimeout(resolve, 3000);
+      child.once("exit", () => {
+        clearTimeout(fallback);
+        resolve();
+      });
+    }
+    // Also when cf itself has exited: wrangler or workerd can outlive it in
+    // the group.
     try {
       process.kill(-child.pid, "SIGKILL");
     } catch {
-      try {
-        process.kill(child.pid, "SIGKILL");
-      } catch {
-        // Already dead.
-      }
+      // No process left in the group.
     }
+    if (exited) resolve();
   });
 }
 
@@ -202,20 +261,32 @@ async function answers(url: string): Promise<boolean> {
 }
 
 export function cfDevServer(options: CfDevOptions): CfDevServer {
-  const { fixtureDir, port, quiet } = options;
-  const persistDir =
-    options.persistDir ?? path.join(fixtureDir, `.wrangler-e2e-${port}`);
-  // Not `localhost`: with `--ip 0.0.0.0` nothing listens on ::1, and
-  // harden-sockets.ts turns off the fallback from ::1 to 127.0.0.1.
-  const url = `http://127.0.0.1:${port}`;
+  const { fixtureDir, quiet } = options;
+  let port = options.port;
   let child: ChildProcess | undefined;
   let stdout = "";
 
+  // Not `localhost`: with `--ip 0.0.0.0` nothing listens on ::1, and
+  // harden-sockets.ts turns off the fallback from ::1 to 127.0.0.1.
+  const url = () => {
+    if (port === undefined) throw new Error("cf dev has not started yet");
+    return `http://127.0.0.1:${port}`;
+  };
+  const persistDir = () =>
+    options.persistDir ?? path.join(fixtureDir, `.wrangler-e2e-${port}`);
+
   async function start(): Promise<void> {
     if (child) throw new Error(`cf dev already runs on port ${port}`);
+    port ??= await freePort();
+    // Without this, the other process's answers would pass for the fixture's.
+    if (await portInUse(port)) {
+      throw new Error(
+        `Port ${port} is in use by another process, so cf dev can't start in ${fixtureDir}`
+      );
+    }
     const started = spawnCfDev(
       fixtureDir,
-      cfDevArgs({ ...options, persistDir })
+      cfDevArgs({ ...options, port, persistDir: persistDir() })
     );
     child = started;
     stdout = "";
@@ -231,20 +302,18 @@ export function cfDevServer(options: CfDevOptions): CfDevServer {
     started.stdout?.on("data", relay(""));
     started.stderr?.on("data", relay(":err"));
 
+    let failure = "did not answer within 60s";
     for (let attempt = 0; attempt < 60; attempt++) {
-      if (await answers(`${url}/`)) return;
-      if (started.exitCode !== null) {
-        child = undefined;
-        throw new Error(
-          `cf dev in ${fixtureDir} exited with ${started.exitCode}:\n${tail}`
-        );
+      if (await answers(`${url()}/`)) return;
+      if (started.exitCode !== null || started.signalCode !== null) {
+        failure = `exited with ${started.exitCode ?? started.signalCode}`;
+        break;
       }
       await sleep(1000);
     }
-    await kill();
-    throw new Error(
-      `cf dev in ${fixtureDir} did not answer within 60s:\n${tail}`
-    );
+    // Report why it didn't start, also when the port doesn't free.
+    await kill().catch(() => {});
+    throw new Error(`cf dev in ${fixtureDir} ${failure}:\n${tail}`);
   }
 
   async function kill(): Promise<void> {
@@ -252,11 +321,7 @@ export function cfDevServer(options: CfDevOptions): CfDevServer {
     const running = child;
     child = undefined;
     await killProcessGroup(running);
-    for (let attempt = 0; attempt < 30; attempt++) {
-      if (!(await answers(`${url}/`))) return;
-      await sleep(500);
-    }
-    throw new Error(`Port ${port} did not free within 15s`);
+    if (port !== undefined) await portFree(port);
   }
 
   async function restart(): Promise<void> {
@@ -266,10 +331,24 @@ export function cfDevServer(options: CfDevOptions): CfDevServer {
   }
 
   async function clean(): Promise<void> {
-    await kill();
-    killProcessOnPort(port);
-    fs.rmSync(persistDir, { recursive: true, force: true });
+    try {
+      await kill();
+    } finally {
+      if (port !== undefined) {
+        if (killStaleServer(port, fixtureDir)) await portFree(port);
+        fs.rmSync(persistDir(), { recursive: true, force: true });
+      }
+    }
   }
 
-  return { url, start, kill, restart, clean, stdout: () => stdout };
+  return {
+    get url() {
+      return url();
+    },
+    start,
+    kill,
+    restart,
+    clean,
+    stdout: () => stdout
+  };
 }

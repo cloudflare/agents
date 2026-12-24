@@ -13,13 +13,13 @@ import {
   appendFileSync,
   copyFileSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { cfDevServer } from "../../scripts/e2e/cf-dev";
+import { installedTools } from "../shared/release";
 import { runScenarios, type Result } from "./run";
 
 /** The perf Worker (`fixtures/perf`), as this repository builds it. */
@@ -35,10 +35,6 @@ function releaseWorker(scratch: string): Record<string, string> {
       execFileSync("npm", ["view", p, "version"], { encoding: "utf8" }).trim()
     ])
   );
-  // cf and wrangler, at this repository's versions.
-  const { devDependencies } = JSON.parse(
-    readFileSync(path.join(MAIN, "package.json"), "utf8")
-  ) as { devDependencies: Record<string, string> };
   writeFileSync(
     path.join(scratch, "package.json"),
     JSON.stringify({
@@ -51,7 +47,7 @@ function releaseWorker(scratch: string): Record<string, string> {
         zod: "^4.0.0",
         "just-bash": "^3.0.0"
       },
-      devDependencies
+      devDependencies: installedTools(MAIN)
     })
   );
   execFileSync(
@@ -72,12 +68,14 @@ function releaseWorker(scratch: string): Record<string, string> {
 
 /**
  * Stop every local runtime this report started and remove its scratch
- * directory, also when it is interrupted.
+ * directories, also when it is interrupted.
  */
 const running = new Set<() => Promise<void>>();
 const scratchDirs = new Set<string>();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    // Sends each runtime its SIGKILL at once; the exit below doesn't wait for
+    // the rest of stop(), so the directories are removed here.
     for (const stop of running) void stop();
     for (const dir of scratchDirs)
       rmSync(dir, { recursive: true, force: true });
@@ -94,6 +92,7 @@ async function startDev(
 ): Promise<() => Promise<void>> {
   if (await alive(port)) throw new Error(`port ${port} is in use`);
   const state = keep ?? mkdtempSync(path.join(tmpdir(), "nightly-perf-state-"));
+  scratchDirs.add(state);
   const server = cfDevServer({
     fixtureDir: dir,
     port,
@@ -105,10 +104,17 @@ async function startDev(
   const stop = async () => {
     running.delete(stop);
     await server.kill();
-    if (!keep) rmSync(state, { recursive: true, force: true });
+    if (keep) return;
+    rmSync(state, { recursive: true, force: true });
+    scratchDirs.delete(state);
   };
   running.add(stop);
-  await server.start();
+  try {
+    await server.start();
+  } catch (error) {
+    await stop();
+    throw error;
+  }
   return stop;
 }
 

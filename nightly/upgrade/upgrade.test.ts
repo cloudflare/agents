@@ -7,18 +7,13 @@
 // and nothing ran twice.
 
 import { execFileSync } from "node:child_process";
-import {
-  copyFileSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync
-} from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UIMessage } from "ai";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deploy, fixture, remove, workerName } from "../shared/deploy";
+import { installedTools } from "../shared/release";
 import { MT, Tab, ctl, rid, sleep, user, type Cls } from "../shared/probe";
 
 const DIR = fixture("upgrade");
@@ -128,10 +123,6 @@ function releaseBuild(): { dir: string; versions: Record<string, string> } {
       execFileSync("npm", ["view", p, "version"], { encoding: "utf8" }).trim()
     ])
   );
-  // cf and wrangler, at the versions this repository deploys with.
-  const { devDependencies } = JSON.parse(
-    readFileSync(path.join(DIR, "package.json"), "utf8")
-  ) as { devDependencies: Record<string, string> };
   writeFileSync(
     path.join(dir, "package.json"),
     JSON.stringify({
@@ -144,7 +135,7 @@ function releaseBuild(): { dir: string; versions: Record<string, string> } {
         // agents' skills runner imports this optional peer, so a Think app bundles it.
         "just-bash": "^3.0.0"
       },
-      devDependencies
+      devDependencies: installedTools(DIR)
     })
   );
   execFileSync(
