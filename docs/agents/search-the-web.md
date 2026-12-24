@@ -10,7 +10,7 @@ This page covers what the SDK adds on top of the API. For the binding, the provi
 
 You need:
 
-- An `AI` binding: `AI: bindings.ai()` in `cloudflare.config.ts`.
+- An `AI` binding: `AI: bindings.ai({ dev: { remote: true } })` in `cloudflare.config.ts`.
 - workerd 1.20260924.1 or later, which is where `env.AI.websearch()` arrived. Every dev server `cf` runs has it: `@cloudflare/vite-plugin` 2.0, and `wrangler` 4.163.0 or later.
 - AI Gateway credits or a provider key on the gateway, in the account the Worker runs in. That account pays for every search. The `AI` binding always calls Cloudflare, so under `cf dev` searches run against, and bill, the account you are logged in to.
 

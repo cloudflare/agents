@@ -61,7 +61,7 @@ design: a model this package cannot name exactly is yours to construct.
 export default defineConfig({
   worker: {
     ...worker,
-    env: { AI: bindings.ai() }
+    env: { AI: bindings.ai({ dev: { remote: true } }) }
   }
 });
 ```

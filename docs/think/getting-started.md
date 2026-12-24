@@ -20,12 +20,13 @@ By the end of this tutorial you will have a Think agent that:
 ```sh
 mkdir my-think-agent && cd my-think-agent
 npm init -y
+npm pkg set type=module
 ```
 
 Install dependencies:
 
 ```sh
-npm install @cloudflare/think @cloudflare/computer agents ai zod react react-dom
+npm install @cloudflare/think @cloudflare/computer agents ai @ai-sdk/react zod react react-dom
 npm install -D cf @cloudflare/vite-plugin@^2 @cloudflare/workers-types @vitejs/plugin-react @tailwindcss/vite tailwindcss typescript vite
 ```
 
@@ -57,7 +58,7 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
-      AI: bindings.ai(),
+      AI: bindings.ai({ dev: { remote: true } }),
       MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
     }
   }
