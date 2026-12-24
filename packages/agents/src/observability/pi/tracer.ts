@@ -392,6 +392,13 @@ class ToolCall {
   piName?: string;
   /** The tool's output, as text: recorded when the span ends, to fit with everything else. */
   result?: string;
+  /**
+   * The failure text of the call's result: its error diagnostics' messages
+   * (a throw's text is only there), else its output. Kept for the task's `failed`
+   * status, which comes after and would otherwise replace it with pi's
+   * generic message.
+   */
+  failure?: string;
   /** pi aborted the call: written when its run settles, since a closing harness aborts calls it resumes later. */
   aborted = false;
   /** The anchor of the call's phase running in this process, renamed with the call's span. */
@@ -604,7 +611,7 @@ class ToolPhase extends Phase {
     if (status.status === "error")
       this.tool.span.fail(
         status.error?.name ?? "tool_error",
-        this.tracer.text(status.error?.message)
+        this.tool.failure ?? this.tracer.text(status.error?.message)
       );
   }
 }
@@ -1853,8 +1860,17 @@ export class Tracer {
               const output = result.output ? textOf(result.output) : undefined;
               // Recorded when the span ends (`writeTool`), to fit with the arguments.
               if (result.isError) {
-                const message = this.text(output);
-                phase.tool.result = message;
+                // A tool that throws has its error in `diagnostics`, not `output`.
+                const errors = (result.diagnostics ?? [])
+                  .filter((d) => d.severity === "error" && d.message)
+                  .map((d) => d.message);
+                // As pi's own error text: the error diagnostics, else the output.
+                // The output a tool streamed before it threw stays out of the status.
+                const message = this.text(errors.join("\n") || output);
+                phase.tool.failure = message;
+                phase.tool.result = this.text(
+                  [output, ...errors].filter(Boolean).join("\n") || undefined
+                );
                 phase.tool.span.fail("tool_error", message);
               } else {
                 phase.tool.result = output;
