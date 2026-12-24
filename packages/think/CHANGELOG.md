@@ -1,5 +1,15 @@
 # @cloudflare/think
 
+## 0.26.2
+
+### Patch Changes
+
+- [#4158](https://github.com/cloudflare/agents/pull/4158) [`6738063`](https://github.com/cloudflare/agents/commit/6738063b309326e420742b2cb3e1b34e546336aa) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Think's missing-`AI`-binding error, the web fetch and search doc comments, and the Think and ai-chat READMEs now show `bindings.ai({ dev: { remote: true } })`, which model calls need under `cf dev`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md#ai).
+
+- [#4014](https://github.com/cloudflare/agents/pull/4014) [`3bbf23d`](https://github.com/cloudflare/agents/commit/3bbf23dcc48b2fc21a137d6b0c470f97eb06b7f0) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Error messages, doc comments and READMEs now describe bindings in `cloudflare.config.ts` and commands from the `cf` CLI instead of `wrangler.jsonc` and Wrangler. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).
+
+- [#4132](https://github.com/cloudflare/agents/pull/4132) [`cf75e89`](https://github.com/cloudflare/agents/commit/cf75e8955e73360491aab183146b97cc9696fa0f) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: `onChatResponse` now receives the stored partial reply (with its id) when a turn is stopped, instead of an empty message.
+
 ## 0.26.1
 
 This release fixes what people see when a model call fails or stalls. If you override `onChatError` to hide provider errors, connected tabs now get your text when a call fails for good. A messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, after a stalled call is retried. See [`onChatError`](https://github.com/cloudflare/agents/blob/main/docs/think/lifecycle-hooks.md#onchaterror).

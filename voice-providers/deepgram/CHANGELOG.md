@@ -1,5 +1,11 @@
 # @cloudflare/voice-deepgram
 
+## 0.2.2
+
+### Patch Changes
+
+- [#3555](https://github.com/cloudflare/agents/pull/3555) [`787ee85`](https://github.com/cloudflare/agents/commit/787ee854075daf7c2ead77012f13751115f9fcda) Thanks [@github-actions](https://github.com/apps/github-actions)! - Request `utterance_end_ms` (new `utteranceEndMs` option, default the larger of 1000 and `endpointingMs`, omitted above 5000) and flush buffered finalized segments on `UtteranceEnd`, so utterances that never receive `speech_final` are no longer merged into the next turn or lost. See the [Deepgram provider README](https://github.com/cloudflare/agents/blob/main/voice-providers/deepgram/README.md).
+
 ## 0.2.1
 
 ### Patch Changes

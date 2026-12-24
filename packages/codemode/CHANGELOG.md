@@ -1,5 +1,15 @@
 # @cloudflare/codemode
 
+## 0.5.12
+
+### Patch Changes
+
+- [#4014](https://github.com/cloudflare/agents/pull/4014) [`3bbf23d`](https://github.com/cloudflare/agents/commit/3bbf23dcc48b2fc21a137d6b0c470f97eb06b7f0) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Error messages, doc comments and READMEs now describe bindings in `cloudflare.config.ts` and commands from the `cf` CLI instead of `wrangler.jsonc` and Wrangler. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).
+
+- [#3496](https://github.com/cloudflare/agents/pull/3496) [`d887f6f`](https://github.com/cloudflare/agents/commit/d887f6fb3f9a64e99e227500170fea1cb7c9d137) Thanks [@github-actions](https://github.com/apps/github-actions)! - `createCodeTool` (and the browser and TanStack AI variants) now cap the `result` and `logs` they return to the model, and the error and console output in a failure message, using `truncateResult`'s `--- TRUNCATED ---` marker ([#3495](https://github.com/cloudflare/agents/issues/3495)).
+
+- [#4143](https://github.com/cloudflare/agents/pull/4143) [`80f6af7`](https://github.com/cloudflare/agents/commit/80f6af70aaf082261714d2ad897a938b3afcf63b) Thanks [@github-actions](https://github.com/apps/github-actions)! - `DynamicWorkerExecutor` and `IframeSandboxExecutor` now return `{ error, logs }` when sandbox code throws a value that cannot be converted to a string. Before, `DynamicWorkerExecutor.execute()` rejected, and `IframeSandboxExecutor` waited out its timeout on values such as `throw null`.
+
 ## 0.5.11
 
 `DynamicWorkerExecutor` can now cap a sandbox's CPU time and subrequests: `new DynamicWorkerExecutor({ loader, limits: { cpuMs, subRequests } })`. Unlike `timeout`, `cpuMs` also stops code that never yields, such as `while (true) {}`. A run or tool call that throws an empty error message is now reported as failed. There's nothing you need to change. This is `@cloudflare/codemode`, not Pi's code mode.

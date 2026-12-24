@@ -45,5 +45,5 @@
   },
   "type": "module",
   "types": "dist/index.d.ts",
-  "version": "3.0.12"
+  "version": "3.0.13"
 }
