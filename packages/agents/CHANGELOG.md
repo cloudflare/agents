@@ -1,5 +1,29 @@
 # @cloudflare/agents
 
+## 0.38.2
+
+### Patch Changes
+
+- [#4158](https://github.com/cloudflare/agents/pull/4158) [`6738063`](https://github.com/cloudflare/agents/commit/6738063b309326e420742b2cb3e1b34e546336aa) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Think's missing-`AI`-binding error, the web fetch and search doc comments, and the Think and ai-chat READMEs now show `bindings.ai({ dev: { remote: true } })`, which model calls need under `cf dev`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md#ai).
+
+- [#4014](https://github.com/cloudflare/agents/pull/4014) [`3bbf23d`](https://github.com/cloudflare/agents/commit/3bbf23dcc48b2fc21a137d6b0c470f97eb06b7f0) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Error messages, doc comments and READMEs now describe bindings in `cloudflare.config.ts` and commands from the `cf` CLI instead of `wrangler.jsonc` and Wrangler. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).
+
+- [#4152](https://github.com/cloudflare/agents/pull/4152) [`46eb1d2`](https://github.com/cloudflare/agents/commit/46eb1d23ac2a1542972db243504e45ee2ad86649) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Building a chat reply no longer copies the whole message once per streamed chunk when a provider sends different `providerMetadata` on each chunk. See [Chat agents](https://developers.cloudflare.com/agents/agent-class/communication-channels/chat/chat-agents/).
+
+- [#4147](https://github.com/cloudflare/agents/pull/4147) [`2549a7f`](https://github.com/cloudflare/agents/commit/2549a7f906568f6532f22f23f56182e4fe4c98e3) Thanks [@ben-reitz](https://github.com/ben-reitz)! - MCP requests that need the user to authorize at the same time now all throw `MCPAuthorizationRequiredError` with the link; one of them could throw a plain `UnauthorizedError` instead. See [OAuth](https://developers.cloudflare.com/agents/model-context-protocol/guides/oauth-mcp-client/).
+
+- [#4154](https://github.com/cloudflare/agents/pull/4154) [`33072ed`](https://github.com/cloudflare/agents/commit/33072ed8ea9bec300de3e18f307c4ff32dfb00d8) Thanks [@github-actions](https://github.com/apps/github-actions)! - Move the exact `@modelcontextprotocol/sdk` peer and dev dependency from 1.32.2 to 1.32.3; with `WorkerTransport` and an `eventStore`, a `Last-Event-ID` issued before the upgrade now gets a 400, so those clients can't replay missed events and need to open a new stream.
+
+- [#3555](https://github.com/cloudflare/agents/pull/3555) [`787ee85`](https://github.com/cloudflare/agents/commit/787ee854075daf7c2ead77012f13751115f9fcda) Thanks [@github-actions](https://github.com/apps/github-actions)! - `WorkersAINova3STT` flushes buffered finalized words on `UtteranceEnd`, so utterances that never receive `speech_final` are no longer merged into the next turn or lost. `utteranceEndMs` now defaults to the larger of 1000 and `endpointingMs`, and is not sent above 5000. See [Voice providers](https://github.com/cloudflare/agents/blob/main/docs/agents/voice.md#providers).
+
+- [#4127](https://github.com/cloudflare/agents/pull/4127) [`aece699`](https://github.com/cloudflare/agents/commit/aece699281f555975cdd4f597c61a6f8c16b99e9) Thanks [@github-actions](https://github.com/apps/github-actions)! - Run `sanitizeMessageForPersistence()` on incoming user messages (chat requests and `saveMessages()`) before they are stored, as it did before 0.12.4.
+
+- [#4132](https://github.com/cloudflare/agents/pull/4132) [`cf75e89`](https://github.com/cloudflare/agents/commit/cf75e8955e73360491aab183146b97cc9696fa0f) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: `onChatResponse` now receives the stored partial reply (with its id) when a turn is stopped, instead of an empty message.
+
+- [#4150](https://github.com/cloudflare/agents/pull/4150) [`262cf4d`](https://github.com/cloudflare/agents/commit/262cf4d8205d4ab8c12351a1df72d12b1b0eca3e) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `agents/models/pi-ai`: replies from Workers AI's Llama, Mistral, gpt-oss, Granite and Qwen 2.5 models no longer stop at 256 tokens when `streamSimple` or the Pi harness sets no `maxTokens`. See [Models for pi-ai](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#output-limit).
+
+- [#2755](https://github.com/cloudflare/agents/pull/2755) [`ccd4847`](https://github.com/cloudflare/agents/commit/ccd4847fc4595774e4160f658cb765ce003059e9) Thanks [@github-actions](https://github.com/apps/github-actions)! - Allow AI SDK and pi-ai dynamic routes backed only by Workers AI to opt in to Workers AI request settings and disable thinking. See [Models](https://developers.cloudflare.com/agents/api-reference/models/).
+
 ## 0.38.1
 
 ### Patch Changes
