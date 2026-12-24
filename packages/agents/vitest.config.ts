@@ -17,7 +17,6 @@ export default defineConfig({
       "src/observability/pi/tests/vitest.config.ts",
       "src/x402-tests/vitest.config.ts",
       "src/chat/__tests__/vitest.config.ts",
-      "src/webmcp-tests/vitest.config.ts",
       // Runs fixtures/otel under `cf dev`.
       "src/otel-tests/vitest.config.ts"
       // "src/e2e-tests/vitest.config.ts" — excluded from the default unit target

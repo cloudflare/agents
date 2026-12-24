@@ -2578,12 +2578,6 @@
     "WebChannelClientOptions",
     "WebChannelClientState"
   ],
-  "agents/experimental/webmcp": [
-    "registerWebMcp",
-    "WebMcpHandle",
-    "WebMcpLogger",
-    "WebMcpOptions"
-  ],
   "agents/harness/container": [
     "claudeCode",
     "ClaudeCodeAgentOptions",
