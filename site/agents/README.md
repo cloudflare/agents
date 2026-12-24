@@ -6,13 +6,14 @@ Built with **Astro** and deployed to Cloudflare Workers.
 
 ## Getting Started
 
-First, install dependencies:
+First, install dependencies and build the Agents SDK, which the MCP server imports. Run this in the root of the repo:
 
 ```bash
-npm install #run this in the root of the repo
+pnpm install
+pnpm exec nx build agents
 ```
 
-Then run the development server:
+Then run the development server, in `site/agents`:
 
 ```bash
 npm start
@@ -77,16 +78,11 @@ It pulls the docs from Github, chunks them with a recursive chunker, and indexes
 
 ### Ratelimiting
 
-To avoid ratelimiting by GitHub, you can set the `GITHUB_TOKEN` secret with `npx cf workers secrets update GITHUB_TOKEN --worker agents-site`. For local development, copy `src/.env_example` to `.env`.
+To avoid ratelimiting by GitHub, you can set the `GITHUB_TOKEN` secret with `npx cf workers secrets update GITHUB_TOKEN --worker agents-site`. For local development, copy `src/.env_example` to `.env` and replace the placeholder with a real token. Without a token, skip this step: GitHub rejects the placeholder, and searches fail.
 
 ## Development
 
-To run this server locally, you can use the following command:
-
-```bash
-npm install
-npm start
-```
+The server runs with the site at `http://localhost:4321/mcp`: see [Getting Started](#getting-started).
 
 You can test this server with the MCP Inspector.
 
