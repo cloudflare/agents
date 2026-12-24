@@ -15,7 +15,7 @@ export default defineConfig({
     exclude: [path.join(testsDir, "deployed-recovery.test.ts")],
     testTimeout: 120_000,
     hookTimeout: 60_000,
-    // Spawns `wrangler dev`; give the pool room to terminate the worker after
+    // Spawns `cf dev`; give the pool room to terminate the worker after
     // workerd + sockets drain so a slow teardown doesn't fail a green run.
     teardownTimeout: 60_000,
     fileParallelism: false
