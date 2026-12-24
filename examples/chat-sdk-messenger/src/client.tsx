@@ -192,26 +192,25 @@ function LocalhostTunnelModal() {
           />
           <div>
             <Text size="lg" bold>
-              Open the tunnel URL
+              Telegram can't reach localhost
             </Text>
             <span className="mt-3 block">
               <Text size="sm" variant="secondary">
-                This example starts a Quick Tunnel for Telegram webhooks. Check
-                the terminal where `npm start` is running, copy the printed
-                `trycloudflare.com` URL, and open that HTTPS page instead.
+                To receive Telegram messages, deploy this example, or press `t`
+                then Enter in the terminal where `npm start` is running and open
+                the `trycloudflare.com` URL it prints. The setup button only
+                works from one of those.
               </Text>
             </span>
             <span className="mt-3 block">
               <Text size="sm" variant="secondary">
-                Telegram cannot use `localhost` as a webhook URL, so the setup
-                button only works from the tunnel or deployed Worker URL.
+                While the tunnel is open, anyone with its URL can use this
+                dashboard and read your checkout's source files. Close it when
+                you are done.
               </Text>
             </span>
             <div className="mt-5 flex flex-wrap gap-3">
-              <Button onClick={() => window.location.reload()}>
-                I opened the tunnel URL
-              </Button>
-              <Button variant="secondary" onClick={() => setDismissed(true)}>
+              <Button onClick={() => setDismissed(true)}>
                 Continue locally
               </Button>
             </div>
@@ -253,7 +252,7 @@ function SetupCard({ setup }: { setup: AdminSetupInfo | null }) {
 
       setWebhookResult(
         result.alreadyConfigured
-          ? "Telegram already points at this tunnel."
+          ? "Telegram already points at this URL."
           : result.description
       );
     } catch (error) {
@@ -303,8 +302,9 @@ function SetupCard({ setup }: { setup: AdminSetupInfo | null }) {
           {!isHttpsOrigin && (
             <span className="mt-2 block">
               <Text size="xs" variant="secondary">
-                Telegram requires an HTTPS webhook. Start `npm start`, open the
-                printed `trycloudflare.com` URL, then click this button there.
+                Telegram requires an HTTPS webhook. Click this button from a
+                tunnel URL (press `t` then Enter in the terminal) or from the
+                deployed Worker.
               </Text>
             </span>
           )}
