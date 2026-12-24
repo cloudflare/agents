@@ -385,26 +385,6 @@
       "import": "./dist/chat-sdk/index.js",
       "require": "./dist/chat-sdk/index.js"
     },
-    "./ai-chat-agent": {
-      "types": "./dist/ai-chat-agent.d.ts",
-      "import": "./dist/ai-chat-agent.js",
-      "require": "./dist/ai-chat-agent.js"
-    },
-    "./ai-chat-v5-migration": {
-      "types": "./dist/ai-chat-v5-migration.d.ts",
-      "import": "./dist/ai-chat-v5-migration.js",
-      "require": "./dist/ai-chat-v5-migration.js"
-    },
-    "./ai-react": {
-      "types": "./dist/ai-react.d.ts",
-      "import": "./dist/ai-react.js",
-      "require": "./dist/ai-react.js"
-    },
-    "./ai-types": {
-      "types": "./dist/ai-types.d.ts",
-      "import": "./dist/ai-types.js",
-      "require": "./dist/ai-types.js"
-    },
     "./email": {
       "types": "./dist/email.d.ts",
       "import": "./dist/email.js",
