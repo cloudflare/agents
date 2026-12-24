@@ -7,18 +7,19 @@ entering sensitive data — using [Browser Run Live View](https://developers.clo
 
 ## What it demonstrates
 
-- The agent's `execute` tool exposes the `cdp.*` connector (a live browser). The
-  model calls `cdp.getLiveViewUrl()` to mint a link a human can open to watch and
-  control the session in real time.
-- The host-side `connector.liveView()` helper, surfaced through a `liveView()`
-  callable, drives the **Live browser** panel — it lists the shared session's
-  open tabs and their Live View URLs.
-- A `reuse`-mode browser session that persists across turns, so a page the agent
-  opens stays open while the human acts, and the next turn continues against the
-  same tabs and cookies.
+- [`browserTool`](../../docs/agents/browse-the-web.md#persistent-browser) gives
+  the model one browser that stays open between turns. A page the agent opens
+  stays open while the human acts, and the next turn continues against the same
+  tabs and cookies.
+- `browser.liveView()`, surfaced through a `liveView()` callable, drives the
+  **Live browser** panel: it lists the browser's open tabs and a Live View URL
+  for each, where a human can watch and take control in real time.
+- Live View URLs give whoever holds them control of the browser, so they go to
+  the UI and never to the model.
 
-The handoff pattern: the agent opens a page → surfaces a Live View link → you
-complete the step in the Live browser panel → you tell the agent to continue.
+The handoff pattern: the agent opens a page → ends its turn and asks for help →
+you complete the step in the Live browser panel → you tell the agent to
+continue.
 
 ## Running
 
@@ -45,18 +46,27 @@ Then open the **Live browser** panel, complete the step, and reply "continue".
 `src/server.ts` — a `Think` agent:
 
 ```ts
+browser = new Browser({ provider: browserRun(this.env.BROWSER) });
+
+constructor(ctx: AgentContext, env: Env) {
+  super(ctx, env);
+  this.lifecycle.use(this.browser);
+}
+
 getTools() {
   return {
-    // cdp.* (incl. cdp.getLiveViewUrl) from env.BROWSER; reuse = one shared session
-    execute: createExecuteTool(this, { session: { mode: "reuse", key: "main" } })
+    browser: browserTool({ browser: this.browser, loader: this.env.LOADER })
   };
 }
 
 @callable()
 async liveView() {
-  return (await this.#browser().liveView({ mode: "tab" })) ?? null;
+  return (await this.browser.liveView({ mode: "tab" })) ?? null;
 }
 ```
+
+An idle browser closes after 10 minutes. Pass `keepAliveMs` (up to 20 minutes) to
+`browserRun()` to give people longer.
 
 `src/client.tsx` — a chat UI (`useAgent` + `useAgentChat`) plus a Live browser
 panel that polls `liveView()` and renders the session as a **tabbed browser**: a
@@ -68,17 +78,10 @@ selection is keyed by stable `targetId`, so the background refresh that re-mints
 Live View URLs never reloads the iframe out from under a human mid-task. An
 "Open" link is offered as a fallback (some pages block embedding).
 
-The Worker entry re-exports the codemode runtime facet that backs the execute
-tool:
-
-```ts
-export { CodemodeRuntime } from "agents/browser";
-```
-
 ## Configuration
 
 `cloudflare.config.ts` binds Workers AI (`AI`), Browser Run (`BROWSER`, remote), and a
-Worker Loader (`LOADER`) for the sandboxed `execute` tool.
+Worker Loader (`LOADER`) that runs the model's code in a sandbox.
 
 ## Related
 
