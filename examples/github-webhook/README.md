@@ -39,28 +39,24 @@ GITHUB_WEBHOOK_SECRET=your-secret-here
 npm start
 ```
 
-### 4. Expose your local server (for testing)
+### 4. Forward webhooks to your local server
 
-Since GitHub needs to reach your webhook endpoint, use a tool like ngrok:
+GitHub can't reach `localhost`. Its CLI can forward webhooks there without making your dev server public. You need the [GitHub CLI](https://cli.github.com/) and admin access to the repository.
 
 ```bash
-ngrok http 5173
+gh extension install cli/gh-webhook
+gh webhook forward \
+  --repo=owner/repo \
+  --events=push,pull_request,issues,issue_comment,star,fork,release \
+  --url=http://localhost:5173/webhooks/github/owner/repo \
+  --secret=your-secret-here
 ```
 
-Copy the ngrok URL (e.g., `https://abc123.ngrok-free.dev`). `vite.config.ts` lets requests through from ngrok's domains; for another tunnel, add its host to `server.allowedHosts` there.
+Use the same secret as `GITHUB_WEBHOOK_SECRET`, and leave the command running. It is for testing only, and only one person can forward a repository's webhooks at a time. See [GitHub's guide](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/using-the-github-cli-to-forward-webhooks-for-testing).
 
-### 5. Configure GitHub Webhook
+Don't put a public tunnel, such as ngrok, in front of the dev server instead. Anyone with the tunnel's URL could read your source files and change the stored data.
 
-1. Go to your GitHub repository → **Settings** → **Webhooks**
-2. Click **Add webhook**
-3. Configure:
-   - **Payload URL**: `https://your-ngrok-url.ngrok-free.dev/webhooks/github/owner/repo`
-   - **Content type**: `application/json`
-   - **Secret**: Same value as `GITHUB_WEBHOOK_SECRET`
-   - **Events**: Select which events to receive (or "Send me everything")
-4. Click **Add webhook**
-
-### 6. Connect to your repo
+### 5. Connect to your repo
 
 Open `http://localhost:5173` in your browser, enter your repository name (e.g., `cloudflare/agents`), and click Connect.
 
@@ -131,7 +127,16 @@ secret, so pass your `.env` file:
 npx cf deploy --secrets-file .env
 ```
 
-After deploying, update your GitHub webhook URL to your deployed worker URL.
+Then add the webhook on GitHub:
+
+1. Go to your GitHub repository → **Settings** → **Webhooks**
+2. Click **Add webhook**
+3. Configure:
+   - **Payload URL**: `https://your-worker-url/webhooks/github/owner/repo`
+   - **Content type**: `application/json`
+   - **Secret**: Same value as `GITHUB_WEBHOOK_SECRET`
+   - **Events**: Select which events to receive (or "Send me everything")
+4. Click **Add webhook**
 
 Later deploys only need `pnpm run deploy`. To change the secret afterwards:
 
