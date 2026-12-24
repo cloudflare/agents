@@ -38,8 +38,8 @@ Standardise on `.env` / `.env.example`.
 - [x] `github-webhook/` — uses `.env.example`
 - [x] `mcp-client/` — uses `.env.example`
 - [x] `playground/` — uses `.env.example`
-- [x] `resumable-stream-chat/` — no secrets, uses Workers AI
-- [x] `tictactoe/` — no secrets, uses Workers AI
+- [x] `resumable-stream-chat/` — uses `.env.example`
+- [x] `tictactoe/` — uses `.env.example`
 
 ## SPA routing
 
