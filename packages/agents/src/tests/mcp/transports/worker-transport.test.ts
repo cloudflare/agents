@@ -8,6 +8,9 @@ import {
   type WorkerTransportOptions
 } from "../../../mcp/server/worker-transport";
 import { z } from "zod";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { DurableObjectEventStore } from "../../../mcp/server/event-store";
 
 /**
  * Tests for WorkerTransport, focusing on CORS and protocol version handling
@@ -2030,6 +2033,101 @@ describe("WorkerTransport", () => {
         `${storedStreamId}_100`,
         expect.objectContaining({ send: expect.any(Function) })
       );
+    });
+
+    it("replays standalone stream events from DurableObjectEventStore after the transport is recreated", async () => {
+      const stub = env.TestOAuthAgent.get(
+        env.TestOAuthAgent.idFromName(`event-store-${crypto.randomUUID()}`)
+      );
+      await runInDurableObject(stub, async (_instance, ctx) => {
+        const stateKey = "worker-transport-state";
+        const createTransport = async () =>
+          setupTransport(createTestServer(), {
+            sessionIdGenerator: () => "persisted-session",
+            eventStore: new DurableObjectEventStore(ctx.storage),
+            storage: {
+              get: () => ctx.storage.get<TransportState>(stateKey),
+              set: (state: TransportState) => ctx.storage.put(stateKey, state)
+            }
+          });
+
+        const readEvents = async (response: Response, count: number) => {
+          const reader = response.body!.getReader();
+          const decoder = new TextDecoder();
+          let text = "";
+          const events: { id: string; data: string }[] = [];
+          while (events.length < count) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            text += decoder.decode(value, { stream: true });
+            let end: number;
+            while ((end = text.indexOf("\n\n")) !== -1) {
+              const block = text.slice(0, end);
+              text = text.slice(end + 2);
+              const id = /^id: (.*)$/m.exec(block)?.[1];
+              const data = /^data: (.*)$/m.exec(block)?.[1];
+              if (id && data) events.push({ id, data });
+            }
+          }
+          await reader.cancel();
+          return events;
+        };
+
+        const getRequest = (lastEventId?: string) =>
+          new Request("http://example.com/", {
+            method: "GET",
+            headers: {
+              Accept: "text/event-stream",
+              "mcp-session-id": "persisted-session",
+              ...(lastEventId ? { "Last-Event-ID": lastEventId } : {})
+            }
+          });
+
+        const notification = (data: string) => ({
+          jsonrpc: "2.0" as const,
+          method: "notifications/message",
+          params: { level: "info" as const, data }
+        });
+
+        const first = await createTransport();
+        const initResponse = await first.handleRequest(
+          new Request("http://example.com/", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream"
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: "1",
+              method: "initialize",
+              params: {
+                capabilities: {},
+                clientInfo: { name: "test", version: "1.0" },
+                protocolVersion: "2025-03-26"
+              }
+            })
+          })
+        );
+        expect(initResponse.status).toBe(200);
+        await initResponse.body?.cancel();
+
+        const stream = await first.handleRequest(getRequest());
+        expect(stream.status).toBe(200);
+        await first.send(notification("first"));
+        await first.send(notification("second"));
+        const [firstEvent, secondEvent] = await readEvents(stream, 2);
+        expect(JSON.parse(firstEvent.data).params.data).toBe("first");
+        expect(JSON.parse(secondEvent.data).params.data).toBe("second");
+
+        // A new transport over the same storage, as after hibernation
+        const second = await createTransport();
+        const replay = await second.handleRequest(getRequest(firstEvent.id));
+        expect(replay.status).toBe(200);
+        const [replayed] = await readEvents(replay, 1);
+        expect(replayed.id).toBe(secondEvent.id);
+        expect(JSON.parse(replayed.data).params.data).toBe("second");
+      });
     });
   });
 
