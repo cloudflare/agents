@@ -21,68 +21,34 @@
  * no-active-stream window.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 import {
   createFrameCollector,
-  createWranglerHarness,
-  killProcess,
-  killProcessOnPort,
   pollUntil,
   rpcCall,
-  sendChatMessage,
-  sleep
+  sendChatMessage
 } from "./harness";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18804;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-chat-recovering-state");
-
-const harness = createWranglerHarness({
-  port: PORT,
-  persistDir: PERSIST_DIR,
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  cwd: __dirname,
-  label: "recovering"
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18804
 });
 
 const AGENT_NAME = "chat-recovering-e2e";
-const agentUrl = `${harness.url}/agents/chat-recovery-test-agent/${AGENT_NAME}`;
+const agentUrl = `${server.url}/agents/chat-recovery-test-agent/${AGENT_NAME}`;
 
 type RecoveringFlag = { requestId?: string; at?: number } | null;
 
 const RECOVERING_FRAME = "cf_agent_chat_recovering";
 
 describe("chat recovering-status broadcast e2e (#1620)", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("sets and clears the recovering flag and broadcasts the clear frame during recovery", async () => {
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.start();
 
     // Not recovering before anything happens.
     expect(
@@ -101,11 +67,7 @@ describe("chat recovering-status broadcast e2e (#1620)", () => {
 
     // SIGKILL mid-turn, then restart against the same persist dir so the
     // recovery alarm fires and schedules the continuation.
-    await killProcess(wrangler);
-    wrangler = null;
-    await harness.waitForPortFree();
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.restart();
 
     // Connect a live frame collector immediately so it is present for the
     // duration of the continuation (and can observe broadcasts). It sends

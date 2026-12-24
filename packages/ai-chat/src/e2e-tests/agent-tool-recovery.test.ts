@@ -23,21 +23,14 @@
  * suite doesn't already cover, at a large flakiness/runtime cost.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  createWranglerHarness,
-  killProcess,
-  killProcessOnPort,
-  pollUntil,
-  rpcCall
-} from "./harness";
+import { cfDevServer } from "../../../../scripts/e2e/cf-dev";
+import { pollUntil, rpcCall } from "./harness";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18805;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-agent-tool-recovery-state");
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18805
+});
 
 type AgentToolRunStatus = {
   runId: string;
@@ -45,44 +38,15 @@ type AgentToolRunStatus = {
   error: string | null;
 };
 
-const harness = createWranglerHarness({
-  port: PORT,
-  persistDir: PERSIST_DIR,
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  cwd: __dirname,
-  label: "agent-tool-recovery"
-});
-
-const PARENT_URL = `${harness.url}/agents/chat-recovery-helper-parent/sub-agent-recovery-e2e`;
+const PARENT_URL = `${server.url}/agents/chat-recovery-helper-parent/sub-agent-recovery-e2e`;
 
 describe("sub-agent agent-tool recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("recovers a legacy-false child after SIGKILL and collects its terminal result (#2044)", async () => {
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.start();
 
     const runId = `agent-tool-${Date.now()}`;
     await rpcCall(PARENT_URL, "startHelperAgentToolRun", [
@@ -109,7 +73,7 @@ describe("sub-agent agent-tool recovery e2e", () => {
 
     // Force a real isolate crash mid-run, then restart against the same persist
     // dir (the production eviction this recovery exists for).
-    wrangler = await harness.restart(wrangler);
+    await server.restart();
 
     // #1630 progress-keyed re-attach: the re-attached parent follows the
     // self-healing child to its REAL terminal instead of sealing it

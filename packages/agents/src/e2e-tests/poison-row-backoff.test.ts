@@ -9,29 +9,14 @@
  * gaps grow) while the row stays retained.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  type Harness,
-  callAgentByPath,
-  killProcess,
-  killProcessOnPort,
-  sleep,
-  startWrangler,
-  waitForPortFree,
-  waitForReady
-} from "./recovery-helpers";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { callAgentByPath } from "./recovery-helpers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18823;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-poison-backoff");
-const harness: Harness = {
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  port: PORT,
-  persistDir: PERSIST_DIR
-};
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18823
+});
 
 const AGENT_NAME = "poison-backoff-e2e";
 const AGENT_PATH = `/agents/poison-backoff-agent/${AGENT_NAME}`;
@@ -44,52 +29,27 @@ type BackoffStatus = {
 
 async function getStatus(): Promise<BackoffStatus> {
   return (await callAgentByPath(
-    harness,
+    server,
     AGENT_PATH,
     "getBackoffStatus"
   )) as BackoffStatus;
 }
 
 describe("poison-row recovery backoff e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("backs off retries exponentially for a retain-forever poison row", async () => {
-    wrangler = startWrangler(harness);
-    await waitForReady(harness);
+    await server.start();
 
-    await callAgentByPath(harness, AGENT_PATH, "startPoisonFiber", [20]);
+    await callAgentByPath(server, AGENT_PATH, "startPoisonFiber", [20]);
     await sleep(3500);
     expect((await getStatus()).runCount).toBe(1);
 
     // SIGKILL mid-flight, then restart. The orphan survives and (because
     // maxAge is 0) is never aged out — recovery retries it forever.
-    await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree(harness);
-    wrangler = startWrangler(harness);
-    await waitForReady(harness);
+    await server.restart();
 
     // Collect retry timestamps for ~60s. With keepAliveIntervalMs 2s the
     // backoff sequence is ~4s, 8s, 16s, 32s … so we expect a handful of

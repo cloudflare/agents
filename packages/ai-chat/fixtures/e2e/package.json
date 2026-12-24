@@ -1,0 +1,13 @@
+{
+  "name": "@cloudflare/agents-fixture-ai-chat-e2e",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "dependencies": {
+    "@cloudflare/ai-chat": "*"
+  },
+  "devDependencies": {
+    "cf": "1.3.0",
+    "wrangler": "^4.176.2"
+  }
+}

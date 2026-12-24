@@ -13,9 +13,9 @@
  *  2. The body is skipped unless `RUN_DEPLOYED_E2E=1`, so even running that
  *     script is a no-op without an explicit opt-in.
  *
- * It deploys `wrangler.deployed.jsonc` (a uniquely-named Worker), drives the
+ * It deploys `fixtures/e2e` under a name of its own, drives the
  * scenarios against the live `*.workers.dev` URL, and ALWAYS deletes the Worker
- * in teardown. Requires an authenticated `wrangler` (run `wrangler whoami`). With
+ * in teardown. Requires an authenticated `cf` (run `cf auth whoami`). With
  * multiple accessible accounts, pin the target with `CLOUDFLARE_ACCOUNT_ID` to
  * avoid an `Authentication error [code: 10000]` from the wrong account.
  *
@@ -24,21 +24,19 @@
  *  2. A normally-completed turn is NOT spuriously recovered by reconnect / idle
  *     churn, and the agent keeps serving fresh turns (the false-positive guard).
  */
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pollUntil, rpcCall, sendChatMessage } from "./harness";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CONFIG = path.join(__dirname, "wrangler.deployed.jsonc");
+const FIXTURE_DIR = path.resolve(import.meta.dirname, "../../fixtures/e2e");
 /**
  * The nightly names the Worker per job (`NIGHTLY_RUN`) and deletes every
- * Worker of the job when it ends; elsewhere the config's name is used.
+ * Worker of the job when it ends.
  */
-const NAME_ARG = process.env.NIGHTLY_RUN
-  ? ` --name "nightly-ai-chat-${process.env.NIGHTLY_RUN}"`
-  : "";
+const WORKER_NAME = process.env.NIGHTLY_RUN
+  ? `nightly-ai-chat-${process.env.NIGHTLY_RUN}`
+  : "chat-recovery-e2e-deployed";
 const AGENT_NAME = "chat-recovery-deployed-e2e";
 const RUN = process.env.RUN_DEPLOYED_E2E === "1";
 
@@ -54,22 +52,33 @@ type RecoveryStatus = {
   assistantMessages: number;
 };
 
-/**
- * Deploy (or redeploy) the test Worker and return its live URL. Merges stderr
- * into stdout because wrangler prints the deployed URL across both streams
- * depending on version.
- */
-function deployOnce(): string {
-  const out = execSync(
-    `npx wrangler deploy --config "${CONFIG}"${NAME_ARG} 2>&1`,
-    {
-      cwd: __dirname,
-      encoding: "utf8",
-      timeout: 180_000,
-      env: { ...process.env, CLOUDFLARE_INCLUDE_PROCESS_ENV: "true" }
-    }
-  );
+/** Run the fixture's `cf` and return what it printed (a deploy's URL is on stderr). */
+function cf(args: string[], timeout: number): string {
+  const bin = path.join(FIXTURE_DIR, "node_modules", ".bin", "cf");
+  const run = spawnSync(bin, args, {
+    cwd: FIXTURE_DIR,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout,
+    env: { ...process.env, E2E_WORKER_NAME: WORKER_NAME }
+  });
+  const out = `${run.stdout ?? ""}${run.stderr ?? ""}`;
   console.log(out);
+  if (run.status !== 0) {
+    throw new Error(`cf ${args[0]} failed:\n${out || String(run.error)}`);
+  }
+  return out;
+}
+
+/** Deploy (or redeploy) the test Worker and return its live URL. */
+function deployOnce(): string {
+  // A redeploy must reset the busy object at once: in the default deferred
+  // mode a Durable Object that is running a turn keeps the old code (up to
+  // 300 s), so the turn is never interrupted within the test's wait.
+  const out = cf(
+    ["deploy", "--durable-objects-code-update-mode", "immediate"],
+    180_000
+  );
   const match = out.match(/https?:\/\/[^\s]+\.workers\.dev/);
   if (!match) {
     throw new Error(
@@ -96,26 +105,15 @@ function deploy(attempts = 3): string {
       execSync("sleep 5");
     }
   }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("wrangler deploy failed");
+  throw lastError instanceof Error ? lastError : new Error("cf deploy failed");
 }
 
 function destroy(): void {
   try {
-    const out = execSync(
-      `npx wrangler delete --config "${CONFIG}"${NAME_ARG} --force 2>&1`,
-      {
-        cwd: __dirname,
-        encoding: "utf8",
-        input: "y\n",
-        timeout: 120_000
-      }
-    );
-    console.log(out);
+    cf(["workers", "delete", WORKER_NAME, "--force"], 120_000);
   } catch (error) {
     // Never let a teardown failure mask the test result, but make the leak loud
-    // so the Worker can be removed manually (`wrangler delete chat-recovery-e2e-deployed`).
+    // so the Worker can be removed manually (`cf workers delete chat-recovery-e2e-deployed`).
     console.warn(
       "[deployed-e2e] failed to delete the test Worker — delete it manually:",
       error

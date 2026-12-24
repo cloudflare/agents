@@ -599,6 +599,14 @@
           "{projectRoot}/src/harness/container/daemon-source.generated.ts",
           "{projectRoot}/src/harness/think/extensions/worker-runtime.generated.ts"
         ]
+      },
+      "test": {
+        "inputs": [
+          "default",
+          "^production",
+          "{workspaceRoot}/packages/agents/fixtures/**/*",
+          "{workspaceRoot}/scripts/e2e/**/*"
+        ]
       }
     }
   },

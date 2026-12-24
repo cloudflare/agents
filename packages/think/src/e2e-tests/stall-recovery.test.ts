@@ -14,22 +14,16 @@
  * a terminal stream error.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18798
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18798;
-const AGENT_URL = `http://127.0.0.1:${PORT}`;
 const AGENT_SLUG = "think-stall-recovery-e2-e-agent";
 const AGENT_NAME = "stall-recovery-e2e";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-stall-recovery-state");
 
 type StallStatus = {
   assistantMessages: number;
@@ -37,62 +31,8 @@ type StallStatus = {
   hasFiberRows: boolean;
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-  child.stdout?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
 function sendChatMessage(text: string): Promise<void> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const timeout = setTimeout(() => {
@@ -133,7 +73,7 @@ function sendChatMessage(text: string): Promise<void> {
 }
 
 async function callAgent(method: string): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const id = crypto.randomUUID();
@@ -172,33 +112,12 @@ async function readStatus(): Promise<StallStatus | null> {
 }
 
 describe("stream-stall watchdog routes into bounded recovery", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("recovers a stalled turn via the scheduled continuation instead of failing terminally (#1626)", async () => {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await sendChatMessage("stall then recover");
 

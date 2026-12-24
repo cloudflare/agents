@@ -35,20 +35,15 @@
  * `packages/think/src/tests/agent-tool-reattach-recovery.test.ts`.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import fs from "node:fs";
+import path from "node:path";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18796
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18796;
-const AGENT_URL = `http://127.0.0.1:${PORT}`;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-reattach-budget-state");
 const CHILD_STEPS = 60;
 
 const TARGET = {
@@ -69,83 +64,8 @@ type TaskStatus = {
   } | null;
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-  child.stdout?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 60, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
-
 function sendChatMessage(text: string): Promise<void> {
-  const url = `${AGENT_URL}/agents/${TARGET.slug}/${TARGET.name}`;
+  const url = `${server.url}/agents/${TARGET.slug}/${TARGET.name}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const timeout = setTimeout(() => {
@@ -188,7 +108,7 @@ async function callAgent(
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${TARGET.slug}/${TARGET.name}`;
+  const url = `${server.url}/agents/${TARGET.slug}/${TARGET.name}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const id = crypto.randomUUID();
@@ -229,29 +149,9 @@ async function readStatus(): Promise<TaskStatus | null> {
 const TERMINAL_STATUSES = new Set(["completed", "error", "aborted"]);
 
 describe("agent-tool re-attach budget under a single deploy", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   // Re-enabled: the root cause was that a recovered child turn minted a NEW
   // request id without re-binding `cf_agent_tool_child_runs.request_id`, so the
@@ -262,8 +162,7 @@ describe("agent-tool re-attach budget under a single deploy", () => {
   // coverage of the rebind lives in
   // `packages/think/src/tests/agent-tool-reattach-recovery.test.ts`.
   it("does not abandon a still-progressing child as `interrupted` when the re-attach budget elapses after a deploy", async () => {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     // Kick the parent turn → runTask → child starts its long ledger loop.
     await sendChatMessage("seed the database");
@@ -278,7 +177,7 @@ describe("agent-tool re-attach budget under a single deploy", () => {
 
     // ONE deploy (code-update reset), mirroring the production incident.
     console.log("[reattach-budget] deploying (SIGKILL + restart)...");
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     // Poll until the parent settles the child run. On `main` it settles
     // `interrupted` at ~budget (120s) while the child is still advancing; with
