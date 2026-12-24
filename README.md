@@ -164,7 +164,7 @@ The [`examples/`](examples) directory has 30+ self-contained demos. A non-exhaus
 - **Auth, payments, comms** — [`auth-agent/`](examples/auth-agent), [`cross-domain/`](examples/cross-domain), [`x402/`](examples/x402), [`x402-mcp/`](examples/x402-mcp), [`email-agent/`](examples/email-agent), [`github-webhook/`](examples/github-webhook), [`push-notifications/`](examples/push-notifications)
 - **Game & misc** — [`tictactoe/`](examples/tictactoe), [`ai-chat/`](examples/ai-chat)
 
-Two examples built with OpenAI's SDKs live in [`openai-sdk/`](openai-sdk): [`chess-app/`](openai-sdk/chess-app), a multiplayer chess app for ChatGPT, and [`call-my-agent/`](openai-sdk/call-my-agent), a phone agent on Twilio and the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/).
+Two more examples live in [`openai-sdk/`](openai-sdk): [`chess-app/`](openai-sdk/chess-app), a multiplayer chess app for ChatGPT, and [`call-my-agent/`](openai-sdk/call-my-agent), a phone agent built with the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/).
 
 Run any example locally:
 
