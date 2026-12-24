@@ -1490,11 +1490,12 @@ speaks only opaque resume outcomes ("available", "succeeded", "expired",
 "unavailable"), and the adapter owns everything provider-specific. None of the
 provider-resume work blocks the v1 merge.
 
-[rfc-workers-ai-gateway-merge.md](./rfc-workers-ai-gateway-merge.md) is directly
+The merge of the Workers AI and AI Gateway providers
+([cloudflare/ai#573](https://github.com/cloudflare/ai/pull/573)) is directly
 related. It solves a lower-level problem: how a Workers AI / AI Gateway backed
 provider can resume an upstream model stream from a provider-owned buffer.
 
-That RFC established:
+That work established:
 
 - run-catalog models on the Workers AI run path can return `cf-aig-run-id`
 - resume uses an SSE event index (`from=N`), not a byte offset or UI message part

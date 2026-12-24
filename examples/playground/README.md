@@ -109,14 +109,8 @@ playground/
 │   ├── client.tsx       # Client entry point
 │   ├── server.ts        # Worker entry point
 │   └── styles.css       # Tailwind styles
-├── testing.md           # Manual testing guide
-├── TODO.md              # Planned improvements
 └── cloudflare.config.ts # Cloudflare configuration
 ```
-
-## Testing
-
-See [testing.md](./testing.md) for a comprehensive guide on manually testing every feature.
 
 ## Configuration
 

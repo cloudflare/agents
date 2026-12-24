@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The Cloudflare Agents SDK: packages, examples, guides and docs in one pnpm workspace. Needs Node 24.
+The Cloudflare Agents SDK: packages, examples and docs in one pnpm workspace. Needs Node 24.
 
 - Before you finish, run `pnpm run check` and the tests for what you changed. `check` doesn't run tests.
 - Running examples use the packages' built output. Rebuild a package to see your change.

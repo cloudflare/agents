@@ -28,7 +28,7 @@ Agents SDK supports multiple human-in-the-loop patterns. Choose based on your us
 | Use Case               | Pattern               | Best For                                           | Example                                                                                                        |
 | ---------------------- | --------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Long-running workflows | Workflow Approval     | Multi-step processes, durable approval gates       | [examples/workflows/](https://github.com/cloudflare/agents/tree/main/examples/workflows)                       |
-| AIChatAgent tools      | `needsApproval`       | Chat-based tool calls with `@cloudflare/ai-chat`   | [guides/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop)           |
+| AIChatAgent tools      | `needsApproval`       | Chat-based tool calls with `@cloudflare/ai-chat`   | [examples/ai-chat/](https://github.com/cloudflare/agents/tree/main/examples/ai-chat)                           |
 | OpenAI Agents SDK      | `needsApproval`       | Using OpenAI's agent SDK with conditional approval | Pattern below                                                                                                  |
 | Client-side tools      | `onToolCall`          | Tools that need browser APIs or user interaction   | Pattern below                                                                                                  |
 | Stateless servers      | Stateless Elicitation | Current MCP tools requesting structured input      | [examples/mcp-elicitation-mrtr/](https://github.com/cloudflare/agents/tree/main/examples/mcp-elicitation-mrtr) |
@@ -367,7 +367,7 @@ This sends a `tool_result` to the LLM with your custom error text, so it can res
 
 `addToolOutput` with `state: "output-error"` does **not** auto-continue — it gives you full control over what happens next. If you want the LLM to respond to the error, call `sendMessage()` afterward.
 
-See the complete example: [guides/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop)
+See the complete example: [examples/ai-chat/](https://github.com/cloudflare/agents/tree/main/examples/ai-chat)
 
 ### Surviving restarts while waiting for a human
 
@@ -647,7 +647,7 @@ async submitForApproval(request: ApprovalRequest): Promise<string> {
 | Pattern               | Location                                                                                                       | Description                                        |
 | --------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | Workflow approval     | [examples/workflows/](https://github.com/cloudflare/agents/tree/main/examples/workflows)                       | Multi-step task processing with approval gate      |
-| AIChatAgent tools     | [guides/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop)           | Chat tool approval with needsApproval + onToolCall |
+| AIChatAgent tools     | [examples/ai-chat/](https://github.com/cloudflare/agents/tree/main/examples/ai-chat)                           | Chat tool approval with needsApproval + onToolCall |
 | Stateless Elicitation | [examples/mcp-elicitation-mrtr/](https://github.com/cloudflare/agents/tree/main/examples/mcp-elicitation-mrtr) | Stateless multi-round input                        |
 
 For detailed API documentation, see:

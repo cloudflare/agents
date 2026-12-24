@@ -15,7 +15,6 @@
       "!{projectRoot}/src/react-tests/**/*",
       "!{projectRoot}/src/node-tests/**/*",
       "!{projectRoot}/src/e2e/**/*",
-      "!{projectRoot}/evals/**/*",
       "!{projectRoot}/vitest.config.*"
     ]
   },
