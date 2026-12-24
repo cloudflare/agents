@@ -35,9 +35,7 @@
   "license": "MIT",
   "version": "0.0.0",
   "devDependencies": {
-    "@ai-sdk/anthropic": "^4.0.0",
     "@ai-sdk/google": "^4.0.0",
-    "@ai-sdk/react": "^4.0.0",
     "@changesets/changelog-github": "^0.7.0",
     "@changesets/cli": "^2.31.0",
     "@cloudflare/vite-plugin": "2.2.2",
@@ -53,7 +51,6 @@
     "@vitejs/plugin-react": "^6.0.3",
     "@vitest/browser": "^4.1.11",
     "@vitest/browser-playwright": "^4.1.11",
-    "@vitest/runner": "^4.1.10",
     "agents": "workspace:*",
     "ai": "^7.0.0",
     "cf": "1.3.0",
