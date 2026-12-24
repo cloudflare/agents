@@ -184,6 +184,8 @@ export function convertV4Message<M extends { parts: unknown[] }>(
  * covers them all, and leaves the stored rows as they are.
  *
  * Not covered: what `compact()` gives a compaction function, and `search()`.
+ * A new method of `Session` has to be sorted into converted here or not: the
+ * lists in `tests/stored-v4-parts.test.ts` fail until it is.
  */
 export function readV4PartsAsCurrent(session: Session): Session {
   const current = (message: SessionMessage): SessionMessage =>

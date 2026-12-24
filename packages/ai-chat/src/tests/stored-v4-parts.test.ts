@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import type { SessionMessage } from "agents/sessions";
+import { Session, type SessionMessage } from "agents/sessions";
 import type { UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
 import { MessageType } from "../types";
@@ -261,4 +261,57 @@ describe("a chat already stored with v4 parts", () => {
       currentReply
     );
   });
+});
+
+/** Every method of `Session`, by whether `readV4PartsAsCurrent` covers it. */
+const CONVERTED = [
+  "history",
+  // Reads through `history`.
+  "historyBatches",
+  "getHistory",
+  "getRecentHistory",
+  "internal_messagesById",
+  "getMessage",
+  "getLatestLeaf",
+  "getBranches"
+];
+const NOT_CONVERTED = [
+  // Set-up. What `mirror` hands on, `mirrorTranscript` converts.
+  "constructor",
+  "onCompaction",
+  "compactAfter",
+  "mirror",
+  // Reads that return no message parts.
+  "getHistoryRowStats",
+  "internal_storedPathRows",
+  "internal_existingIds",
+  "internal_latestLeafId",
+  "getCompactions",
+  "internal_annotations",
+  "internal_latestAnnotation",
+  "internal_contextBlocksTable",
+  "internal_config",
+  "internal_configNow",
+  // Writes.
+  "appendMessage",
+  "updateMessage",
+  "__DO_NOT_USE_WILL_BREAK__sync",
+  "upsertMessage",
+  "importMessage",
+  "deleteMessages",
+  "clearMessages",
+  "addCompaction",
+  "internal_setAnnotation",
+  "internal_deleteAnnotation",
+  "internal_setConfig",
+  // Known not to be covered.
+  "compact",
+  "search"
+];
+
+it("sorts every Session method into converted or not", () => {
+  // A new read that returns messages belongs in `readV4PartsAsCurrent`.
+  expect(Object.getOwnPropertyNames(Session.prototype).sort()).toEqual(
+    [...CONVERTED, ...NOT_CONVERTED].sort()
+  );
 });
