@@ -27,12 +27,10 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   use: {
-    baseURL: `http://localhost:${PORT}`
+    baseURL: `http://127.0.0.1:${PORT}`
   },
   webServer: {
     ...cfDevWebServer({ fixtureDir, port: PORT }),
-    port: PORT,
-    reuseExistingServer: !process.env.CI,
     timeout: 30_000
   }
 });

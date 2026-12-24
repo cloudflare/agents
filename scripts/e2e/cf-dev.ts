@@ -80,19 +80,26 @@ function cfDevArgs(options: {
 }
 
 /**
- * A Playwright `webServer` that runs a fixture. The command first kills a stale
- * server on the port. That must be part of the command (not `globalSetup`)
- * because Playwright starts the web server before it runs `globalSetup`.
+ * A Playwright `webServer` that runs a fixture. Its command first runs
+ * `free-fixture-port.ts`. That can't be done in `globalSetup`, because
+ * Playwright starts the web server before it.
+ *
+ * It waits for the line cf prints once the Worker serves. The port opens
+ * earlier, while a remote binding is still connecting. Don't add a `url` or
+ * `port`: Playwright then looks for a server there before it runs the command,
+ * and stops (or uses that server) when one answers.
  */
 export function cfDevWebServer(options: {
   fixtureDir: string;
   port: number;
   mode?: string;
-}): { command: string; cwd: string } {
-  const args = cfDevArgs(options).join(" ");
+}): { command: string; cwd: string; wait: { stdout: RegExp } } {
+  const { fixtureDir, port } = options;
+  const freePortScript = path.join(import.meta.dirname, "free-fixture-port.ts");
   return {
-    command: `lsof -tiTCP:${options.port} -sTCP:LISTEN | xargs kill -9 2>/dev/null; "${cfBin(options.fixtureDir)}" ${args}`,
-    cwd: options.fixtureDir
+    command: `node --import tsx "${freePortScript}" ${port} && exec "${cfBin(fixtureDir)}" ${cfDevArgs(options).join(" ")}`,
+    cwd: fixtureDir,
+    wait: { stdout: /Ready on http/ }
   };
 }
 
@@ -173,6 +180,24 @@ async function portFree(port: number): Promise<void> {
     await sleep(100);
   }
   throw new Error(`Port ${port} did not free within 15s`);
+}
+
+/** The other process's answers would pass for the fixture's. */
+async function refuseUsedPort(port: number, fixtureDir: string) {
+  if (await portInUse(port)) {
+    throw new Error(
+      `Port ${port} is in use by another process, so cf dev can't start in ${fixtureDir}`
+    );
+  }
+}
+
+/** Kill a stale server of `fixtureDir` on `port`; throw when another process has it. */
+export async function freeFixturePort(
+  fixtureDir: string,
+  port: number
+): Promise<void> {
+  if (killStaleServer(port, fixtureDir)) await portFree(port);
+  await refuseUsedPort(port, fixtureDir);
 }
 
 function spawnCfDev(fixtureDir: string, args: string[]): ChildProcess {
@@ -278,12 +303,7 @@ export function cfDevServer(options: CfDevOptions): CfDevServer {
   async function start(): Promise<void> {
     if (child) throw new Error(`cf dev already runs on port ${port}`);
     port ??= await freePort();
-    // Without this, the other process's answers would pass for the fixture's.
-    if (await portInUse(port)) {
-      throw new Error(
-        `Port ${port} is in use by another process, so cf dev can't start in ${fixtureDir}`
-      );
-    }
+    await refuseUsedPort(port, fixtureDir);
     const started = spawnCfDev(
       fixtureDir,
       cfDevArgs({ ...options, port, persistDir: persistDir() })

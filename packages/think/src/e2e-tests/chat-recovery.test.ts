@@ -286,12 +286,10 @@ describe("Think chat recovery e2e", () => {
     const hasFibers = (await callAgent("hasFiberRows")) as boolean;
     console.log(`[test] Fiber rows before kill: ${hasFibers}`);
 
-    // 4. Kill the process mid-stream
-
-    // 5. Restart it with the same persist directory
+    // 4. Kill the process mid-stream and restart it on the same state
     await server.restart();
 
-    // 6. Wait for alarm to fire and recovery to complete
+    // 5. Wait for alarm to fire and recovery to complete
     let recovered = false;
     for (let i = 0; i < 30; i++) {
       await sleep(1000);
@@ -313,7 +311,7 @@ describe("Think chat recovery e2e", () => {
       }
     }
 
-    // 7. Verify recovery
+    // 6. Verify recovery
     expect(recovered).toBe(true);
 
     const status = (await callAgent("getRecoveryStatus")) as {

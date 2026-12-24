@@ -38,13 +38,10 @@ export default defineConfig({
   workers: 1, // Sequential — single dev server
   reporter: process.env.CI ? [["github"], ["list"]] : [["list"]],
   use: {
-    baseURL: `http://localhost:${PORT}`
+    baseURL: `http://127.0.0.1:${PORT}`
   },
   webServer: {
     ...cfDevWebServer({ fixtureDir, port: PORT }),
-    // Wait for the worker to actually serve, not just for the port to open.
-    url: `http://localhost:${PORT}/__health`,
-    reuseExistingServer: !process.env.CI,
     // Surface boot logs in CI so a startup failure is diagnosable.
     stdout: "pipe",
     stderr: "pipe",

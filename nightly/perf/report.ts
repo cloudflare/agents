@@ -119,7 +119,7 @@ async function startDev(
 }
 
 function alive(port: number): Promise<boolean> {
-  return fetch(`http://localhost:${port}/since/agent/ping`).then(
+  return fetch(`http://127.0.0.1:${port}/since/agent/ping`).then(
     (r) => r.ok,
     () => false
   );
@@ -142,7 +142,7 @@ async function runLocal(
     for (;;) {
       let next: string | undefined;
       const batch = await runScenarios(
-        `http://localhost:${port}`,
+        `http://127.0.0.1:${port}`,
         (key) => {
           if (next || key in results || (only && !new RegExp(only).test(key)))
             return false;
@@ -269,7 +269,7 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
   scratchDirs.add(state);
   const get = async (p: string): Promise<Result> => {
     try {
-      const res = await fetch(`http://localhost:${port}${p}`, {
+      const res = await fetch(`http://127.0.0.1:${port}${p}`, {
         signal: AbortSignal.timeout(120_000)
       });
       return (await res.json()) as Result;

@@ -31,16 +31,10 @@ export default defineConfig({
   workers: 1,
   reporter: process.env.CI ? [["github"], ["list"]] : [["list"]],
   use: {
-    baseURL: `http://localhost:${PORT}`
+    baseURL: `http://127.0.0.1:${PORT}`
   },
   webServer: {
     ...cfDevWebServer({ fixtureDir, port: PORT, mode: "live" }),
-    // Wait for the worker to actually serve — i.e. once the remote `AI`
-    // connection is established and `cf dev` is past "Establishing remote
-    // connection...". A port-only check would race ahead and every spec would
-    // fail before the remote binding is ready.
-    url: `http://localhost:${PORT}/`,
-    reuseExistingServer: !process.env.CI,
     stdout: "pipe",
     stderr: "pipe",
     timeout: 90_000
