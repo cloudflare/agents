@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@cloudflare/codemode": "*",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@modelcontextprotocol/server": "2.4.0",
     "agents": "*"
   },
