@@ -134,7 +134,7 @@ export default function Chat() {
             }}
           >
             <div>
-              <strong>Model:</strong> gpt-4o
+              <strong>Model:</strong> DeepSeek V4.1 Flash (Workers AI)
             </div>
             <div>
               <strong>Messages:</strong> {messages.length}

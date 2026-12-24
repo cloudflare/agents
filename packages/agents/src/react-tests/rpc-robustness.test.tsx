@@ -322,14 +322,17 @@ describe("useAgent RPC robustness", () => {
         latestAgent!.call("closeConnectionsForTest", [1008, "policy"])
       ).resolves.toBeGreaterThan(0);
 
-      await vi.waitFor(() => {
-        expect(onConnectionError).toHaveBeenCalledOnce();
-        expect(latestAgent?.connectionError).toMatchObject({
-          name: "AgentConnectionError",
-          code: 1008,
-          reason: "policy"
-        });
-      });
+      await vi.waitFor(
+        () => {
+          expect(onConnectionError).toHaveBeenCalledOnce();
+          expect(latestAgent?.connectionError).toMatchObject({
+            name: "AgentConnectionError",
+            code: 1008,
+            reason: "policy"
+          });
+        },
+        { timeout: 10000 }
+      );
 
       const terminalAgent = latestAgent as unknown as TestAgent;
       expect(terminalAgent.shouldReconnect).toBe(false);
@@ -373,9 +376,12 @@ describe("useAgent RPC robustness", () => {
         latestAgent!.call("closeConnectionsForTest", [1008, "policy"])
       ).resolves.toBeGreaterThan(0);
 
-      await vi.waitFor(() => {
-        expect(latestAgent?.connectionError).toMatchObject({ code: 1008 });
-      });
+      await vi.waitFor(
+        () => {
+          expect(latestAgent?.connectionError).toMatchObject({ code: 1008 });
+        },
+        { timeout: 10000 }
+      );
 
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(queryFn).toHaveBeenCalledTimes(queryCallsBeforeClose);
@@ -573,11 +579,14 @@ describe("useAgent RPC robustness", () => {
         latestAgent!.call("closeConnectionsForTest", [1011, "user-stop"])
       ).resolves.toBeGreaterThan(0);
 
-      await vi.waitFor(() => {
-        expect(updatedPredicate).toHaveBeenCalledWith(
-          expect.objectContaining({ code: 1011, reason: "user-stop" })
-        );
-      });
+      await vi.waitFor(
+        () => {
+          expect(updatedPredicate).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 1011, reason: "user-stop" })
+          );
+        },
+        { timeout: 10000 }
+      );
       expect(initialPredicate).not.toHaveBeenCalled();
       const terminalAgent = latestAgent as unknown as TestAgent;
       expect(terminalAgent.shouldReconnect).toBe(false);

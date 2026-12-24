@@ -2,14 +2,14 @@
   "name": "@cloudflare/agents-site",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "start": "astro dev",
-    "dev": "wrangler dev",
-    "types": "wrangler types env.d.ts --include-runtime false",
-    "deploy": "astro build && wrangler deploy"
+    "start": "cf dev",
+    "deploy": "cf deploy",
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "^14.0.1",
+    "@astrojs/cloudflare": "^15.0.0",
     "@astrojs/react": "^6.0.0",
     "@chonkiejs/core": "^0.0.11",
     "@gsap/react": "^2.1.2",
@@ -17,7 +17,7 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@orama/orama": "^3.1.18",
     "agents": "*",
-    "astro": "^7.4.7",
+    "astro": "^7.5.3",
     "clsx": "^2.1.1",
     "effect": "^3.22.1",
     "framer-motion": "^12.42.0",
@@ -34,7 +34,7 @@
     "@types/node": "^26.0.1",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
-    "wrangler": "^4.176.2"
+    "cf": "1.3.0"
   },
   "optionalDependencies": {
     "lightningcss-darwin-arm64": "1.32.0",

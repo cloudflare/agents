@@ -79,7 +79,7 @@ Your `cloudflare.config.ts` needs the binding:
 export default defineConfig({
   worker: {
     ...worker,
-    env: { AI: bindings.ai() }
+    env: { AI: bindings.ai({ dev: { remote: true } }) }
   }
 });
 ```

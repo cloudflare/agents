@@ -3451,7 +3451,7 @@ export class Think<
     if (!binding) {
       throw new Error(
         "Think's default model provider needs a Workers AI binding named " +
-          '"AI". Add `AI: bindings.ai()` to cloudflare.config.ts, override ' +
+          '"AI". Add `AI: bindings.ai({ dev: { remote: true } })` to cloudflare.config.ts, override ' +
           "getAIBinding() to return your binding, or override getModel() to " +
           "return a LanguageModel."
       );

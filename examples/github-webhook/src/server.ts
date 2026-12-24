@@ -66,6 +66,13 @@ export class RepoAgent extends Agent<Env, RepoState> {
       return new Response("Method not allowed", { status: 405 });
     }
 
+    // Without a secret there is nothing to check signatures against, so
+    // refuse rather than accept webhooks from anyone.
+    if (!this.env.GITHUB_WEBHOOK_SECRET) {
+      console.error("GITHUB_WEBHOOK_SECRET is not set; refusing the webhook");
+      return new Response("Webhook secret not configured", { status: 500 });
+    }
+
     // Get the event type from headers
     const eventType = request.headers.get("X-GitHub-Event") as GitHubEventType;
     if (!eventType) {
@@ -76,15 +83,13 @@ export class RepoAgent extends Agent<Env, RepoState> {
     const signature = request.headers.get("X-Hub-Signature-256");
     const body = await request.text();
 
-    if (this.env.GITHUB_WEBHOOK_SECRET) {
-      const isValid = await this.verifySignature(
-        body,
-        signature,
-        this.env.GITHUB_WEBHOOK_SECRET
-      );
-      if (!isValid) {
-        return new Response("Invalid signature", { status: 401 });
-      }
+    const isValid = await this.verifySignature(
+      body,
+      signature,
+      this.env.GITHUB_WEBHOOK_SECRET
+    );
+    if (!isValid) {
+      return new Response("Invalid signature", { status: 401 });
     }
 
     // Parse and process the payload
@@ -99,7 +104,9 @@ export class RepoAgent extends Agent<Env, RepoState> {
     signature: string | null,
     secret: string
   ): Promise<boolean> {
-    if (!signature) return false;
+    // The header is "sha256=" and 64 hex digits. Refuse anything else.
+    const hex = signature?.match(/^sha256=([0-9a-f]{64})$/)?.[1];
+    if (!hex) return false;
 
     const encoder = new TextEncoder();
     const key = await crypto.subtle.importKey(
@@ -107,22 +114,16 @@ export class RepoAgent extends Agent<Env, RepoState> {
       encoder.encode(secret),
       { name: "HMAC", hash: "SHA-256" },
       false,
-      ["sign"]
+      ["verify"]
     );
 
-    const signatureBytes = await crypto.subtle.sign(
+    // verify() compares in constant time, so timing doesn't leak the signature.
+    return crypto.subtle.verify(
       "HMAC",
       key,
+      Uint8Array.from(hex.match(/../g) ?? [], (byte) => parseInt(byte, 16)),
       encoder.encode(payload)
     );
-
-    const expectedSignature = `sha256=${Array.from(
-      new Uint8Array(signatureBytes)
-    )
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("")}`;
-
-    return signature === expectedSignature;
   }
 
   private async processWebhook(
