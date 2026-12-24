@@ -33,7 +33,7 @@ export async function startDevServer(): Promise<void> {
   if (await isUp()) return;
 
   const env = { ...process.env };
-  // Load GH_TOKEN (and anything else) from a local/parent .env like Aron does,
+  // Load a local or parent .env like Aron does,
   // so the harness works both standalone and from the monorepo root.
   for (const rel of ["../.env", ".env"]) {
     try {
