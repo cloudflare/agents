@@ -98,7 +98,7 @@ export function Header() {
                 }}
                 animate={{ x: 0, opacity: 1 }}
                 initial={{ x: 8, opacity: 0 }}
-                className="bg-orange-400 text-white h-8 px-3 flex items-center rounded-full ring ring-orange-400 ring-offset-2"
+                className="bg-orange-400 text-white h-8 px-3 flex items-center rounded-full ring ring-orange-400 ring-offset-2 ring-offset-white"
                 href={DASHBOARD_HREF}
                 target="_blank"
               >

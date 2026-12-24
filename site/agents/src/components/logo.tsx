@@ -3,7 +3,7 @@ export function Logo({ size = 60 }: { size?: number | string }) {
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width={size}
-      fill="white"
+      className="fill-white"
       viewBox="-1 -1 62 29"
     >
       <g>
