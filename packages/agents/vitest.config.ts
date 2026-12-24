@@ -17,12 +17,13 @@ export default defineConfig({
       "src/observability/pi/tests/vitest.config.ts",
       "src/x402-tests/vitest.config.ts",
       "src/chat/__tests__/vitest.config.ts",
-      "src/webmcp-tests/vitest.config.ts"
+      "src/webmcp-tests/vitest.config.ts",
+      // Runs fixtures/otel under `cf dev`.
+      "src/otel-tests/vitest.config.ts"
       // "src/e2e-tests/vitest.config.ts" — excluded from the default unit target
-      //   (spawns real `wrangler dev` + SIGKILL); runs nightly via the `e2e-agents`
+      //   (spawns real `cf dev` + SIGKILL); runs nightly via the `e2e-agents`
       //   job in .github/workflows/nightly.yml, or locally via `pnpm run test:e2e`.
-      // "src/browser-tests/vitest.config.ts" — run via `pnpm run test:browser` (spawns wrangler + Chromium)
-      // "src/otel-tests/vitest.config.ts" — run via `pnpm run test:otel-runtime` (packs the package, spawns wrangler dev)
+      // "src/browser-tests/vitest.config.ts" — run via `pnpm run test:browser` (spawns `cf dev` + Chromium)
     ]
   }
 });

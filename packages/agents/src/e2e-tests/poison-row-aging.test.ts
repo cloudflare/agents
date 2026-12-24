@@ -9,33 +9,18 @@
  * skip is emitted, and retries stop.
  *
  * PoisonRowAgent sets fiberRecoveryMaxAgeMs: 25_000 — long enough that the
- * retain/retry phase is observable after the (slower) wrangler restart, short
+ * retain/retry phase is observable after the (slower) server restart, short
  * enough to expire within the test's polling window.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  type Harness,
-  callAgentByPath,
-  killProcess,
-  killProcessOnPort,
-  sleep,
-  startWrangler,
-  waitForPortFree,
-  waitForReady
-} from "./recovery-helpers";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { callAgentByPath } from "./recovery-helpers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18820;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-poison");
-const harness: Harness = {
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  port: PORT,
-  persistDir: PERSIST_DIR
-};
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18820
+});
 
 const AGENT_NAME = "poison-row-e2e";
 const AGENT_PATH = `/agents/poison-row-agent/${AGENT_NAME}`;
@@ -48,57 +33,22 @@ type PoisonStatus = {
 
 async function getStatus(): Promise<PoisonStatus> {
   return (await callAgentByPath(
-    harness,
+    server,
     AGENT_PATH,
     "getPoisonStatus"
   )) as PoisonStatus;
 }
 
 describe("poison-row aging e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  async function startAndWait(): Promise<ChildProcess> {
-    const proc = startWrangler(harness);
-    await waitForReady(harness);
-    return proc;
-  }
-
-  async function killAndRestart(): Promise<ChildProcess> {
-    if (wrangler) await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree(harness);
-    const proc = startWrangler(harness);
-    await waitForReady(harness);
-    return proc;
-  }
+  afterEach(() => server.clean());
 
   it("retains a poison orphan row across retries, then drops it once it exceeds max age", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     // Start an unmanaged fiber and let it checkpoint a few steps.
-    await callAgentByPath(harness, AGENT_PATH, "startPoisonFiber", [12]);
+    await callAgentByPath(server, AGENT_PATH, "startPoisonFiber", [12]);
     await sleep(3500);
 
     const before = await getStatus();
@@ -106,7 +56,7 @@ describe("poison-row aging e2e", () => {
     expect(before.hookCount).toBe(0);
 
     // SIGKILL mid-flight, then restart. The orphaned row survives.
-    wrangler = await killAndRestart();
+    await server.restart();
 
     // Phase A: the row is retained while the hook keeps throwing, and recovery
     // is retried on each alarm tick (hookCount climbs while runCount stays 1).

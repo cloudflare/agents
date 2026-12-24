@@ -1,11 +1,10 @@
 // Global setup: deploy the providers-continuation Worker under a unique name
 // and delete it afterwards.
 
-import path from "node:path";
 import type { TestProject } from "vitest/node";
-import { deploy, remove, workerName } from "../shared/deploy";
+import { deploy, fixture, remove, workerName } from "../shared/deploy";
 
-const DIR = import.meta.dirname;
+const DIR = fixture("providers-continuation");
 
 /**
  * Until an agent's WebSocket opens three times in a row (bounded at 60 s):
@@ -47,8 +46,7 @@ export default async function setup(project: TestProject) {
   const key = crypto.randomUUID();
   try {
     const url = await deploy({
-      config: path.join(DIR, "wrangler.jsonc"),
-      cwd: DIR,
+      dir: DIR,
       name,
       key,
       build: "providers-continuation"

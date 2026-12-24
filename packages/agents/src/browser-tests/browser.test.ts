@@ -1,155 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawn, execSync, type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18798;
-const BASE_URL = `http://localhost:${PORT}`;
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/browser"),
+  port: 18798
+});
 const AGENT_NAME = "browser-test";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-browser-state");
-const WRANGLER_PACKAGE = process.env.WRANGLER_PACKAGE || "wrangler";
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Kill whatever listens on `port`. Only the listener: `lsof -ti tcp:<port>`
- * alone also lists every process with a connection to it, which includes
- * this vitest worker once a test has fetched from the port, and killing that
- * makes vitest report "Worker exited unexpectedly" after every test passed.
- */
-function killProcessOnPort(port: number): void {
-  try {
-    const output = execSync(
-      `lsof -ti tcp:${port} -sTCP:LISTEN 2>/dev/null || true`
-    )
-      .toString()
-      .trim();
-    if (output) {
-      for (const pid of output.split("\n").filter(Boolean)) {
-        if (Number(pid) === process.pid) continue;
-        try {
-          process.kill(Number(pid), "SIGKILL");
-        } catch {
-          // already dead
-        }
-      }
-    }
-  } catch {
-    // ignore
-  }
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      WRANGLER_PACKAGE,
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR
-    ],
-    {
-      cwd: __dirname,
-      // No stdin pipe: `wrangler dev` never reads it here, and leaving a live
-      // writable pipe open is one more surface that can emit an unhandled EPIPE
-      // (and crash this forked vitest worker) when we SIGKILL the process group.
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  // A kill-time EPIPE/ECONNRESET on the child or its pipes must never become an
-  // uncaught exception — that would take down the whole forked vitest worker and
-  // make tinypool report "Worker exited unexpectedly" even though every test
-  // passed. These no-op error handlers stay attached for the child's lifetime.
-  child.on("error", () => {});
-  child.stdout?.on("error", () => {});
-  child.stderr?.on("error", () => {});
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${BASE_URL}/`);
-      if (res.status > 0) return;
-    } catch {
-      // not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Wrangler did not start within ${maxAttempts * delayMs}ms`);
-}
-
-function killProcess(child: ChildProcess): Promise<void> {
-  return new Promise((resolve) => {
-    if (!child.pid) {
-      resolve();
-      return;
-    }
-
-    // Detach the data relays and stop reading the pipes BEFORE killing. We
-    // SIGKILL the whole `wrangler dev` process group (workerd + Chromium
-    // included) while its stdio is piped into this forked vitest worker; a
-    // kill-time EPIPE or late write would otherwise race the worker's own
-    // shutdown and make tinypool report "Worker exited unexpectedly" (failing
-    // the run even though every test passed).
-    //
-    // NOTE: only the "data" listeners are removed — the no-op "error" handlers
-    // installed in startWrangler MUST stay attached, otherwise a teardown EPIPE
-    // becomes an uncaught exception and crashes this worker.
-    child.stdout?.removeAllListeners("data");
-    child.stderr?.removeAllListeners("data");
-    child.stdout?.destroy();
-    child.stderr?.destroy();
-    child.unref();
-
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-
-    child.once("exit", done);
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      try {
-        process.kill(child.pid, "SIGKILL");
-      } catch {
-        // already dead
-      }
-    }
-    setTimeout(done, 3000).unref();
-  });
-}
 
 async function callAgent(
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${BASE_URL}/agents/browser-test-agent/${AGENT_NAME}`;
+  const url = `${server.url}/agents/browser-test-agent/${AGENT_NAME}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -260,26 +123,12 @@ function execEntries(sessions: StoredSessions) {
 // ── Tests ─────────────────────────────────────────────────────────────
 
 describe("browser connector e2e", () => {
-  let wrangler: ChildProcess | null = null;
-
   beforeAll(async () => {
-    killProcessOnPort(PORT);
-    wrangler = startWrangler();
-    await waitForReady();
-  }, 120000);
+    await server.clean();
+    await server.start();
+  }, 120_000);
 
-  afterAll(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  }, 30000);
+  afterAll(() => server.clean());
 
   describe("cdp spec", () => {
     it("should fetch and query the CDP spec", async () => {
@@ -404,7 +253,7 @@ describe("browser connector e2e", () => {
     });
   });
 
-  // Notes on `wrangler dev`'s local Browser Rendering simulator: DELETE on a
+  // Notes on `cf dev`'s local Browser Rendering simulator: DELETE on a
   // session is a no-op (the browser stays up), so these tests assert
   // store-level cleanup rather than browser-level death. Target titles also
   // populate asynchronously, so cross-run continuity is asserted with
@@ -856,7 +705,7 @@ describe("browser connector e2e", () => {
 
   // The host observer: a second CDP connection a BrowserSession opens to the
   // same browser. Pages come from the test worker, which real Chrome reaches
-  // at BASE_URL.
+  // at server.url.
   describe("host observer", () => {
     afterAll(async () => {
       await callAgent("closeObserved");
@@ -867,7 +716,7 @@ describe("browser connector e2e", () => {
     const navigate = (path: string) => `
       await browser.cdp({
         method: "Page.navigate",
-        params: { url: "${BASE_URL}${path}" },
+        params: { url: "${server.url}${path}" },
         sessionId: "active"
       });
       for (let i = 0; i < 100; i++) {

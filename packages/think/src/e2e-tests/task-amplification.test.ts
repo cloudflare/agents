@@ -14,20 +14,15 @@
  * parent re-running the in-flight task amplifies into a full child re-run.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import fs from "node:fs";
+import path from "node:path";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18795
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18795;
-const AGENT_URL = `http://127.0.0.1:${PORT}`;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-task-amp-state");
 const CHILD_STEPS = 30;
 
 type ParentTarget = { slug: string; name: string };
@@ -61,83 +56,8 @@ type TaskStatus = {
   } | null;
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-  child.stdout?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 60, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
-
 function sendChatMessage(text: string, target: ParentTarget): Promise<void> {
-  const url = `${AGENT_URL}/agents/${target.slug}/${target.name}`;
+  const url = `${server.url}/agents/${target.slug}/${target.name}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const timeout = setTimeout(() => {
@@ -181,7 +101,7 @@ async function callAgent(
   target: ParentTarget,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${target.slug}/${target.name}`;
+  const url = `${server.url}/agents/${target.slug}/${target.name}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const id = crypto.randomUUID();
@@ -220,44 +140,23 @@ async function readStatus(target: ParentTarget): Promise<TaskStatus | null> {
 }
 
 describe("task amplification under rapid churn", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   async function runAmplificationScenario(
     target: ParentTarget,
     label: string,
     options?: { expectParentCollectsCompleted?: boolean }
   ): Promise<void> {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await sendChatMessage("seed the database", target);
 
     for (let i = 0; i < 3; i++) {
       await sleep(3000);
       console.log(`[task-amp:${label}] churn cycle ${i + 1}`);
-      wrangler = await restartWrangler(wrangler);
+      await server.restart();
     }
 
     let status: TaskStatus | null = null;
