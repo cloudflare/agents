@@ -259,6 +259,7 @@ describe("AI SDK v5 Migration", () => {
         }).parts
       ).toEqual([
         weatherPart,
+        { type: "step-start" },
         { type: "text", text: "It is sunny in London." }
       ]);
     });
@@ -275,6 +276,7 @@ describe("AI SDK v5 Migration", () => {
       ).toEqual([
         { type: "reasoning", text: "I should look it up." },
         weatherPart,
+        { type: "step-start" },
         { type: "text", text: "It is sunny in London." }
       ]);
     });
@@ -291,6 +293,7 @@ describe("AI SDK v5 Migration", () => {
       ).toEqual([
         { type: "reasoning", text: "I should look it up." },
         weatherPart,
+        { type: "step-start" },
         { type: "text", text: "It is sunny in London." }
       ]);
     });
@@ -432,6 +435,7 @@ describe("AI SDK v5 Migration", () => {
         "file",
         "reasoning",
         "source-url",
+        "step-start",
         "text"
       ]);
       const again = autoTransformMessages(converted);
@@ -546,6 +550,143 @@ describe("AI SDK v5 Migration", () => {
       });
     });
 
+    describe("rounds of v4 tool calls", () => {
+      const lookup = (id: string, step?: number, state = "result") => ({
+        toolCallId: id,
+        toolName: "lookup",
+        args: { id },
+        state,
+        ...(state === "result" && { result: `${id} found` }),
+        ...(step !== undefined && { step })
+      });
+      const part = (invocation: object) => ({
+        type: "tool-invocation",
+        toolInvocation: invocation
+      });
+      const done = { type: "text", text: "Done." };
+
+      /** Each model message: its role, and what it holds, in order. */
+      const sent = async (message: object) => {
+        const once = autoTransformMessages([message]);
+        // Converting again adds nothing.
+        expect(autoTransformMessages(once)[0]).toBe(once[0]);
+        return (await convertToModelMessages(once)).map(
+          ({ role, content }) =>
+            `${role}: ${(content as Array<Record<string, unknown>>)
+              .map((item) => item.toolCallId ?? item.text)
+              .join(", ")}`
+        );
+      };
+      const inOrder = [
+        "assistant: a",
+        "tool: a",
+        "assistant: b",
+        "tool: b",
+        "assistant: Done."
+      ];
+
+      it("stay apart in a reply without parts", async () => {
+        expect(
+          await sent({
+            id: "fields",
+            role: "assistant",
+            content: "Done.",
+            toolInvocations: [lookup("a", 0), lookup("b", 1)]
+          })
+        ).toEqual(inOrder);
+      });
+
+      it("stay apart in parts without step markers", async () => {
+        expect(
+          await sent({
+            id: "parts",
+            role: "assistant",
+            parts: [part(lookup("a", 0)), part(lookup("b", 1)), done]
+          })
+        ).toEqual(inOrder);
+      });
+
+      it("keep the markers they have, and get no others", async () => {
+        const marker = { type: "step-start" };
+        const message = {
+          id: "marked",
+          role: "assistant",
+          parts: [
+            marker,
+            part(lookup("a", 0)),
+            marker,
+            part(lookup("b", 1)),
+            marker,
+            done
+          ]
+        };
+        expect(await sent(message)).toEqual(inOrder);
+        expect(
+          autoTransformMessages([message])[0].parts.map(({ type }) => type)
+        ).toEqual([
+          "step-start",
+          "tool-lookup",
+          "step-start",
+          "tool-lookup",
+          "step-start",
+          "text"
+        ]);
+      });
+
+      it("leave calls of one step, or of no step, parallel", async () => {
+        for (const step of [0, undefined]) {
+          expect(
+            await sent({
+              id: "parallel",
+              role: "assistant",
+              parts: [part(lookup("a", step)), part(lookup("b", step)), done]
+            })
+          ).toEqual(["assistant: a, b", "tool: a, b", "assistant: Done."]);
+        }
+      });
+
+      it("keep a step's text with the calls that follow it", async () => {
+        expect(
+          await sent({
+            id: "text-first",
+            role: "assistant",
+            parts: [
+              { type: "text", text: "First." },
+              part(lookup("a", 0)),
+              { type: "text", text: "Then." },
+              part(lookup("b", 1)),
+              done
+            ]
+          })
+        ).toEqual([
+          "assistant: First., a",
+          "tool: a",
+          "assistant: Then., b",
+          "tool: b",
+          "assistant: Done."
+        ]);
+      });
+
+      it("do not make text beside an unanswered call an answer", () => {
+        expect(
+          autoTransformMessage({
+            id: "waiting",
+            role: "assistant",
+            content: "Let me check.",
+            toolInvocations: [lookup("a", 0, "call")]
+          }).parts
+        ).toStrictEqual([
+          {
+            type: "tool-lookup",
+            toolCallId: "a",
+            state: "input-available",
+            input: { id: "a" }
+          },
+          { type: "text", text: "Let me check." }
+        ]);
+      });
+    });
+
     describe("v4 attachments", () => {
       const experimental_attachments = [
         {
@@ -657,8 +798,8 @@ describe("AI SDK v5 Migration", () => {
         }
       ]);
       expect(autoTransformMessages(messages)).toEqual(messages);
-      const sent = await convertToModelMessages(messages);
-      expect(sent.every((message) => message.content.length === 0)).toBe(true);
+      // No message at all, not one with nothing in it.
+      expect(await convertToModelMessages(messages)).toEqual([]);
     });
 
     it("generates fallback id when none provided", () => {

@@ -81,9 +81,10 @@ describe("AIChatAgent Sessions migration", () => {
       [
         { type: "reasoning", text: "I should look it up." },
         toolPart,
+        { type: "step-start" },
         { type: "text", text: "It is sunny in London." }
       ],
-      [toolPart, { type: "text", text: "Still sunny." }]
+      [toolPart, { type: "step-start" }, { type: "text", text: "Still sunny." }]
     ];
 
     // The first start lifts the rows and drops their table; the second reads
@@ -232,7 +233,8 @@ describe("AIChatAgent Sessions migration", () => {
       { type: "text", text: "It is sunny in London." }
     ]);
 
-    // A model call on that history works, and the model is sent all of it.
+    // A model call on that history works, and the model is sent its reasoning,
+    // tool call and result, file and text.
     const model = new MockLanguageModelV4({
       doGenerate: {
         content: [{ type: "text", text: "Rain." }],

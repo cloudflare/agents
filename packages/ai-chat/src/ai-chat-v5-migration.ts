@@ -1,5 +1,10 @@
 import type { UIMessage } from "ai";
 import { normalizeToolInput } from "agents/chat";
+import {
+  convertV4Message,
+  convertV4Parts,
+  type V4ToolInvocation
+} from "./v4-parts";
 
 /**
  * AI SDK v5 Migration following https://jhak.im/blog/ai-sdk-migration-handling-previously-saved-messages
@@ -68,17 +73,6 @@ function warnDeprecated(id: string, message: string) {
  */
 
 /**
- * Tool invocation from v4 format
- */
-type ToolInvocation = {
-  toolCallId: string;
-  toolName: string;
-  args: Record<string, unknown>;
-  result?: unknown;
-  state: "partial-call" | "call" | "result" | "error";
-};
-
-/**
  * Legacy part from v4 format
  */
 type LegacyPart = {
@@ -99,7 +93,7 @@ export type LegacyMessage = {
   role: string;
   content: string;
   reasoning?: string;
-  toolInvocations?: ToolInvocation[];
+  toolInvocations?: V4ToolInvocation[];
   parts?: LegacyPart[];
   [key: string]: unknown;
 };
@@ -120,7 +114,7 @@ export type CorruptArrayMessage = {
   role: string;
   content: CorruptContentItem[];
   reasoning?: string;
-  toolInvocations?: ToolInvocation[];
+  toolInvocations?: V4ToolInvocation[];
   [key: string]: unknown;
 };
 
@@ -128,16 +122,6 @@ export type CorruptArrayMessage = {
  * Union type for messages that could be in any format
  */
 export type MigratableMessage = LegacyMessage | CorruptArrayMessage | UIMessage;
-
-/**
- * Tool call state mapping for v4 to v5 migration
- */
-const STATE_MAP = {
-  "partial-call": "input-streaming",
-  call: "input-available",
-  result: "output-available",
-  error: "output-error"
-} as const;
 
 /**
  * Checks if a message is already in the UIMessage format (has parts array)
@@ -189,10 +173,7 @@ function isCorruptArrayMessage(
 type TransformMessagePart = {
   type: string;
   text?: string;
-  toolCallId?: string;
-  state?: string;
-  input?: Record<string, unknown>;
-  output?: unknown;
+  toolInvocation?: unknown;
 };
 
 /** Whether an item of array content is one the conversion reads. */
@@ -207,86 +188,6 @@ function isReadableContent(content: unknown): boolean {
     typeof content === "string" ||
     (Array.isArray(content) && content.every(hasText))
   );
-}
-
-/** A v4 tool invocation as the tool part it is today. */
-function toolInvocationToPart(invocation: ToolInvocation) {
-  return {
-    type: `tool-${invocation.toolName}`,
-    toolCallId: invocation.toolCallId,
-    state: STATE_MAP[invocation.state] || "input-available",
-    input: invocation.args,
-    output: invocation.result !== undefined ? invocation.result : null
-  };
-}
-
-/** The fields that tell a v4 part from a current one of the same `type`. */
-type MaybeV4Part = {
-  type?: unknown;
-  toolInvocation?: Partial<ToolInvocation> | null;
-  reasoning?: unknown;
-  text?: unknown;
-  mimeType?: unknown;
-  data?: unknown;
-  url?: unknown;
-  filename?: unknown;
-  source?: {
-    id?: unknown;
-    url?: unknown;
-    title?: unknown;
-    providerMetadata?: unknown;
-  } | null;
-};
-
-/**
- * One part of a message that has parts, converted when it is in the v4 shape
- * and returned by reference when it is not. The type alone does not say:
- * `file` and `reasoning` are types today too, and a current tool named
- * "invocation" also has the type `tool-invocation`.
- *
- * Follows the AI SDK's data migration guide
- * (https://ai-sdk.dev/docs/migration-guides/migration-guide-5-0-data), except
- * that a file's base64 `data` becomes a data URL: `url` has to be a URL.
- */
-function convertV4Part(part: unknown): unknown {
-  const v4 = part as MaybeV4Part;
-  switch (v4.type) {
-    case "tool-invocation":
-      return typeof v4.toolInvocation?.toolName === "string"
-        ? toolInvocationToPart(v4.toolInvocation as ToolInvocation)
-        : part;
-    case "reasoning":
-      return typeof v4.reasoning === "string" && v4.text === undefined
-        ? { type: "reasoning", text: v4.reasoning }
-        : part;
-    case "file":
-      return typeof v4.mimeType === "string" &&
-        typeof v4.data === "string" &&
-        v4.url === undefined
-        ? {
-            type: "file",
-            mediaType: v4.mimeType,
-            url: /^[a-z][a-z0-9+.-]*:/i.test(v4.data)
-              ? v4.data
-              : `data:${v4.mimeType};base64,${v4.data}`,
-            ...(v4.filename !== undefined && { filename: v4.filename })
-          }
-        : part;
-    case "source": {
-      const { id, url, title, providerMetadata } = v4.source ?? {};
-      return typeof id === "string" && typeof url === "string"
-        ? {
-            type: "source-url",
-            sourceId: id,
-            url,
-            ...(title !== undefined && { title }),
-            ...(providerMetadata !== undefined && { providerMetadata })
-          }
-        : part;
-    }
-    default:
-      return part;
-  }
 }
 
 /**
@@ -305,18 +206,6 @@ function convertDataMessage(message: InputMessage, index: number): UIMessage {
     ...(hasData && content !== undefined && { content }),
     parts: [{ type: "data-custom", data: hasData ? data : (content ?? null) }]
   } as UIMessage;
-}
-
-/**
- * Convert the v4 parts of a message that has parts. Left as they are, a tool
- * call or a file makes the next model call throw, and reasoning reaches the
- * model without its text. A message with no v4 part is returned by reference.
- */
-function convertV4Parts(message: UIMessage): UIMessage {
-  const parts = message.parts.map(convertV4Part) as UIMessage["parts"];
-  return parts.every((part, i) => part === message.parts[i])
-    ? message
-    : { ...message, parts };
 }
 
 /**
@@ -349,7 +238,7 @@ export function autoTransformMessage(
 
   // Already has parts: only v4 parts and malformed tool inputs need work
   if (isUIMessage(message)) {
-    return normalizeToolPartInputs(convertV4Parts(message));
+    return normalizeToolPartInputs(convertV4Message(message));
   }
 
   // Everything else the message holds (v4 attachments and annotations, say)
@@ -375,7 +264,8 @@ export function autoTransformMessage(
   if (message.toolInvocations && Array.isArray(message.toolInvocations)) {
     message.toolInvocations.forEach((inv: unknown) => {
       if (typeof inv === "object" && inv !== null && "toolName" in inv) {
-        parts.push(toolInvocationToPart(inv as ToolInvocation));
+        // Converted with the text below, so their rounds stay apart
+        parts.push({ type: "tool-invocation", toolInvocation: inv });
       }
     });
   }
@@ -421,7 +311,7 @@ export function autoTransformMessage(
     ...(!isReadableContent(content) && { content }),
     id: message.id || `msg-${index}`,
     role: (message.role as UIMessage["role"]) || "user",
-    parts: parts as UIMessage["parts"]
+    parts: convertV4Parts(parts) as UIMessage["parts"]
   });
 }
 
