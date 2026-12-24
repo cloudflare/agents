@@ -105,7 +105,7 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
-      AI: bindings.ai(),
+      AI: bindings.ai({ dev: { remote: true } }),
       ChatAgent: bindings.durableObject({ worker, exportName: "ChatAgent" })
     }
   }

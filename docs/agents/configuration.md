@@ -37,7 +37,7 @@ export default defineConfig({
       ASSETS: bindings.assets(),
 
       // AI binding (optional, for Workers AI)
-      AI: bindings.ai()
+      AI: bindings.ai({ dev: { remote: true } })
     }
   }
 });
@@ -164,13 +164,13 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
-      AI: bindings.ai({
-        dev: { remote: true } // Mandatory: use remote inference (for local dev)
-      })
+      AI: bindings.ai({ dev: { remote: true } })
     }
   }
 });
 ```
+
+Workers AI can't run locally, so `dev: { remote: true }` is needed for `cf dev` to send model calls to Cloudflare; without it they can fail with `Binding AI needs to be run remotely`.
 
 Access in your agent:
 

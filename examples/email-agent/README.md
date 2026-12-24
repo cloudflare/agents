@@ -101,7 +101,7 @@ With `EMAIL_FROM="mailbox-7f3a@example.com"`, replies to `mailbox-7f3a@example.c
 The app includes a small HTTP helper so the example is still useful before you deploy routing:
 
 ```bash
-curl -X POST http://localhost:8787/api/simulate-email \
+curl -X POST http://localhost:5173/api/simulate-email \
   -H "Content-Type: application/json" \
   -d '{
     "from": "customer@example.com",

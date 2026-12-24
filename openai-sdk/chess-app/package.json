@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@cloudflare/vite-plugin": "2.2.2",
-    "@modelcontextprotocol/sdk": "1.32.3",
     "@modelcontextprotocol/server": "2.4.0",
     "@vitejs/plugin-react": "^6.0.3",
     "agents": "*",

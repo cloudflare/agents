@@ -177,7 +177,6 @@ npm start
 
 - [Full docs](https://developers.cloudflare.com/agents/) on developers.cloudflare.com
 - [`docs/`](docs) directory in this repo (synced upstream)
-- [Anthropic Patterns guide](guides/anthropic-patterns) — sequential, routing, parallel, orchestrator, evaluator
 - [Human-in-the-Loop guide](guides/human-in-the-loop) — approval workflows with pause/resume
 
 ## Repository Structure

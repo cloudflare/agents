@@ -143,6 +143,12 @@ chats.
 
 ### Client
 
+React clients also need `react` and `@ai-sdk/react`:
+
+```sh
+npm install @ai-sdk/react react
+```
+
 ```tsx
 import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/think/react";
@@ -203,7 +209,7 @@ export default defineConfig({
   worker: {
     ...worker,
     env: {
-      AI: bindings.ai(),
+      AI: bindings.ai({ dev: { remote: true } }),
       MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
     }
   }
