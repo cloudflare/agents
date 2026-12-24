@@ -2,11 +2,10 @@
 // afterwards. With PROBE_URL and PROBE_KEY set, the suite runs against that
 // deployment and deploys nothing.
 
-import path from "node:path";
 import type { TestProject } from "vitest/node";
-import { deploy, remove, workerName } from "../shared/deploy";
+import { deploy, fixture, remove, workerName } from "../shared/deploy";
 
-const DIR = import.meta.dirname;
+const DIR = fixture("faults");
 
 export default async function setup(project: TestProject) {
   const given = process.env.PROBE_URL;
@@ -20,11 +19,11 @@ export default async function setup(project: TestProject) {
   const key = crypto.randomUUID();
   try {
     const url = await deploy({
-      config: path.join(DIR, "wrangler.jsonc"),
-      cwd: DIR,
+      dir: DIR,
       name,
       key,
       build: "faults",
+      resetBusyObjects: true,
       sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
     });
     project.provide("probeUrl", url);

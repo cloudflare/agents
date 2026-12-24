@@ -8,23 +8,14 @@
  * the fiber rows.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  createWranglerHarness,
-  killProcess,
-  killProcessOnPort,
-  pollUntil,
-  rpcCall,
-  sendChatMessage,
-  sleep
-} from "./harness";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { pollUntil, rpcCall, sendChatMessage } from "./harness";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18799;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-chat-exhaust-state");
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18799
+});
 
 type ExhaustedLogEntry = {
   reason: string;
@@ -32,16 +23,8 @@ type ExhaustedLogEntry = {
   attempt: number;
 };
 
-const harness = createWranglerHarness({
-  port: PORT,
-  persistDir: PERSIST_DIR,
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  cwd: __dirname,
-  label: "exhaust"
-});
-
 function agentUrl(slug: string, name: string): string {
-  return `${harness.url}/agents/${slug}/${name}`;
+  return `${server.url}/agents/${slug}/${name}`;
 }
 
 /**
@@ -55,29 +38,22 @@ async function runToExhaustion(
   gapBeforeSecondKillMs: number
 ): Promise<{ log: ExhaustedLogEntry[]; terminal: { body: string } | null }> {
   const url = agentUrl(slug, name);
-  let wrangler = harness.start();
   try {
-    await harness.waitForReady();
+    await server.start();
 
     await sendChatMessage(url, "hang forever");
     await sleep(2000);
     expect((await rpcCall(url, "hasFiberRows")) as boolean).toBe(true);
 
     // Kill #1 — interrupt the original turn (no progress made).
-    await killProcess(wrangler);
-    await harness.waitForPortFree();
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.restart();
 
     // Let recovery detect the orphan, open the incident, and schedule the
     // (also-hanging) retry. Wait past the budget window before the 2nd kill.
     await sleep(gapBeforeSecondKillMs);
 
     // Kill #2 — interrupt the retry (still no progress) → seals the incident.
-    await killProcess(wrangler);
-    await harness.waitForPortFree();
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.restart();
 
     const log = await pollUntil(
       "exhausted log",
@@ -100,34 +76,14 @@ async function runToExhaustion(
 
     return { log, terminal };
   } finally {
-    await killProcess(wrangler);
+    await server.kill();
   }
 }
 
 describe("chat recovery budget exhaustion e2e", () => {
-  let wranglerCleanup: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wranglerCleanup) {
-      await killProcess(wranglerCleanup);
-      wranglerCleanup = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("seals a stuck turn with no_progress_timeout and fires onExhausted", async () => {
     // noProgressTimeoutMs is 2s on this agent; the gap before the 2nd kill is

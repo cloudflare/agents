@@ -8,7 +8,7 @@
     "upgrade": "vitest run -c upgrade/vitest.config.ts",
     "harnesses": "vitest run -c harnesses/vitest.config.ts",
     "soak": "vitest run -c soak/vitest.config.ts",
-    "perf": "tsx perf/report.ts",
+    "perf": "node --import tsx perf/report.ts",
     "fuzz": "vitest run -c faults/fuzz.config.ts",
     "providers-continuation": "vitest run -c providers-continuation/vitest.config.ts"
   },
@@ -32,7 +32,6 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "jsdom": "^29.1.1",
-    "vitest": "4.1.11",
-    "wrangler": "^4.176.2"
+    "vitest": "4.1.11"
   }
 }

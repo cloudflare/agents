@@ -7,60 +7,33 @@
  * The scan syncs storage before the hook so the mark sticks.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  type Harness,
-  callAgentByPath,
-  killProcess,
-  killProcessOnPort,
-  sleep,
-  startWrangler,
-  waitForReady
-} from "./recovery-helpers";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { callAgentByPath } from "./recovery-helpers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18826;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-aborting-hook");
-const harness: Harness = {
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  port: PORT,
-  persistDir: PERSIST_DIR
-};
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18826
+});
+
 const AGENT_PATH = "/agents/aborting-recovery-hook-agent/aborting-hook-e2e";
 const PLAIN_AGENT_PATH =
   "/agents/aborting-recovery-hook-agent/aborting-plain-e2e";
 
 describe("aborting recovery hook e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-  });
-
-  afterEach(async () => {
-    if (wrangler) await killProcess(wrangler);
-    wrangler = null;
-    killProcessOnPort(PORT);
-    fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-  });
+  afterEach(() => server.clean());
 
   it("marks the fiber interrupted once and keeps serving requests", async () => {
-    wrangler = startWrangler(harness);
+    await server.start();
     // The hook logs a line each time it runs; storage would roll back.
     // Count over the whole output, so a marker split across chunks counts.
-    let output = "";
-    wrangler.stdout?.on("data", (data: Buffer) => {
-      output += data.toString();
-    });
-    const hookRuns = () => output.split("[aborting-hook] ran").length - 1;
-    await waitForReady(harness);
+    const hookRuns = () =>
+      server.stdout().split("[aborting-hook] ran").length - 1;
 
     const fiberId = (await callAgentByPath(
-      harness,
+      server,
       AGENT_PATH,
       "startAbortingFiber"
     )) as string;
@@ -70,7 +43,7 @@ describe("aborting recovery hook e2e", () => {
     for (let attempt = 0; attempt < 30; attempt++) {
       await sleep(1000);
       try {
-        status = (await callAgentByPath(harness, AGENT_PATH, "fiberStatus", [
+        status = (await callAgentByPath(server, AGENT_PATH, "fiberStatus", [
           fiberId
         ])) as string | null;
       } catch {
@@ -90,21 +63,17 @@ describe("aborting recovery hook e2e", () => {
     const runs = hookRuns();
     await sleep(5000);
     expect(
-      await callAgentByPath(harness, AGENT_PATH, "fiberStatus", [fiberId])
+      await callAgentByPath(server, AGENT_PATH, "fiberStatus", [fiberId])
     ).toBe("interrupted");
     expect(hookRuns()).toBe(runs);
   });
 
   it("gives up on a plain fiber whose recovery hook keeps killing the isolate", async () => {
-    wrangler = startWrangler(harness);
-    let output = "";
-    wrangler.stdout?.on("data", (data: Buffer) => {
-      output += data.toString();
-    });
-    const hookRuns = () => output.split("[aborting-hook] ran").length - 1;
-    await waitForReady(harness);
+    await server.start();
+    const hookRuns = () =>
+      server.stdout().split("[aborting-hook] ran").length - 1;
 
-    await callAgentByPath(harness, PLAIN_AGENT_PATH, "startAbortingPlainFiber");
+    await callAgentByPath(server, PLAIN_AGENT_PATH, "startAbortingPlainFiber");
 
     // Each wake runs the hook, which kills the isolate. After the crash
     // budget the row is dropped and requests are served again.
@@ -113,7 +82,7 @@ describe("aborting recovery hook e2e", () => {
       await sleep(1000);
       try {
         rows = (await callAgentByPath(
-          harness,
+          server,
           PLAIN_AGENT_PATH,
           "runRowCount"
         )) as number;
@@ -134,9 +103,9 @@ describe("aborting recovery hook e2e", () => {
 
     const runs = hookRuns();
     await sleep(5000);
-    expect(
-      await callAgentByPath(harness, PLAIN_AGENT_PATH, "runRowCount")
-    ).toBe(0);
+    expect(await callAgentByPath(server, PLAIN_AGENT_PATH, "runRowCount")).toBe(
+      0
+    );
     expect(hookRuns()).toBe(runs);
   });
 });

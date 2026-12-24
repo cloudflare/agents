@@ -15,62 +15,25 @@
  * @callable on the test agent rather than sleeping out the windows.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  createWranglerHarness,
-  killProcess,
-  killProcessOnPort,
-  pollUntil,
-  rpcCall,
-  sendChatMessage
-} from "./harness";
+import { cfDevServer } from "../../../../scripts/e2e/cf-dev";
+import { pollUntil, rpcCall, sendChatMessage } from "./harness";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18803;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-stream-cleanup-state");
-
-const harness = createWranglerHarness({
-  port: PORT,
-  persistDir: PERSIST_DIR,
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  cwd: __dirname,
-  label: "stream-cleanup"
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18803
 });
 
 const AGENT_NAME = "stream-cleanup-e2e";
-const agentUrl = `${harness.url}/agents/chat-buffer-cleanup-agent/${AGENT_NAME}`;
+const agentUrl = `${server.url}/agents/chat-buffer-cleanup-agent/${AGENT_NAME}`;
 
 describe("resumable-stream buffer cleanup alarm e2e (#1706)", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("a completed turn leaves no stream buffer and arms no cleanup alarm", async () => {
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.start();
 
     // Turn #1: the cutover persists the message, settles the stream and
     // deletes its rows in one transaction. Poll for the message, then assert

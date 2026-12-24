@@ -14,26 +14,14 @@
  * and the inspection runs on the fresh instance that replaces it.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import type { ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  callAgentByPath,
-  killProcess,
-  killProcessOnPort,
-  startWrangler,
-  waitForReady,
-  type Harness
-} from "./recovery-helpers";
+import { cfDevServer } from "../../../../scripts/e2e/cf-dev";
+import { callAgentByPath } from "./recovery-helpers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18829;
-const HARNESS: Harness = {
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  port: PORT,
-  persistDir: path.join(__dirname, ".wrangler-cutover-crash-state")
-};
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18829
+});
 
 type Inspection = {
   state: string | null;
@@ -50,8 +38,8 @@ async function crash(
 ): Promise<Inspection> {
   const agentPath = `/agents/cutover-kill-agent/${name}`;
   // The abort kills the object mid-call: the RPC rejects, which is expected.
-  await callAgentByPath(HARNESS, agentPath, method, args).catch(() => {});
-  return (await callAgentByPath(HARNESS, agentPath, "inspect", [
+  await callAgentByPath(server, agentPath, method, args).catch(() => {});
+  return (await callAgentByPath(server, agentPath, "inspect", [
     args[0]
   ])) as Inspection;
 }
@@ -59,23 +47,12 @@ async function crash(
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 describe("stream cutover crash matrix e2e", () => {
-  let wrangler: ChildProcess | null = null;
-
   beforeEach(async () => {
-    killProcessOnPort(PORT);
-    fs.rmSync(HARNESS.persistDir, { recursive: true, force: true });
-    wrangler = startWrangler(HARNESS);
-    await waitForReady(HARNESS);
+    await server.clean();
+    await server.start();
   });
 
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    fs.rmSync(HARNESS.persistDir, { recursive: true, force: true });
-  });
+  afterEach(() => server.clean());
 
   it("1. crash before a block append commits: the exact prior prefix survives", async () => {
     const after = await crash("p1", "crashBeforeAppendCommits", ["s1"]);

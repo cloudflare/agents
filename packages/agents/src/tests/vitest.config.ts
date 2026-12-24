@@ -17,11 +17,7 @@ export default defineConfig({
   plugins: [
     stripNodeModulesSourceMapReferences(),
     agents(),
-    cloudflareTest({
-      wrangler: {
-        configPath: path.join(testsDir, "wrangler.jsonc")
-      }
-    })
+    cloudflareTest({ config: path.join(testsDir, "cloudflare.config.ts") })
   ],
   test: {
     name: "workers",

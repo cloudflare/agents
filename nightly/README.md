@@ -2,7 +2,7 @@
 
 Long end-to-end suites that run against real deployments. The nightly workflow runs them; each one also runs locally with one command. They are not part of `pnpm test`.
 
-Each suite deploys its own Worker under a unique name, drives it, and deletes it at the end. Wrangler needs an account (`CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` or `wrangler login`). Build the packages first (`pnpm run build` at the root).
+Each suite deploys its own Worker (in `fixtures/`) under a unique name, drives it, and deletes it at the end. `cf` needs an account (`CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` or `cf auth login`). Build the packages first (`pnpm run build` at the root).
 
 ## faults
 
