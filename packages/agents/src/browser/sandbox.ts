@@ -92,7 +92,7 @@ export default class BrowserCode extends WorkerEntrypoint {
       const line = prefix + args.map(String).join(" ");
       lines.push(
         line.length > ${MAX_LOG_LINE_CHARS}
-          ? line.slice(0, ${MAX_LOG_LINE_CHARS}) + "…"
+          ? line.slice(0, ${MAX_LOG_LINE_CHARS}).toWellFormed() + "…"
           : line
       );
     };
