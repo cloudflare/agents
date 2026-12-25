@@ -99,6 +99,16 @@ describe("compileActionTools", () => {
   });
 });
 
+// encodeURIComponent throws on a lone surrogate.
+function wellFormed(text: string): boolean {
+  try {
+    encodeURIComponent(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 describe("action helpers", () => {
   it("normalizes authorization decisions", () => {
     expect(normalizeActionAuthorization(false)).toEqual({ allowed: false });
@@ -115,6 +125,15 @@ describe("action helpers", () => {
     };
     expect(object.truncated).toBe(true);
     expect(prepareActionOutputForModel({ a: 1 })).toEqual({ a: 1 });
+  });
+
+  it("does not split surrogate pairs when truncating", () => {
+    const text = prepareActionOutputForModel("a" + "😀".repeat(20_000));
+    expect(wellFormed(text as string)).toBe(true);
+    const object = prepareActionOutputForModel({
+      big: "a" + "😀".repeat(20_000)
+    }) as { preview: string };
+    expect(wellFormed(object.preview)).toBe(true);
   });
 
   it("aborts on timeout", async () => {

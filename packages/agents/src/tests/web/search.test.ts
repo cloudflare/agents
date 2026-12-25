@@ -160,6 +160,21 @@ describe("renderWebSearchResults", () => {
     ).toContain(`\na ${"x".repeat(37)}…`);
   });
 
+  it("doesn't split a surrogate pair when no space is near the limit", () => {
+    const text = renderWebSearchResults({
+      items: [
+        {
+          url: "https://a.example",
+          title: "A",
+          description: "\u{1F600}".repeat(2000)
+        }
+      ],
+      metadata: { query: "q", requestId: "r", latencyMs: 1 }
+    });
+    // encodeURIComponent throws on a lone surrogate.
+    expect(() => encodeURIComponent(text)).not.toThrow();
+  });
+
   it("passes descriptions through whole when untrimmed", () => {
     const text = renderWebSearchResults(RESPONSE, {
       maxDescriptionChars: Infinity
