@@ -540,8 +540,7 @@ describe("browserTool over a Browser", () => {
         `async () => { console.log("a" + "\\u{1F600}".repeat(1500)); }`
       );
       const emojiLine = (emoji as { logs?: string[] }).logs?.[0] ?? "";
-      expect(emojiLine).toHaveLength(2001);
-      expect(() => encodeURIComponent(emojiLine)).not.toThrow();
+      expect(emojiLine).toBe("a" + "\u{1F600}".repeat(999) + "…");
 
       // A CDP failure is an error the code can catch.
       const caught = await run(`async () => {
