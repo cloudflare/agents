@@ -335,8 +335,9 @@ the stream with an `error` event naming it.
 Some Workers AI models stop at 256 tokens when a request sets no `maxTokens`: Llama, Mistral,
 gpt-oss, Granite and Qwen 2.5. For these, `streamSimple` and `completeSimple` send the model's own
 `maxTokens`, fitted into what the input leaves of its context window, as pi-ai does for its own
-providers. That covers the Pi harness, which sets no `maxTokens` for a turn. If the input leaves
-room for fewer than 256 tokens, they send no cap, because it would only shorten the reply. Every
+providers. That covers the Pi harness, which sets no `maxTokens` for a turn or, since Pi 1.12, for
+a compaction summary. If the input leaves room for fewer than 256 tokens, they send no cap, because
+it would only shorten the reply. Every
 other model gets no cap and writes up to its own limit. `stream` and `complete` send only the
 `maxTokens` you pass.
 
@@ -457,7 +458,7 @@ listed in the same diagnostic.
 
 ## Requirements
 
-This subpath needs `@earendil-works/pi-ai` 1.11 (`~1.11.0`), an optional peer of `agents`. `agents`
+This subpath needs `@earendil-works/pi-ai` 1.12 (`~1.12.0`), an optional peer of `agents`. `agents`
 takes no vendor package as a dependency, optional or otherwise. An unlisted `@cf/` id resolves with default metadata (a
 128k context window, 8192 output tokens, zero cost); pass overrides when you know better.
 
