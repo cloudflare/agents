@@ -81,25 +81,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** Detect a base64 screenshot (`{ data, format }`) in a tool's output. */
+/** The screenshot in the `browser` tool's output, if its code returned one. */
 function getScreenshotSrc(outer: unknown): string | null {
-  const output =
-    isRecord(outer) && isRecord(outer.result) ? outer.result : outer;
-  if (!isRecord(output) || typeof output.data !== "string") return null;
-  const format = output.format;
-  const mime =
-    format === "jpeg" || format === "jpg" ? "image/jpeg" : "image/png";
-  return `data:${mime};base64,${output.data}`;
+  const result = isRecord(outer) ? outer.result : null;
+  if (!isRecord(result) || result.type !== "browser_screenshot") return null;
+  return `data:${result.mediaType};base64,${result.data}`;
 }
 
 function formatOutput(output: unknown, screenshotSrc: string | null): string {
   if (typeof output === "string") return output;
-  if (screenshotSrc && isRecord(output)) {
-    const omit = "[base64 image omitted]";
-    const redacted = isRecord(output.result)
-      ? { ...output, result: { ...output.result, data: omit } }
-      : { ...output, data: omit };
-    return JSON.stringify(redacted, null, 2);
+  if (screenshotSrc && isRecord(output) && isRecord(output.result)) {
+    const result = { ...output.result, data: "[base64 image omitted]" };
+    return JSON.stringify({ ...output, result }, null, 2);
   }
   return JSON.stringify(output, null, 2);
 }
@@ -144,7 +137,7 @@ function ToolPart({
   const toolOutput = (part as { output?: unknown }).output;
   const errorText = (part as { errorText?: string }).errorText;
   const screenshotSrc = getScreenshotSrc(toolOutput);
-  // The `execute` tool's input is TypeScript source; render it as code. Every
+  // The `browser` tool's input is JavaScript source; render it as code. Every
   // other tool gets its full input object rendered as JSON.
   const code =
     isRecord(toolInput) && typeof toolInput.code === "string"
@@ -587,10 +580,10 @@ function App() {
                     <span className="mt-1 block">
                       <Text size="xs" variant="secondary">
                         The agent drives a real browser over CDP. When a step
-                        needs you (login, CAPTCHA, sensitive input), it hands
-                        off via a Live View URL — open the Live browser panel,
-                        complete the step, then tell the agent to continue. The
-                        session persists across turns.
+                        needs you (login, CAPTCHA, sensitive input), it ends its
+                        turn and asks you to take over — complete the step in
+                        the Live browser panel, then tell the agent to continue.
+                        The browser stays open between turns.
                       </Text>
                     </span>
                   </div>
