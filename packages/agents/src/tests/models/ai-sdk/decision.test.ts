@@ -149,13 +149,17 @@ describe("decision", () => {
     expect(result.answers.ok).toEqual({ probability: 0.5, type: "boolean" });
   });
 
-  it("selects clef-flash from the model id", async () => {
+  it.each([
+    CLEF_FLASH,
+    "@cf/cloudflare/clef-2",
+    "@cf/cloudflare/clef-omni"
+  ] as const)("selects the variant from model id %s", async (modelId) => {
     const binding = fakeBinding(() => jsonResponse(okBody));
     const ai = createAI({ binding: asAi(binding) });
-    await decide({ model: ai.decisionModel(CLEF_FLASH), ...oneQuestion("s") });
+    await decide({ model: ai.decisionModel(modelId), ...oneQuestion("s") });
 
-    expect(binding.calls[0].model).toBe(CLEF_FLASH);
-    expect(binding.calls[0].input.model).toBe("clef-flash");
+    expect(binding.calls[0].model).toBe(modelId);
+    expect(binding.calls[0].input.model).toBe(modelId.split("/").at(-1));
   });
 
   it("passes boolean criteria through", async () => {
