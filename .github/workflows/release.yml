@@ -16,6 +16,9 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
+# Dependencies are installed fresh on every run.
+cache-mode: none
+
 env:
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
   NX_PARALLEL: "2"
