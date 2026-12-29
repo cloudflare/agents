@@ -336,7 +336,11 @@ export class Browser extends LifecycleCapability {
    * Rejects when {@link close} is called before it resolves.
    */
   async resolve(): Promise<ResolvedBrowser> {
-    return this.#resolveUnlessClosed(this.#closeCount);
+    const closeCount = this.#closeCount;
+    const resolved = await this.#resolveUnlessClosed(closeCount);
+    // close() can land during its last await, after its own checks.
+    this.#throwIfClosedSince(closeCount);
+    return resolved;
   }
 
   /** {@link resolve}, for a call that began when `closeCount` was current. */
@@ -448,6 +452,7 @@ export class Browser extends LifecycleCapability {
       // The socket can open before close() reaches the provider.
       this.#throwIfClosedSince(closeCount);
       const entered = await this.#enterScope(scope, resolved.sessionId);
+      this.#throwIfClosedSince(closeCount);
       const { hostObserver: hook } = this.#options;
       return {
         ...this.#connection(resolved, scope, cdp, entered),

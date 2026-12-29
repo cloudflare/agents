@@ -113,6 +113,8 @@ function createFakeBrowser(options?: {
   onCreate?: () => Promise<void> | void;
   /** Awaited before each liveness probe responds. */
   onList?: () => Promise<void> | void;
+  /** Awaited before each session DELETE responds. */
+  onDelete?: () => Promise<void> | void;
   /** Awaited before each WebSocket upgrade responds. */
   onUpgrade?: () => Promise<void> | void;
   /** Called on every fetch — for lock-discipline assertions. */
@@ -156,6 +158,7 @@ function createFakeBrowser(options?: {
         return Response.json({ sessionId: `session-${created}` });
       }
       if (method === "DELETE") {
+        await options?.onDelete?.();
         const status = deleteStatuses.shift();
         return new Response(null, { status: status ?? 204 });
       }
@@ -793,6 +796,79 @@ describe("Browser.close", () => {
       expect((await named.resolve()).restarted).toBe(true);
     }
   );
+
+  it.each([
+    ["saving the browser it launched", 0],
+    ["refreshing the record of a live browser", 1]
+  ])("ends a resolve that was %s", async (_step, earlierResolves) => {
+    const write = deferred();
+    let writing = false;
+    let holdWrites = false;
+    class SlowStore extends MemorySessionStore {
+      override async set(key: string, session: StoredBrowserSession) {
+        if (holdWrites && key === namedBrowserSessionKey("checkout")) {
+          writing = true;
+          await write.promise;
+        }
+        await super.set(key, session);
+      }
+    }
+    const { browser, requests } = createFakeBrowser();
+    const named = createBrowser(browser, new SlowStore(), {
+      name: "checkout"
+    });
+    for (let i = 0; i < earlierResolves; i++) await named.resolve();
+
+    holdWrites = true;
+    const resolving = named.resolve();
+    await waitUntil(() => writing);
+    const closing = named.close();
+    write.resolve();
+
+    await expect(resolving).rejects.toThrow(CLOSED_DURING_CALL);
+    expect(await closing).toBe(true);
+    expect(deletes(requests, "session-1")).toHaveLength(1);
+  });
+
+  it("ends a resolve that lost to another launch and was closing its own browser", async () => {
+    const redundantClose = deferred();
+    let deleting = 0;
+    const { browser, requests } = createFakeBrowser({
+      // Hold only the first DELETE, the redundant browser's.
+      onDelete: () => (++deleting === 1 ? redundantClose.promise : undefined)
+    });
+    const named = createBrowser(browser, new MemorySessionStore(), {
+      name: "checkout"
+    });
+
+    const first = named.resolve();
+    const second = named.resolve();
+    const winner = await first;
+    await waitUntil(() => deleting === 1);
+    expect(await named.close()).toBe(true);
+    redundantClose.resolve();
+
+    await expect(second).rejects.toThrow(CLOSED_DURING_CALL);
+    expect(deletes(requests, winner.sessionId)).toHaveLength(1);
+    expect(deletes(requests)).toHaveLength(2);
+  });
+
+  it("ends a connect that was recording its scope, and drops both sockets", async () => {
+    const { browser, sockets } = createFakeBrowser();
+    const store = new MemorySessionStore();
+    const named = createBrowser(browser, store, { name: "checkout" });
+    const scopesLock = await store.acquireLock("browser:scope:8:checkout:");
+
+    const connecting = named.connect({ hostConnection: true });
+    await waitUntil(() => sockets.length === 2);
+    // Let connect() pass the check after its socket opened.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await named.close()).toBe(true);
+    await scopesLock.release();
+
+    await expect(connecting).rejects.toThrow(CLOSED_DURING_CALL);
+    expect(sockets.map((socket) => socket.closeCount)).toEqual([1, 1]);
+  });
 
   it("ends a connect that was already replacing a browser that died", async () => {
     const retry = deferred();
