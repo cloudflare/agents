@@ -25,7 +25,7 @@ Kumo uses a `data-mode` attribute on `<html>` (not Tailwind's `dark:` class vari
 
 ### Color themes
 
-Examples mostly use Kumo's default theme. Kumo supports theming via a `data-theme` attribute on a parent element; `examples/webmcp` and `examples/webmcp-react` set it on `<html>`, and most others omit it.
+Examples mostly use Kumo's default theme. Kumo supports theming via a `data-theme` attribute on a parent element; `examples/webmcp-react` sets it on `<html>`, and the others omit it.
 
 ### Standard UI patterns
 
