@@ -37,6 +37,7 @@ type Env = {
 };
 
 const EXHAUSTED_LOG_KEY = "test:exhausted-log";
+const ONCHATMESSAGE_COUNT_KEY = "test:onchatmessage-count";
 
 type ExhaustedLogEntry = {
   reason: string;
@@ -62,6 +63,7 @@ abstract class ExhaustionBaseAgent extends AIChatAgent<Env> {
     _onFinish: unknown,
     _options?: OnChatMessageOptions
   ): Promise<Response> {
+    await this._countChatMessageInvocation();
     const stream = new ReadableStream<Uint8Array>({
       start() {
         // Hang forever: never enqueue, never close. Keeps the turn in-flight
@@ -71,6 +73,18 @@ abstract class ExhaustionBaseAgent extends AIChatAgent<Env> {
     return new Response(stream, {
       headers: { "Content-Type": "text/event-stream" }
     });
+  }
+
+  protected async _countChatMessageInvocation(): Promise<void> {
+    const count =
+      (await this.ctx.storage.get<number>(ONCHATMESSAGE_COUNT_KEY)) ?? 0;
+    await this.ctx.storage.put(ONCHATMESSAGE_COUNT_KEY, count + 1);
+  }
+
+  /** The original turn, and each retry recovery has started since. */
+  @callable()
+  async getChatMessageInvocations(): Promise<number> {
+    return (await this.ctx.storage.get<number>(ONCHATMESSAGE_COUNT_KEY)) ?? 0;
   }
 
   protected async _recordExhausted(
@@ -177,6 +191,7 @@ export class ChatWorkBudgetExhaustAgent extends ExhaustionBaseAgent {
     _onFinish: unknown,
     _options?: OnChatMessageOptions
   ): Promise<Response> {
+    await this._countChatMessageInvocation();
     // The work meter is derived from the stream log: a chunk counts once its
     // packed segment (ten chunks) is flushed, so a lone `text-start` banks
     // nothing. Emit exactly one segment's worth of chunks — enough to flush —
@@ -220,7 +235,6 @@ type RecoveryContextLogEntry = {
 };
 
 const RECOVERY_CONTEXTS_KEY = "test:recovery-contexts";
-const ONCHATMESSAGE_COUNT_KEY = "test:onchatmessage-count";
 
 function makeSSEStream(
   chunks: Array<{ type: string; [k: string]: unknown }>,

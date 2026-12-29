@@ -67,6 +67,8 @@ export type Frame = {
   outcome?: string;
   reason?: string;
   messages?: UIMessage[];
+  /** The messages at the end of `messages` that wait for their own turn. */
+  queuedMessageIds?: string[];
   __t: number;
 };
 
