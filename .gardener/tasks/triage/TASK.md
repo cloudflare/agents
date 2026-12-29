@@ -67,10 +67,11 @@ written: people use agents to write up real problems.
   use case anywhere, it needs conditions nobody building an agent would set up, or it reads as one of a
   sweep through the code. A script written only to demonstrate the bug isn't a sign of real use by
   itself.
-- The issue form asks for this under "What are you building, and how did this come up?". A rough
-  answer counts in full: people often work on internal projects they can't describe, so never treat
-  a short or general one as a sign of none. An issue can also be filed without the form, so a missing
-  section alone means nothing. If there are signs both ways, treat it as real use.
+- The issue forms ask for this first: "What are you building, and how did this come up?" for a bug,
+  "What are you building, and where would this help?" for a feature request. A rough answer counts in
+  full: people often work on internal projects they can't describe, so never treat a short or general
+  one as a sign of none. An issue can also be filed without a form, so a missing section alone means
+  nothing. If there are signs both ways, treat it as real use.
 
 **Problems that count whoever found them.** With no sign of real use, still treat an issue as real
 use if it will reach people using the SDK: it is on a default path, it spends money, it loses or
