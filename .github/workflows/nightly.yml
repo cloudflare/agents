@@ -48,7 +48,6 @@ jobs:
             # A wall-clock guard below the job's cap, so a stall fails with logs.
             run: timeout --kill-after=30s 20m pnpm run test:browser
             playwright: true
-            chrome: true
           - name: agents e2e (Tasks, Streams, fibers under SIGKILL)
             dir: packages/agents
             run: pnpm run test:e2e
@@ -75,15 +74,6 @@ jobs:
       - name: Playwright browsers
         if: matrix.playwright
         run: pnpm exec playwright install --with-deps chromium
-      # Wrangler's own Chrome for the local Browser Rendering simulator, kept
-      # out of the timed run. Keyed on the lockfile (a Wrangler bump can
-      # change the pinned build).
-      - name: Cache Wrangler Chrome
-        if: matrix.chrome
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/.wrangler/chrome
-          key: ${{ runner.os }}-wrangler-chrome-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Run
         working-directory: ${{ matrix.dir }}
         env:
