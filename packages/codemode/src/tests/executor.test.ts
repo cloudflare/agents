@@ -627,9 +627,22 @@ describe("code that does not compile", () => {
     } as unknown as WorkerLoader;
   }
 
+  // Code that stops too early. The runtime names the `}` or `)` we put after
+  // it, which its author never wrote.
+  const truncated = [
+    "async () => {\n  return 1;",
+    "async () => { const value =",
+    "const x =",
+    "const x = // the rest is missing",
+    "return 1 +",
+    "return [1, 2",
+    "```js\nconst x =\n```"
+  ];
+
   it.each([
-    // The harness's `)` follows the unclosed function; the code has no `)`.
-    ["async () => {\n  return 1;", "Unexpected end of input"],
+    ...truncated.map((code) => [code, "Unexpected end of input"]),
+    // Here the author did write the brace.
+    ["async () => {\n  const x =\n}", "Unexpected token '}'"],
     ["async () => { const x = ; }", "Unexpected token ';'"],
     ["async () => { return 1; }}", "Unexpected token '}'"],
     ["const a = 1;\nconst b = ;\nreturn a;", "Unexpected token ';'"],
@@ -652,17 +665,22 @@ describe("code that does not compile", () => {
     });
   });
 
-  it("gives the model the syntax error through the code tool", async () => {
+  // The code tool wraps the code before the executor sees it.
+  it.each([
+    ...truncated.map((code) => [code, "Unexpected end of input"]),
+    ["async () => {\n  const x =\n}", "Unexpected token '}'"],
+    ["async () => { return 1; }}", "Unexpected token '}'"]
+  ])("gives the model the syntax error in %j", async (code, error) => {
     const codeTool = createCodeTool({
       tools: {},
       executor: new DynamicWorkerExecutor({ loader: env.LOADER })
     });
     await expect(
       codeTool.execute?.(
-        { code: "async () => {\n  return 1;" },
+        { code },
         {} as unknown as Parameters<NonNullable<typeof codeTool.execute>>[1]
       )
-    ).rejects.toThrow("Code execution failed: Unexpected end of input");
+    ).rejects.toThrow(`Code execution failed: ${error}`);
   });
 
   it("still rejects when the Worker fails for another reason", async () => {
@@ -680,6 +698,10 @@ describe("code that does not compile", () => {
       modules: { "helpers.js": "export const = 1;" }
     });
     await expect(executor.execute("async () => 1", [])).rejects.toThrow(
+      "helpers.js"
+    );
+    // The runtime reports the module even when the code is broken too.
+    await expect(executor.execute("const x = ;", [])).rejects.toThrow(
       "helpers.js"
     );
   });

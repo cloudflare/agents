@@ -14,7 +14,7 @@ import type {
   Executor,
   ResolvedProvider
 } from "./executor-types";
-import { normalizeCode } from "./normalize";
+import { normalizeCode, withoutWrapperToken } from "./normalize";
 import { sanitizeToolName } from "./utils";
 import type { ToolDescriptors } from "./tool-types";
 import type { ToolSet } from "ai";
@@ -260,7 +260,7 @@ export class ToolDispatcher extends RpcTarget {
 // ── Syntax errors ─────────────────────────────────────────────────────
 
 /**
- * The syntax error in `normalized` that made the sandbox Worker fail with
+ * The syntax error in the code that made the sandbox Worker fail with
  * `failure`, or undefined when something else did (the loader, the platform,
  * a module the host passed).
  *
@@ -271,23 +271,24 @@ export class ToolDispatcher extends RpcTarget {
  */
 function syntaxErrorInCode(
   failure: unknown,
-  normalized: string
+  normalized: string,
+  hostModules: string[]
 ): string | undefined {
-  const message = /SyntaxError: (.*)/.exec(String(failure))?.[1];
+  const text = String(failure);
+  const message = /SyntaxError: (.*)/.exec(text)?.[1];
   if (message === undefined) return undefined;
-
-  const expression = `(${normalized})`;
-  try {
-    acorn.parse(expression, { ecmaVersion: "latest", sourceType: "module" });
+  if (hostModules.some((name) => text.includes(` at ${name}:`))) {
     return undefined;
-  } catch (err) {
-    // Code that stops too early fails on the parenthesis we put after it,
-    // which its author never wrote.
-    const { pos } = err as { pos?: number };
-    return pos === expression.length - 1 &&
-      message.startsWith("Unexpected token")
-      ? "Unexpected end of input"
-      : message;
+  }
+
+  try {
+    acorn.parse(`(${normalized})`, {
+      ecmaVersion: "latest",
+      sourceType: "module"
+    });
+    return undefined;
+  } catch {
+    return message;
   }
 }
 
@@ -685,9 +686,13 @@ export class DynamicWorkerExecutor implements Executor {
       } catch (err) {
         // The generated module catches what the code throws, but a module that
         // does not compile never runs.
-        const error = syntaxErrorInCode(err, normalized);
+        const error = syntaxErrorInCode(
+          err,
+          normalized,
+          Object.keys(this.#modules)
+        );
         if (error === undefined) throw err;
-        return { result: undefined, error };
+        return { result: undefined, error: withoutWrapperToken(error, code) };
       } finally {
         disposeQuietly(entrypoint);
       }
