@@ -5,6 +5,7 @@
  * LLM-generated code in any sandbox (Workers, QuickJS, Node VM, etc.).
  */
 
+import * as acorn from "acorn";
 import { RpcTarget } from "cloudflare:workers";
 import type {
   ConnectorBinding,
@@ -253,6 +254,40 @@ export class ToolDispatcher extends RpcTarget {
         error: err instanceof Error ? err.message || String(err) : String(err)
       });
     }
+  }
+}
+
+// ── Syntax errors ─────────────────────────────────────────────────────
+
+/**
+ * The syntax error in `normalized` that made the sandbox Worker fail with
+ * `failure`, or undefined when something else did (the loader, the platform,
+ * a module the host passed).
+ *
+ * The runtime decides what compiles and acorn only says whose error it was,
+ * so no run is refused for syntax acorn does not know. The runtime's error is
+ * matched by its text because it can be a plain Error: "Failed to start
+ * Worker:\nUncaught SyntaxError: Unexpected token ';'\n  at executor.js:58:24".
+ */
+function syntaxErrorInCode(
+  failure: unknown,
+  normalized: string
+): string | undefined {
+  const message = /SyntaxError: (.*)/.exec(String(failure))?.[1];
+  if (message === undefined) return undefined;
+
+  const expression = `(${normalized})`;
+  try {
+    acorn.parse(expression, { ecmaVersion: "latest", sourceType: "module" });
+    return undefined;
+  } catch (err) {
+    // Code that stops too early fails on the parenthesis we put after it,
+    // which its author never wrote.
+    const { pos } = err as { pos?: number };
+    return pos === expression.length - 1 &&
+      message.startsWith("Unexpected token")
+      ? "Unexpected end of input"
+      : message;
   }
 }
 
@@ -647,6 +682,12 @@ export class DynamicWorkerExecutor implements Executor {
         }
 
         return { result: response.result, logs: response.logs };
+      } catch (err) {
+        // The generated module catches what the code throws, but a module that
+        // does not compile never runs.
+        const error = syntaxErrorInCode(err, normalized);
+        if (error === undefined) throw err;
+        return { result: undefined, error };
       } finally {
         disposeQuietly(entrypoint);
       }
