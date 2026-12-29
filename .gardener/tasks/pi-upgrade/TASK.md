@@ -72,7 +72,10 @@ runs out of turns or context before it opens anything. So:
 ## Upstream
 
 - **Packages:** `@earendil-works/pi-ai`, `pi-durable`, `pi-schema`, `pi-telemetry` and `chord` (peer and dev dependencies of `packages/agents`), `pi-codemode` (dev, in `packages/agents` and `nightly`) and `pi-tui` (dev, in `packages/agents`); in examples also `pi-agent-core`.
-- **Pin policy:** released together with one version. pi minors break, so we support **one minor**: peer and dev ranges are `~X.Y.0`, `pi-tui` is pinned exactly to `X.Y.Z`, and the `pnpm-workspace.yaml` override matches the range. The workspace never mixes pi minors.
+- **Pin policy:** released together with one version. Dev ranges and the `pnpm-workspace.yaml` override are `~X.Y.0` for the newest minor, and `pi-tui` is pinned exactly to `X.Y.Z`. The workspace never mixes pi minors.
+- **Peer policy:** pi minors can break, so the peer ranges of `packages/agents` list each minor we are tested with, **at most two**. A new minor either:
+  - **widens** them, when it needs no change to our shipped code (`packages/agents/src` outside tests): `~<newest minor listed now> || ~<new>`, dropping any older one, with a `patch` changeset; or
+  - **moves** them, when it needs any change to our shipped code: `~<new>` only, with a `minor` changeset.
 - **Changes:** GitHub releases of `earendil-works/pi` (`GET /repos/earendil-works/pi/releases?per_page=20`). The notes cover the whole monorepo; only sections about our packages matter.
 
 ## 1. Find drift
@@ -169,7 +172,7 @@ upgrade caused from one that was already there.
 
 Move every direct `@earendil-works/*` dependency in the workspace to the new version, including the `pnpm-workspace.yaml` override (it pins the `pi-ai` that `pi-agent-core` uses), and
 update the lockfile with `pnpm install` (never by hand) until it resolves only the new version.
-When a peer range moves, also update every doc and example that names the old range.
+When the peer ranges change, also update every doc and example that names the old range.
 
 Build and typecheck as soon as the new version installs: compiler errors point at breaking changes
 faster than reading diffs, and each one still gets its entry from step 3. Run test projects one per
@@ -183,10 +186,22 @@ later releases from your review and fixes (the next run picks them up). Never ch
 clears, so a maintainer can exclude it by hand. If no newer release installs, change nothing.
 
 Fix every **breaking**, **docs** and **workaround** item and every new failure, preferring the API
-upstream now provides over keeping our own copy. Don't implement **new feature** items. Make build, `check`
-and every test that covers pi pass, and record pass counts (as `harness-pi 51/51`). Add a
-changeset when the published `agents` package changes, following `AGENTS.md`: `minor` when a peer
-range moves, `patch` when only source changes.
+upstream now provides over keeping our own copy. Don't implement **new feature** items; put each one
+`agents` could use under "Needs a maintainer", because adopting it turns a widened range into a moved
+one. Make build, `check` and every test that covers pi pass, and record pass counts (as
+`harness-pi 51/51`).
+
+For a new minor, now choose **widen** or **move** by the peer policy. Prove the older minor still
+works with the finished change before you widen, and also for an **in range** upgrade that changes
+our shipped code while the peer ranges list two minors: CI tests only the newest one. Copy `pnpm-workspace.yaml` and `pnpm-lock.yaml`
+outside the checkout, replace the `pi-ai` override with one override per pi package except `pi-tui`,
+each pinned to the older minor's latest patch, install, and run the same build, `check` and tests.
+Then put both files back and install again. If the older minor fails, move instead: list only the
+newest minor.
+
+Add a changeset when the published `agents` package changes, following `AGENTS.md`: `minor` when the
+peer ranges move, `patch` when they widen or only source changes. Name any minor the peer ranges no
+longer list.
 
 If you can't make everything pass but the result is still worth a maintainer's time, open it as a
 **draft** and say exactly what is left. If you can't install or build for reasons unrelated to the
@@ -229,7 +244,7 @@ the body alone, and trust that the diff does exactly what the body says and noth
   four `package.json` files under `examples/`"). A change the body doesn't explain must not be in the
   diff; revert it instead.
 - **Claim nothing the diff doesn't do.** No "also tidied", no planned follow-ups described as done.
-- **Record every technical decision**: how you adapted to a break, whether to raise a peer floor,
+- **Record every technical decision**: how you adapted to a break, whether the peer ranges widen or move,
   which changeset bump, why a test's expectation changed, and so on.
 - **Give every upstream change a verdict.** Every item you reviewed in step 3 appears in the body:
   in full when it affects us, as one line under "no effect" otherwise.
@@ -245,7 +260,7 @@ Use this shape:
 
 | Package | From | To |
 | --- | --- | --- |
-| <each upgraded package, and the peer range when it moves> | | |
+| <each upgraded package, and the peer range when it changes> | | |
 
 <Why: the releases since ours, and whether users can already install them under our peer range.>
 
@@ -287,6 +302,7 @@ Use this shape:
 
 - **Before:** <only if something broke: what failed with the new version and the old code>
 - **After:** <pass counts per test project>. Build, typecheck, lint, format and the exports check pass.
+- **Older minor:** <only when step 4 tested it: the version and its pass counts, or what failed>
 - **Deployed:** Not run. The deployed harness suite needs a Cloudflare account this task doesn't have.
 <For a draft: "## What's left" with each remaining failure, its cause as far as you know, and the
 fix you'd try.>
