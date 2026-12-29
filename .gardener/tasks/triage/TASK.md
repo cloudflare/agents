@@ -123,9 +123,9 @@ an example has the problem, check whether a published package has it too.
     Comment with the fix you recommend, why, and the alternatives you ruled out.
   - **Otherwise:** `priority: low`. Comment with what you confirmed, what a change would involve,
     and a workaround if there is one.
-- **Everything else** has no sign of real use, and either wouldn't really happen in real usage or
-  isn't cheap to fix. Add `question` and `priority: low`, comment as below, and close it
-  (`issue.close`, reason `not_planned`).
+- **Everything else:** any bug report or feature request that no rule above covers, so it has no sign
+  of real use, whether or not it is cheap. Add `question` and `priority: low`, comment as below, and
+  close it (`issue.close`, reason `not_planned`).
 
 **A question inside a bug report or feature request** gets its answer in the same comment, whichever
 of those rules applies. Answering it is never a reason to close the issue. If you aren't certain of
