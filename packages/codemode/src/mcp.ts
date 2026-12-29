@@ -12,7 +12,7 @@ import {
   generateTypesFromJsonSchema,
   type JsonSchemaToolDescriptors
 } from "./json-schema-types";
-import { normalizeCode } from "./normalize";
+import { normalizeCode, withoutWrapperToken } from "./normalize";
 import { sanitizeToolName } from "./utils";
 import type { Executor } from "./executor";
 import { MAX_MODEL_OUTPUT_CHARS, truncateResult } from "./truncate";
@@ -479,7 +479,10 @@ async () => {
         if (result.error !== undefined) {
           return {
             content: [
-              { type: "text" as const, text: `Error: ${result.error}` }
+              {
+                type: "text" as const,
+                text: `Error: ${withoutWrapperToken(result.error, code)}`
+              }
             ],
             isError: true
           };
@@ -538,7 +541,10 @@ async () => {
         if (result.error !== undefined) {
           return {
             content: [
-              { type: "text" as const, text: `Error: ${result.error}` }
+              {
+                type: "text" as const,
+                text: `Error: ${withoutWrapperToken(result.error, code)}`
+              }
             ],
             isError: true
           };

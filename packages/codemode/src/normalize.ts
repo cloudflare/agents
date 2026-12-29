@@ -11,6 +11,29 @@ function stripCodeFences(code: string): string {
   return match ? match[1] : code;
 }
 
+/**
+ * The error of a run of `code`, without naming a token its author never
+ * wrote. When the code stops too early (`const x =`), the runtime blames the
+ * `}` or `)` that `normalizeCode` or an executor put after it. `code` must be
+ * the author's own, before `normalizeCode`: afterwards an added brace looks
+ * like a written one.
+ */
+export function withoutWrapperToken(error: string, code: string): string {
+  if (!error.startsWith("Unexpected token")) return error;
+  const source = stripCodeFences(code.trim()).trim();
+  try {
+    acorn.parse(source, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      allowReturnOutsideFunction: true
+    });
+    return error;
+  } catch (err) {
+    const { pos } = err as { pos?: number };
+    return pos === source.length ? "Unexpected end of input" : error;
+  }
+}
+
 export function normalizeCode(code: string): string {
   const trimmed = stripCodeFences(code.trim());
   if (!trimmed.trim()) return "async () => {}";

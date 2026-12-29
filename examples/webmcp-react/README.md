@@ -17,7 +17,7 @@ A React todo app that exposes the same actions to people and browser-based AI ag
 - A useful unsupported-browser state
 - Browser-local persistence with `localStorage`
 
-This differs from [`examples/webmcp`](../webmcp/), which bridges remote `McpAgent` tools into WebMCP with `registerWebMcp()`. This example focuses on page-local React state and the browser's imperative and declarative WebMCP APIs.
+This example focuses on page-local React state and the browser's imperative and declarative WebMCP APIs.
 
 ## WebMCP tools
 

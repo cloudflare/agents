@@ -5,6 +5,7 @@
  * LLM-generated code in any sandbox (Workers, QuickJS, Node VM, etc.).
  */
 
+import * as acorn from "acorn";
 import { RpcTarget } from "cloudflare:workers";
 import type {
   ConnectorBinding,
@@ -13,7 +14,7 @@ import type {
   Executor,
   ResolvedProvider
 } from "./executor-types";
-import { normalizeCode } from "./normalize";
+import { normalizeCode, withoutWrapperToken } from "./normalize";
 import { sanitizeToolName } from "./utils";
 import type { ToolDescriptors } from "./tool-types";
 import type { ToolSet } from "ai";
@@ -253,6 +254,41 @@ export class ToolDispatcher extends RpcTarget {
         error: err instanceof Error ? err.message || String(err) : String(err)
       });
     }
+  }
+}
+
+// ── Syntax errors ─────────────────────────────────────────────────────
+
+/**
+ * The syntax error in the code that made the sandbox Worker fail with
+ * `failure`, or undefined when something else did (the loader, the platform,
+ * a module the host passed).
+ *
+ * The runtime decides what compiles and acorn only says whose error it was,
+ * so no run is refused for syntax acorn does not know. The runtime's error is
+ * matched by its text because it can be a plain Error: "Failed to start
+ * Worker:\nUncaught SyntaxError: Unexpected token ';'\n  at executor.js:58:24".
+ */
+function syntaxErrorInCode(
+  failure: unknown,
+  normalized: string,
+  hostModules: string[]
+): string | undefined {
+  const text = String(failure);
+  const message = /SyntaxError: (.*)/.exec(text)?.[1];
+  if (message === undefined) return undefined;
+  if (hostModules.some((name) => text.includes(` at ${name}:`))) {
+    return undefined;
+  }
+
+  try {
+    acorn.parse(`(${normalized})`, {
+      ecmaVersion: "latest",
+      sourceType: "module"
+    });
+    return undefined;
+  } catch {
+    return message;
   }
 }
 
@@ -647,6 +683,16 @@ export class DynamicWorkerExecutor implements Executor {
         }
 
         return { result: response.result, logs: response.logs };
+      } catch (err) {
+        // The generated module catches what the code throws, but a module that
+        // does not compile never runs.
+        const error = syntaxErrorInCode(
+          err,
+          normalized,
+          Object.keys(this.#modules)
+        );
+        if (error === undefined) throw err;
+        return { result: undefined, error: withoutWrapperToken(error, code) };
       } finally {
         disposeQuietly(entrypoint);
       }
