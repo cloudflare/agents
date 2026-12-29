@@ -139,11 +139,13 @@ Then drop each failure that:
 
 ## 3. Choose one
 
-Sort what is left by its history in the query's scheduled runs. A failure is the same one when the
-same test fails with the same error.
+Sort what is left by its history in the scheduled runs. A failure is the same one when the same test
+fails with the same error. The query gives only the tests' names, so for each failure whose job also
+failed in both nightlies before the run, read those two checks' annotations and compare the errors.
 
-- **Steady:** it failed in each of the last three nightlies.
-- **Occasional:** anything else, including a first failure.
+- **Steady:** the same failure in each of the last three nightlies.
+- **Occasional:** anything else, including a first failure, a test that failed with different errors,
+  and one whose earlier errors you can't read.
 
 Take the steady failure that hides the most, such as one in setup that stops a whole suite. With no
 steady one, take the occasional failure you have the most evidence for. Another night takes the next.
@@ -174,9 +176,14 @@ account:
   PROBE_URL=http://127.0.0.1:18990 PROBE_KEY=k FAULTS_ONLY=<scenario> FAULTS_CLASSES=<class> pnpm run faults faults.test
   ```
 
-  For the others, temporarily make `nightly/shared/deploy.ts` start the fixture with `cfDevServer`
-  (`scripts/e2e/cf-dev.ts`) instead of deploying it. A second deploy, as in the upgrade suite, is the
-  new build started on the same `persistDir`.
+  For the other suites in `nightly/`, temporarily make `nightly/shared/deploy.ts` start the fixture
+  with `cfDevServer` (`scripts/e2e/cf-dev.ts`) instead of deploying it. A second deploy, as in the
+  upgrade suite, is the new build started on the same `persistDir`.
+
+  ai-chat's redeploy suite doesn't use that file. Temporarily replace `deploy` and `destroy` in
+  `packages/ai-chat/src/e2e-tests/deployed-recovery.test.ts` instead: the first deploy is
+  `cfDevServer`'s `start()`, the second its `restart()`, and `destroy` its `clean()`. Await them where
+  they are called, and run it with `RUN_DEPLOYED_E2E=1 pnpm run test:e2e:deployed`.
 - **`Workers AI:` jobs**, and tests that talk to a real model, can't run here. Reproduce what the model
   did with a scripted one.
 - The nightly runs on the newest AI SDK our ranges allow. If a failure doesn't reproduce, try again in
@@ -198,7 +205,8 @@ Fix the cause with the smallest correct change. A fix to a published package fol
 `AGENTS.md`: a test that fails without it, and a changeset. Then, all of these must pass:
 
 1. the reproduction, which failed before and passes now, three times in a row for anything that depends
-   on timing;
+   on timing. Only the draft for a steady failure you couldn't reproduce goes without, and its body
+   says so;
 2. the rest of the suite it belongs to, as far as it runs here, and the tests closest to any product
    code you changed;
 3. `pnpm exec oxfmt <files>` on what you touched, then `pnpm run build` and `pnpm run check` from the
