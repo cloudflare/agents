@@ -355,11 +355,6 @@
       "import": "./dist/workflows.js",
       "require": "./dist/workflows.js"
     },
-    "./experimental/webmcp": {
-      "types": "./dist/experimental/webmcp.d.ts",
-      "import": "./dist/experimental/webmcp.js",
-      "require": "./dist/experimental/webmcp.js"
-    },
     "./x402": {
       "types": "./dist/mcp/client/x402.d.ts",
       "import": "./dist/mcp/client/x402.js",
@@ -626,7 +621,6 @@
     "test:harness:opencode": "vitest --project harness-opencode",
     "test:harness:pi": "vitest --project harness-pi",
     "test:harness:container": "vitest --project harness-container --project harness-container-runtime",
-    "test:webmcp": "vitest --project webmcp",
     "test:x402": "vitest --project x402",
     "test:e2e": "vitest --run -c src/e2e-tests/vitest.config.ts",
     "test:conformance": "pnpm run test:conformance:client && pnpm run test:conformance:server",
