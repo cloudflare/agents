@@ -56,17 +56,17 @@ Validation is designed to fail fast and fail clearly:
 
 | Location                                                | What is retried             | `shouldRetry`      | Defaults                        |
 | ------------------------------------------------------- | --------------------------- | ------------------ | ------------------------------- |
-| Queue capability (`queue/queue.ts`)                     | Queue callback execution    | All errors         | 3 attempts, 100ms base, 3s max  |
-| Scheduler (`schedules/scheduler.ts`)                    | Schedule callback execution | All errors         | 3 attempts, 100ms base, 3s max  |
+| Queue capability (`queue/queue.ts`)                     | Queue callback execution    | All but resets     | 3 attempts, 100ms base, 3s max  |
+| Scheduler (`schedules/scheduler.ts`)                    | Schedule callback execution | All but resets     | 3 attempts, 100ms base, 3s max  |
 | `terminateWorkflow()`                                   | `instance.terminate()`      | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
 | `pauseWorkflow()`                                       | `instance.pause()`          | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
 | `resumeWorkflow()`                                      | `instance.resume()`         | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
 | `restartWorkflow()`                                     | `instance.restart()`        | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
 | `sendEventToWorkflow()`                                 | `instance.sendEvent()`      | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
-| MCP server registry `bringUp` (`mcp/client/servers.ts`) | Server reconnection         | All errors         | Per-server config or 3/500ms/5s |
-| MCP `establishConnection()`                             | Post-OAuth connection       | All errors         | Per-server config or 3/500ms/5s |
+| MCP server registry `bringUp` (`mcp/client/servers.ts`) | Server reconnection         | All but refusals   | Per-server config or 3/500ms/5s |
+| MCP `establishConnection()`                             | Post-OAuth connection       | All but refusals   | Per-server config or 3/500ms/5s |
 
-Workflow operations use `isErrorRetryable` because they are DO RPC calls where we can distinguish transient errors from permanent failures. Queue/schedule callbacks and MCP connections retry all errors because the failure modes are broader and user-defined.
+Workflow operations use `isErrorRetryable` because they are DO RPC calls where we can distinguish transient errors from permanent failures. Queue/schedule callbacks and MCP connections retry nearly all errors because the failure modes are broader and user-defined. The exceptions: Lifecycle's job driver, which runs both kinds of callback, does not retry one in place after a Durable Object reset (a code update or a storage reset) or a memory-limit reset, because the isolate is going away; the job is kept and a later invocation runs it. An MCP connection whose authorization was refused, or whose failure was recorded as final (the step-up limit, say), is not retried.
 
 MCP retry config is stored in the `server_options` JSON column alongside `client` and `transport` options, so it persists across hibernation. Developers configure it via `addMcpServer(name, url, { retry: { ... } })` or `registerServer(id, { ..., retry: { ... } })`.
 
@@ -93,7 +93,7 @@ Full jitter (`random(0, cap)`) has the best p99 latency characteristics for high
 
 ### Why `shouldRetry` instead of retrying everything?
 
-Durable Object overload errors (`retryable: true` + `overloaded: true`) should not be retried — they indicate the DO is rejecting work to protect itself. Retrying would make congestion worse. For workflow operations, we use `isErrorRetryable` to respect this. For user callbacks and MCP connections, we retry all errors because we cannot know what kind of error the user's code will throw.
+Durable Object overload errors (`retryable: true` + `overloaded: true`) should not be retried — they indicate the DO is rejecting work to protect itself. Retrying would make congestion worse. For workflow operations, we use `isErrorRetryable` to respect this. For user callbacks and MCP connections, we retry nearly all errors (the exceptions are listed under the table above) because we cannot know what kind of error the user's code will throw.
 
 The internal `TryNOptions.shouldRetry` and the public `this.retry()`'s `shouldRetry` use the same name and compatible signatures: `(err: unknown, nextAttempt: number) => boolean`. The `nextAttempt` parameter allows attempt-aware decisions. Functions that only care about the error (like `isErrorRetryable`) work as-is — extra arguments are ignored.
 
