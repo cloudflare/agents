@@ -10,7 +10,7 @@
     "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
-    "@cloudflare/computer": "^0.10.0",
+    "@cloudflare/computer": "^0.11.0",
     "@cloudflare/think": "*",
     "agents": "*",
     "ai": "^7.0.0",
