@@ -613,6 +613,26 @@ describe("openApiMcpServer", () => {
     await client.close();
   });
 
+  it.each(["search", "execute"])(
+    "%s tool reports code that stops too early",
+    async (name) => {
+      const server = openApiMcpServer({
+        spec: { openapi: "3.0.0", paths: {} },
+        executor: new DynamicWorkerExecutor({ loader: env.LOADER }),
+        request: async () => null
+      });
+      const client = await connectClient(server);
+
+      for (const code of ["async () => {\n  return 1;", "const x ="]) {
+        const result = await client.callTool({ name, arguments: { code } });
+        expect(result.isError).toBe(true);
+        expect(callText(result)).toBe("Error: Unexpected end of input");
+      }
+
+      await client.close();
+    }
+  );
+
   it("execute request callback receives the originating MCP request context", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
     let callbackRequestId: string | number | undefined;
