@@ -90,9 +90,12 @@ an example has the problem, check whether a published package has it too.
   security or users now, else `priority: low`. Say in your comment exactly what action is needed,
   and post it to chat.
 - **Spam:** do nothing.
-- **A question, or feedback on using the SDK**, including one about another Cloudflare product:
-  add `question` and help as much as you can. Never ask them to split it up or to rewrite it as a
-  bug report.
+- **Only a question, or feedback on using the SDK**, including one about another Cloudflare product.
+  An issue that reports the SDK doing something wrong, or asks for something to be added or changed,
+  goes to the rules below however it is phrased and whatever else it asks: "why does my agent drop
+  messages since I upgraded?" is a bug report, and "would you add this option?" is a feature request.
+  For the rest, add `question` and help as much as you can. Never ask them to split it up or to
+  rewrite it as a bug report.
   - **You are certain of the whole answer** from this repository's docs and code: answer it clearly,
     with links to the docs or `path:line`, say that a reply here will be picked up, and close it
     (`issue.close`, reason `completed`). For another product, a certain answer names the right place
@@ -102,9 +105,9 @@ an example has the problem, check whether a published package has it too.
     they are needed for. Leave it open.
 - **Cheap to fix:** start `fix` on this issue with `task.run` as the plan's last step. Add
   `priority: high` only if it blocks someone or is a problem that counts whoever found it, else
-  `priority: low`; start `fix` either way. No comment: the fix comments when its pull request is
-  open. An issue with an outside date never goes here, because a maintainer needs to know the date.
-  This is for:
+  `priority: low`; start `fix` either way. Comment only to answer a question in the issue: the fix
+  comments when its pull request is open. An issue with an outside date never goes here, because a
+  maintainer needs to know the date. This is for:
   - a confirmed bug, with or without signs of real use, unless it needs conditions nobody building an
     agent would set up. The code breaks its own documented behaviour, gives broken output, or shuts
     out a released version of a dependency or a model Cloudflare has released, and the fix is a few
@@ -123,6 +126,11 @@ an example has the problem, check whether a published package has it too.
 - **Everything else** has no sign of real use, and either wouldn't really happen in real usage or
   isn't cheap to fix. Add `question` and `priority: low`, comment as below, and close it
   (`issue.close`, reason `not_planned`).
+
+**A question inside a bug report or feature request** gets its answer in the same comment, whichever
+of those rules applies. Answering it is never a reason to close the issue. If you aren't certain of
+the whole answer, say which part you aren't and leave the issue open for a maintainer, even if the
+rule would close it. An offer to help or to open a pull request isn't a question.
 
 Label every actionable issue `bug` (wrong or wasteful, including memory, CPU or bundle size) or
 `enhancement` (something new), plus `regression` if it worked in an earlier release.
