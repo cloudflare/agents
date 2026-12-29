@@ -109,7 +109,7 @@ const SCREENSHOT_MEDIA_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function getScreenshotPreview(outer: unknown): { src: string } | null {
-  // browser_execute wraps the sandbox return value: { status, result, ... }
+  // The browser tool wraps the sandbox return value: { status, result, ... }
   const output =
     isRecord(outer) && isRecord(outer.result) ? outer.result : outer;
   if (
@@ -127,8 +127,8 @@ function getScreenshotPreview(outer: unknown): { src: string } | null {
 }
 
 // Any large `data` string is an inline payload (a screenshot or another
-// binary blob) and is kept out of the transcript. The tool output also carries
-// codemode's `calls` log, so the whole object is walked, not just its root.
+// binary blob) and is kept out of the transcript. MCP tools nest theirs in a
+// `content` array, so the whole object is walked, not just its root.
 const INLINE_DATA_REDACTION_THRESHOLD = 1024;
 const MAX_REDACTION_DEPTH = 20;
 
@@ -271,6 +271,17 @@ function Chat() {
       }
     }
   });
+
+  // Start fresh: empty the chat, then close the browser the agent kept open.
+  // Clearing comes first because it also stops a turn that is still running.
+  const handleClear = async () => {
+    clearHistory();
+    try {
+      await agent.call("closeBrowser", []);
+    } catch (e) {
+      console.error("Failed to close the browser:", e);
+    }
+  };
 
   const isConnected = connectionStatus === "connected";
 
@@ -480,7 +491,7 @@ function Chat() {
             <Button
               variant="secondary"
               icon={<TrashIcon size={16} />}
-              onClick={clearHistory}
+              onClick={handleClear}
             >
               Clear
             </Button>
@@ -574,7 +585,7 @@ function Chat() {
                   const toolOutput = (part as { output?: unknown }).output;
                   const errorText = (part as { errorText?: string }).errorText;
                   const screenshotPreview =
-                    toolName === "browser_execute"
+                    toolName === "browser"
                       ? getScreenshotPreview(toolOutput)
                       : null;
                   const hasCode =
@@ -711,7 +722,7 @@ function Chat() {
                               <div className="mt-1 rounded-lg bg-kumo-elevated p-2">
                                 <img
                                   src={screenshotPreview.src}
-                                  alt="Browser screenshot captured by browser_execute"
+                                  alt="Browser screenshot captured by the agent"
                                   className="block max-h-80 w-full rounded-md object-contain"
                                 />
                               </div>
