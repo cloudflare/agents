@@ -183,7 +183,8 @@ account:
   ai-chat's redeploy suite doesn't use that file. Temporarily replace `deploy` and `destroy` in
   `packages/ai-chat/src/e2e-tests/deployed-recovery.test.ts` instead: the first deploy is
   `cfDevServer`'s `start()`, the second its `restart()`, and `destroy` its `clean()`. Await them where
-  they are called, and run it with `RUN_DEPLOYED_E2E=1 pnpm run test:e2e:deployed`.
+  they are called, and run
+  `RUN_DEPLOYED_E2E=1 pnpm run test:e2e:deployed` in `packages/ai-chat`.
 - **`Workers AI:` jobs**, and tests that talk to a real model, can't run here. Reproduce what the model
   did with a scripted one.
 - The nightly runs on the newest AI SDK our ranges allow. If a failure doesn't reproduce, try again in
