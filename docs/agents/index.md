@@ -133,7 +133,7 @@ Building your own harness? Sessions stores the conversation, Streams holds durab
 - [Models](./models.md) - `createAI` — one AI SDK provider for Workers AI and third-party catalog models, same string space
 - [Models for pi-ai](./models-pi-ai.md) - `createAI` for pi-ai: Workers AI ids and third-party models through AI Gateway, as a pi-ai provider
 - [Workspace](https://github.com/cloudflare/computer/tree/main/packages/computer) - `@cloudflare/computer`: a durable filesystem, shell, JavaScript and container execution backends, git, and AI SDK tools for a Durable Object
-- [Codemode (Experimental)](./codemode.md) - LLM-generated executable code for tool orchestration
+- [Codemode](./codemode.md) - Let a model write code that calls your functions, with a person approving the calls you choose
 - [Browse the Web](./browse-the-web.md) - Full CDP access for web inspection, scraping, and debugging
 - [Search the Web (Beta)](./search-the-web.md) - A `websearch` tool over Cloudflare's Web Search API for the pi harness, the AI SDK, and TanStack AI
 - [Fetch the Web (Beta)](./fetch-the-web.md) - A `web_fetch` tool that reads a URL as Markdown, JSON, or text, with a host-controlled URL policy, for the pi harness, the AI SDK, TanStack AI, and Think

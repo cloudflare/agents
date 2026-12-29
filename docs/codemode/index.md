@@ -186,9 +186,10 @@ sandbox: github.create_issue(args)
 
 ## Docs
 
-- [Using Codemode with Agents and AI SDK tools](https://github.com/cloudflare/agents/blob/main/docs/agents/codemode.md) — turn tool sets into a single sandboxed code tool
+- [Using Codemode with Agents and AI SDK tools](https://github.com/cloudflare/agents/blob/main/docs/agents/codemode.md) — codemode with `CodemodeBackend` from `@cloudflare/computer`, including approvals, and what still needs this package
 - [Connectors](./connectors.md) — write one class per service; MCP, OpenAPI, toolset, and custom bases
 - [Runtime](./runtime.md) — both API surfaces (handle + sandbox SDK), the durable log, abort-and-replay
 - [Approvals](./approvals.md) — annotations, pause/resume flow, wiring an approval UI
 - [Snippets](./snippets.md) — scripts the model saves and reuses
 - [Vite Plugin](./vite-plugin.md) — auto-export the `CodemodeRuntime` facet class
+- [Browser executor](./browser.md) — run model code in an iframe, with tools that live in the page

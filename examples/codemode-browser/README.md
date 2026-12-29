@@ -36,7 +36,7 @@ npm start     # from this directory
 Uses Workers AI through the `AI` binding.
 
 For security details and current browser iframe limitations, see
-[`docs/agents/codemode.md`](../../docs/agents/codemode.md#security-considerations).
+[`docs/codemode/browser.md`](../../docs/codemode/browser.md#security-considerations).
 
 ## Try it
 

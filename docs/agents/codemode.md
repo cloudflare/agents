@@ -1,12 +1,10 @@
-# Codemode (Experimental)
+# Codemode
 
-Codemode lets LLMs write and execute code that orchestrates your tools, instead of calling them one at a time. Inspired by [CodeAct](https://machinelearning.apple.com/research/codeact), it works because LLMs are better at writing code than making individual tool calls — they have seen millions of lines of real-world TypeScript but only contrived tool-calling examples.
+Codemode lets a model write and run code that calls your functions, instead of calling tools one at a time. The model gets one tool that runs code. Inspired by [CodeAct](https://machinelearning.apple.com/research/codeact), it works because LLMs are better at writing code than making individual tool calls — they have seen millions of lines of real-world TypeScript but only contrived tool-calling examples.
 
-The `@cloudflare/codemode` package converts your tools into typed TypeScript APIs, gives the LLM a single "write code" tool, and executes the generated code in a secure, isolated Worker sandbox.
+This page uses `CodemodeBackend` from [`@cloudflare/computer`](https://github.com/cloudflare/computer/tree/main/packages/computer) ("Computer" below), a package that gives a Durable Object a `Workspace`: a durable filesystem with places to run code, called backends. New code should use it. The repository also has an older implementation, `@cloudflare/codemode`, which still provides some things Computer does not. See [What still needs `@cloudflare/codemode`](#what-still-needs-cloudflarecodemode).
 
-> **Experimental** — this feature may have breaking changes in future releases. Use with caution in production.
-
-## When to use Codemode
+## When to use codemode
 
 Codemode is most useful when the LLM needs to:
 
@@ -17,433 +15,325 @@ Codemode is most useful when the LLM needs to:
 
 For simple, single tool calls, standard AI SDK tool calling is simpler and sufficient.
 
-## Installation
+## Set up
+
+Install Computer and the packages the example agent uses:
 
 ```sh
-npm install @cloudflare/codemode ai zod
+npm install @cloudflare/computer agents @cloudflare/ai-chat ai workers-ai-provider
 ```
 
-## Quick start
+Codemode itself needs only a [Worker Loader](https://developers.cloudflare.com/dynamic-workers/) binding (`LOADER`), which starts the isolated Workers that run the model's code, and the `nodejs_compat` compatibility flag. In the example below, the `AI` binding is for the model and `assets` is for the chat client.
 
-### 1. Define your tools
-
-Use the standard AI SDK `tool()` function:
-
-```typescript
-import { tool } from "ai";
-import { z } from "zod";
-
-const tools = {
-  getWeather: tool({
-    description: "Get weather for a location",
-    inputSchema: z.object({ location: z.string() }),
-    execute: async ({ location }) => `Weather in ${location}: 72°F, sunny`
-  }),
-  sendEmail: tool({
-    description: "Send an email",
-    inputSchema: z.object({
-      to: z.string(),
-      subject: z.string(),
-      body: z.string()
-    }),
-    execute: async ({ to, subject, body }) => `Email sent to ${to}`
-  })
-};
-```
-
-### 2. Create the codemode tool
-
-`createCodeTool` takes your tools and an executor, and returns a single AI SDK tool:
-
-```typescript
-import { createCodeTool } from "@cloudflare/codemode/ai";
-import { DynamicWorkerExecutor } from "@cloudflare/codemode";
-
-const executor = new DynamicWorkerExecutor({
-  loader: env.LOADER
-});
-
-const codemode = createCodeTool({ tools, executor });
-```
-
-### 3. Use it with streamText
-
-Pass the codemode tool to `streamText` or `generateText` like any other tool. You choose the model:
-
-```typescript
-import { streamText } from "ai";
-
-const result = streamText({
-  model,
-  system: "You are a helpful assistant.",
-  messages,
-  tools: { codemode }
-});
-```
-
-When the LLM decides to use codemode, it writes an async arrow function like:
-
-```javascript
-async () => {
-  const weather = await codemode.getWeather({ location: "London" });
-  if (weather.includes("sunny")) {
-    await codemode.sendEmail({
-      to: "team@example.com",
-      subject: "Nice day!",
-      body: `It's ${weather}`
-    });
-  }
-  return { weather, notified: true };
-};
-```
-
-The code runs in an isolated Worker sandbox, tool calls are dispatched back to the host via Workers RPC, and the result is returned to the LLM.
-
-## Configuration
-
-### Bindings
-
-Add a Worker Loader binding to your `cloudflare.config.ts`. This is the only binding required:
-
-```typescript
+```ts
 // cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
 const worker = defineWorker({
-  // ...
-  compatibilityFlags: ["nodejs_compat"]
+  name: "orders-agent",
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  entrypoint,
+  assets: {
+    notFoundHandling: "single-page-application",
+    runWorkerFirst: ["/agents/*"]
+  },
+  exports: {
+    OrdersAgent: exports.durableObject({ storage: "sqlite" })
+  }
 });
 
 export default defineConfig({
   worker: {
     ...worker,
     env: {
+      OrdersAgent: bindings.durableObject({
+        worker,
+        exportName: "OrdersAgent"
+      }),
+      AI: bindings.ai({ dev: { remote: true } }),
       LOADER: bindings.workerLoader()
     }
   }
 });
 ```
 
-### Vite configuration
+## Give an agent a codemode tool
 
-If you use `zod-to-ts` (which codemode depends on), add a `__filename` define to your Vite config:
+This agent helps a support team with customer orders. It is an [`AIChatAgent`](./chat-agents.md) whose model can look orders up and, with a person's approval, refund them.
 
-```typescript
-// vite.config.ts
-export default defineConfig({
-  plugins: [react(), cloudflare(), tailwindcss()],
-  define: {
-    __filename: "'index.ts'"
-  }
-});
-```
+`Orders` stands for your own application code: `get(id)` returns an order or throws, and `refund(id, { idempotencyKey })` marks it refunded.
 
-## How it works
+The code on this page ran on `@cloudflare/computer` 0.10.0 and 0.11.6.
 
-```
-┌─────────────┐        ┌──────────────────────────────────────┐
-│             │        │  Dynamic Worker (isolated sandbox)   │
-│  Host       │  RPC   │                                      │
-│  Worker     │◄──────►│  LLM-generated code runs here        │
-│             │        │  codemode.myTool() → dispatcher.call()│
-│  ToolDispatcher      │                                      │
-│  holds tool fns      │  fetch() blocked by default          │
-└─────────────┘        └──────────────────────────────────────┘
-```
-
-1. `createCodeTool` generates TypeScript type definitions from your tools and builds a description the LLM can read
-2. The LLM writes an async arrow function that calls `codemode.toolName(args)`
-3. The code is normalized via AST parsing (acorn) and sent to the executor
-4. `DynamicWorkerExecutor` spins up an isolated Worker via `WorkerLoader`
-5. Inside the sandbox, a `Proxy` intercepts `codemode.*` calls and routes them back to the host via Workers RPC (`ToolDispatcher extends RpcTarget`)
-6. Console output (`console.log`, `console.warn`, `console.error`) is captured and returned in the result. The returned result and logs are capped at about 6,000 tokens (24,000 characters), with a `--- TRUNCATED ---` marker where content was cut. When the code throws, the error message and console output share the same cap
-
-### Network isolation
-
-External `fetch()` and `connect()` are **blocked by default** — enforced at the Workers runtime level via `globalOutbound: null`. Sandboxed code can only interact with the host through `codemode.*` tool calls.
-
-To allow controlled outbound access, pass a `Fetcher`:
-
-```typescript
-const executor = new DynamicWorkerExecutor({
-  loader: env.LOADER,
-  globalOutbound: null // default — fully isolated
-  // globalOutbound: env.MY_OUTBOUND_SERVICE  // route through a Fetcher
-});
-```
-
-## Using with an Agent
-
-The typical pattern is to create the executor and codemode tool inside an Agent's message handler:
-
-```typescript
-import { Agent } from "agents";
-import { createCodeTool } from "@cloudflare/codemode/ai";
-import { DynamicWorkerExecutor } from "@cloudflare/codemode";
-import { streamText, convertToModelMessages, stepCountIs } from "ai";
-
-export class MyAgent extends Agent<Env, State> {
-  async onChatMessage() {
-    const executor = new DynamicWorkerExecutor({
-      loader: this.env.LOADER
-    });
-
-    const codemode = createCodeTool({
-      tools: myTools,
-      executor
-    });
-
-    const result = streamText({
-      model,
-      system: "You are a helpful assistant.",
-      messages: await convertToModelMessages(this.state.messages),
-      tools: { codemode },
-      stopWhen: stepCountIs(10)
-    });
-
-    // Stream response back to client...
-  }
-}
-```
-
-### With MCP tools
-
-MCP tools work the same way — merge them into the tool set:
-
-```typescript
-const codemode = createCodeTool({
-  tools: {
-    ...myTools,
-    ...this.mcp.getAITools()
-  },
-  executor
-});
-```
-
-Tool names with hyphens or dots (common in MCP) are automatically sanitized to valid JavaScript identifiers (e.g., `my-server.list-items` becomes `my_server_list_items`).
-
-### Browser executor with dynamic client tools
-
-If your tools live in the browser instead of the Agent, build codemode from
-those browser-side functions and register it with whatever client-tool layer
-you already use. This keeps the server generic while running generated code in
-an iframe sandbox on the page.
-
-**Server:**
-
-```typescript
-import { AIChatAgent, createToolsFromClientSchemas } from "@cloudflare/ai-chat";
+```ts
+// src/server.ts
+import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
+import { Workspace } from "@cloudflare/computer";
+import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
+import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
+import { callable, routeAgentRequest } from "agents";
+import { convertToModelMessages, isStepCount, streamText } from "ai";
 import { createWorkersAI } from "workers-ai-provider";
-import { streamText, convertToModelMessages, stepCountIs } from "ai";
+import { Orders } from "./orders";
 
-export class BrowserCodemodeAgent extends AIChatAgent<Env> {
-  async onChatMessage(_onFinish, options) {
+export class OrdersAgent extends AIChatAgent {
+  orders = new Orders(this.ctx.storage.sql);
+
+  workspace = new Workspace({
+    storage: this.ctx.storage,
+    backends: [
+      new CodemodeBackend({
+        loader: this.env.LOADER,
+        // Lets a run wait in `ctx.interrupt()`.
+        onInterrupt: "replay",
+        // Tell connected clients to load the list of approvals again.
+        onWait: () => this.broadcastApprovalsChanged(),
+        modules: {
+          "codemode:tools": {
+            // Arguments arrive as an array of JSON values, written by the model.
+            getOrder: ([id]) => this.orders.get(String(id)),
+
+            refundOrder: async ([id], ctx) => {
+              const order = this.orders.get(String(id));
+              const { approved } = await ctx.interrupt<{ approved: boolean }>({
+                action: "refundOrder",
+                order
+              });
+              if (!approved) throw new Error("A person rejected the refund.");
+              return this.orders.refund(order.id, {
+                idempotencyKey: ctx.callId
+              });
+            }
+          }
+        }
+      })
+    ]
+  });
+
+  async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const result = streamText({
-      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
+      model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017", {
+        sessionAffinity: this.sessionAffinity
+      }),
+      instructions: "You help a support team with customer orders.",
       messages: await convertToModelMessages(this.messages),
-      tools: createToolsFromClientSchemas(options?.clientTools),
-      stopWhen: stepCountIs(10)
+      tools: createAITools({
+        workspace: this.workspace,
+        exec: {
+          backends: {
+            codemode: {
+              description: [
+                "Use this to work with orders. `codemode:tools` exports:",
+                "- `getOrder(id: string): Promise<{ id: string; item: string; total: number; status: string }>`",
+                "- `refundOrder(id: string)`: refunds the order and returns it. A person approves each refund first. It throws if they reject it."
+              ].join("\n")
+            }
+          }
+        }
+      }),
+      stopWhen: isStepCount(10),
+      abortSignal: options?.abortSignal
     });
 
     return result.toUIMessageStreamResponse();
   }
+
+  @callable()
+  async listApprovals() {
+    return this.workspace.runtime.pending();
+  }
+
+  @callable()
+  async answerApproval(id: string, callId: string, approved: boolean) {
+    await this.workspace.runtime.respond(id, callId, { approved });
+    this.broadcastApprovalsChanged();
+  }
+
+  broadcastApprovalsChanged() {
+    this.broadcast(JSON.stringify({ type: "approvals-changed" }));
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env) {
+    return (
+      (await routeAgentRequest(request, env)) ??
+      new Response("Not found", { status: 404 })
+    );
+  }
+} satisfies ExportedHandler<Env>;
+```
+
+The parts that matter for codemode:
+
+- **`Workspace`** is created on the agent and stores its data in the agent's Durable Object storage.
+- **`CodemodeBackend`** is the backend that runs the model's JavaScript, in Workers started from `this.env.LOADER`.
+- **`"codemode:tools"`** holds the functions the model's code can import. They run in your Durable Object, not in the sandbox. Each one receives its arguments as an array of JSON values. The model writes those values, so check them as you would any model input.
+- **`createAITools`** turns the workspace into AI SDK tools. One of them, `exec`, runs code. It also gives the model file tools such as `read`, `write`, and `ls`.
+- **`exec.backends.codemode.description`** tells the model how to call your functions. Without it, the model learns only the [export names](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#modules). Write down each function's arguments, return value, and errors. Your text is added before Computer's own description of the backend.
+
+## How a run works
+
+A run is one execution of the model's code. The model writes an ES module (JavaScript with `import` and `export`) and imports your functions from `codemode:tools`. For example, asked which of three orders were lost, it can import `getOrder`, loop over the IDs, and return the matching orders from a single tool call.
+
+- Each run gets its own [isolated Worker](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#isolation-and-lifecycle).
+- The run has [no network access](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#network-access) by default.
+- The default timeout is 60 seconds. Time spent waiting for a person does not count.
+- Only JavaScript runs.
+
+## Ask a person first (experimental)
+
+A function can stop a run until a person answers. Computer marks this experimental, including `onInterrupt: "replay"`, `ctx.interrupt()`, `pending()`, and `respond()`. See [Waiting for an answer](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#waiting-for-an-answer).
+
+`refundOrder` in the server above does this:
+
+```ts
+refundOrder: async ([id], ctx) => {
+  const order = this.orders.get(String(id));
+  const { approved } = await ctx.interrupt<{ approved: boolean }>({
+    action: "refundOrder",
+    order
+  });
+  if (!approved) throw new Error("A person rejected the refund.");
+  return this.orders.refund(order.id, {
+    idempotencyKey: ctx.callId
+  });
+};
+```
+
+When the model's code calls `refundOrder()`, the function reads the order and stops at `ctx.interrupt()`. Nothing is refunded yet. The object you pass to `ctx.interrupt()` is what you show the person. The `exec` tool call stays open until they answer, so the chat turn stays open too.
+
+The answer is what `ctx.interrupt()` returns:
+
+- **Approved:** the generated code gets the refunded order as the return value of `refundOrder()`.
+- **Rejected:** `refundOrder()` throws in the generated code with "A person rejected the refund." If the code does not catch the error, the run fails with exit code 1 and the message in `stderr`.
+
+### The code runs again from the top
+
+The run does not continue from the line where it stopped. When the answer arrives, the code [runs again from the start](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#how-replay-works). Calls that already finished are not made again: they are answered from a journal saved in SQLite. The call that was waiting is the exception. Its function runs again from its first line, and this time `ctx.interrupt()` returns the answer.
+
+So anything before `ctx.interrupt()` must be safe to repeat. Here `orders.get()` runs twice and `orders.refund()` runs once.
+
+The refund passes `ctx.callId` as an idempotency key, a value your code can use to recognize a repeat of the same operation. `ctx.callId` stays the same when a call runs again, so `orders.refund()` can use it to refund only once, even if it is called again after an interruption.
+
+### List and answer requests
+
+The agent exposes two [callable methods](./callable-methods.md), one to list waiting requests and one to answer them. `onWait` calls `broadcastApprovalsChanged()` so connected clients know to load the list again.
+
+```ts
+  @callable()
+  async listApprovals() {
+    return this.workspace.runtime.pending();
+  }
+
+  @callable()
+  async answerApproval(id: string, callId: string, approved: boolean) {
+    await this.workspace.runtime.respond(id, callId, { approved });
+    this.broadcastApprovalsChanged();
+  }
+
+  broadcastApprovalsChanged() {
+    this.broadcast(JSON.stringify({ type: "approvals-changed" }));
+  }
+```
+
+One entry from `listApprovals()`:
+
+```json
+{
+  "id": "f365fbd9-3598-44e7-8900-8d7f863b67a9",
+  "callId": "f365fbd9-3598-44e7-8900-8d7f863b67a9:2",
+  "payload": {
+    "action": "refundOrder",
+    "order": { "id": "A2", "item": "Lamp", "total": 25, "status": "lost" }
+  },
+  "since": 1798559497859,
+  "metadata": {},
+  "backend": "codemode"
 }
 ```
 
-**Client:**
+`id` identifies the run and `callId` the waiting call. Pass both to `respond()`. `payload` is what you gave `ctx.interrupt()`. Computer 0.11.5 and later add a `paused` field. Answering a request that was already answered throws an error with code `ENOTWAITING`.
+
+### Show requests in the client
+
+There is no built-in chat UI for these requests, so you build it. In this React client, `useAgent` comes from `agents/react`, `useAgentChat` from `@cloudflare/ai-chat/react`, and the `WorkspaceRuntimePendingCall` type from `@cloudflare/computer`.
+
+Load the list when the server says it changed, when the page opens, and when the chat status changes:
 
 ```tsx
-import { useAgent } from "agents/react";
-import { useAgentChat, type AITool } from "@cloudflare/ai-chat/react";
-import {
-  IframeSandboxExecutor,
-  createBrowserCodeTool
-} from "@cloudflare/codemode/browser";
+const [approvals, setApprovals] = useState<WorkspaceRuntimePendingCall[]>([]);
 
-const browserTools = {
-  getPageTitle: {
-    description: "Get the current page title",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      required: []
-    },
-    execute: async () => ({ title: document.title })
-  },
-  getSelectionText: {
-    description: "Get the user's current text selection",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      required: []
-    },
-    execute: async () => ({
-      text: window.getSelection()?.toString() ?? ""
-    })
+const agent = useAgent<OrdersAgent>({
+  agent: "OrdersAgent",
+  name: new URLSearchParams(location.search).get("name") ?? "default",
+  onMessage: (event) => {
+    const message = JSON.parse(event.data);
+    if (message.type === "approvals-changed") void loadApprovals();
   }
-};
-
-const codemode = createBrowserCodeTool({
-  tools: browserTools,
-  executor: new IframeSandboxExecutor()
 });
+const { messages, sendMessage, stop, status } = useAgentChat({ agent });
 
-function BrowserCodemodeChat() {
-  const agent = useAgent({ agent: "BrowserCodemodeAgent" });
+const loadApprovals = useCallback(async () => {
+  setApprovals(await agent.stub.listApprovals());
+}, [agent]);
 
-  const tools: Record<string, AITool> = {
-    codemode: {
-      description: codemode.description,
-      parameters: codemode.inputSchema,
-      execute: codemode.execute
-    }
-  };
+// Approvals can already be waiting when the page opens, and stopping the
+// turn ends the run that was waiting.
+useEffect(() => void loadApprovals(), [loadApprovals, status]);
+```
 
-  const { messages, sendMessage } = useAgentChat({
-    agent,
-    tools,
-    onToolCall: async ({ toolCall, addToolOutput }) => {
-      const tool = tools[toolCall.toolName];
-      if (tool?.execute) {
-        const output = await tool.execute(toolCall.input);
-        addToolOutput({ toolCallId: toolCall.toolCallId, output });
-      }
-    }
-  });
+Then render each request with its two buttons:
 
-  // Render your chat UI...
+```tsx
+{
+  approvals.map((call) => (
+    <div key={call.callId} role="alert">
+      <p>The agent wants to run:</p>
+      <pre>{JSON.stringify(call.payload, null, 2)}</pre>
+      <button
+        onClick={() => agent.stub.answerApproval(call.id, call.callId, true)}
+      >
+        Approve
+      </button>
+      <button
+        onClick={() => agent.stub.answerApproval(call.id, call.callId, false)}
+      >
+        Reject
+      </button>
+    </div>
+  ));
 }
 ```
 
-This pattern is useful when:
+A request can appear while the reply is still streaming, and it is still listed after a page reload. If the user closes the tab, the wait continues, and answering later finishes the turn. Stopping the chat turn ends the waiting run and removes the request. Nothing is broadcast in that case, which is why the effect depends on `status`.
 
-- the browser owns the tool surface at runtime
-- your page exposes client-side capabilities that only the browser can run
-- you want codemode's typed code-generation prompt without routing tool
-  execution through the server
+### Limits
 
-If your browser tools are dynamic, rebuild the codemode descriptor whenever the
-tool set changes and re-register it with your client tool layer. Codemode stays
-agnostic about where those tools come from.
+- **A restart ends the chat turn.** If the agent restarts during the wait (a deploy, for example), the request is still listed and approving it still runs the action, but the chat turn that asked has ended and the conversation is not told. To handle long waits, see [Detaching](https://github.com/cloudflare/computer/blob/main/docs/09_tool_interface.md#detaching) in Computer's docs. It needs `@cloudflare/computer` 0.11.5 or later and is experimental.
+- **You have to opt in.** `onInterrupt` defaults to `"fail"`, which makes `ctx.interrupt()` throw.
+- **Some upgrades fail waiting runs.** A new compatibility date or compatibility flags, or a Computer upgrade that changes how runs replay, fails a run that is waiting.
+- **Requests come one at a time.** If a run makes several calls that need approval, even in `Promise.all`, the person is asked about them one at a time.
+- **Anyone connected can approve.** The two `@callable()` methods above let any connected client list and answer requests. Check who is asking before you use them in your application.
+- **`needsApproval` does not carry over.** AI SDK tools with `needsApproval` are not exposed to generated code, including through Computer's [`forAISDKTools()`](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#codemodetools). To require approval, write a function that calls `ctx.interrupt()`.
+- **Existing approval states do not apply.** In `AIChatAgent`, the tool call shows as running (`input-available`), not as waiting for approval (`approval-requested`), so `addToolApprovalResponse` does not apply. Think's `pendingApprovals()` does not list these requests either.
 
-If you need approval-gated tools, use the standard `needsApproval` +
-`useAgentChat` approval flow described in
-[Human in the Loop](./human-in-the-loop.md). Codemode currently excludes tools
-with `needsApproval` instead of pausing execution for approval.
+## What still needs `@cloudflare/codemode`
 
-## The Executor interface
+Computer's codemode is a separate implementation with a different API. Use `@cloudflare/codemode` if you need one of these:
 
-The `Executor` interface is deliberately minimal — implement it to run code in any sandbox:
+- [The browser executor](https://github.com/cloudflare/agents/blob/main/docs/codemode/browser.md), which runs generated code in an iframe on the page
+- [Connectors](https://github.com/cloudflare/agents/blob/main/docs/codemode/connectors.md) for MCP servers and OpenAPI specs
+- The helpers that build a codemode MCP server, `codeMcpServer` and `openApiMcpServer`
+- [Snippets](https://github.com/cloudflare/agents/blob/main/docs/codemode/snippets.md), which are saved scripts the model can run again
+- The [durable runtime](https://github.com/cloudflare/agents/blob/main/docs/codemode/runtime.md), where you mark a tool [`requiresApproval`](https://github.com/cloudflare/agents/blob/main/docs/codemode/approvals.md) instead of writing the wait yourself
+- TanStack AI support
 
-```typescript
-interface Executor {
-  execute(
-    code: string,
-    providersOrFns:
-      | ResolvedProvider[]
-      | Record<string, (...args: unknown[]) => Promise<unknown>>
-  ): Promise<ExecuteResult>;
-}
+## Examples
 
-interface ResolvedProvider {
-  name: string;
-  fns: Record<string, (...args: unknown[]) => Promise<unknown>>;
-  positionalArgs?: boolean;
-}
-
-interface ExecuteResult {
-  result: unknown;
-  error?: string;
-  logs?: string[];
-}
-```
-
-`DynamicWorkerExecutor` is the built-in Cloudflare Workers implementation. You can build your own for Node VM, QuickJS, containers, or any other sandbox.
-
-## API reference
-
-### `createCodeTool(options)`
-
-Returns an AI SDK compatible `Tool`.
-
-| Option        | Type                         | Default        | Description                                            |
-| ------------- | ---------------------------- | -------------- | ------------------------------------------------------ |
-| `tools`       | `ToolSet \| ToolDescriptors` | required       | Your tools (AI SDK `tool()` or raw descriptors)        |
-| `executor`    | `Executor`                   | required       | Where to run the generated code                        |
-| `description` | `string`                     | auto-generated | Custom tool description. Use `{{types}}` for type defs |
-
-### `DynamicWorkerExecutor`
-
-Executes code in an isolated Cloudflare Worker via `WorkerLoader`.
-
-| Option           | Type              | Default  | Description                                                  |
-| ---------------- | ----------------- | -------- | ------------------------------------------------------------ |
-| `loader`         | `WorkerLoader`    | required | Worker Loader binding from `env.LOADER`                      |
-| `timeout`        | `number`          | `60000`  | Execution timeout in ms                                      |
-| `globalOutbound` | `Fetcher \| null` | `null`   | Network access control. `null` = blocked, `Fetcher` = routed |
-
-### `IframeSandboxExecutor`
-
-Executes code in a sandboxed browser iframe. Import it from
-`@cloudflare/codemode/browser`.
-
-| Option    | Type     | Default                                                         | Description                                                              |
-| --------- | -------- | --------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `timeout` | `number` | `30000`                                                         | Execution timeout in ms. Cannot preempt tight synchronous browser loops. |
-| `csp`     | `string` | `default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval';` | Content Security Policy applied to the sandbox iframe document.          |
-
-### `generateTypes(tools)`
-
-Generates TypeScript type definitions from your tools. Used internally by `createCodeTool` but exported for custom use (e.g., displaying types in a frontend).
-
-```typescript
-import { generateTypes } from "@cloudflare/codemode";
-
-const types = generateTypes(myTools);
-// Returns:
-// type CreateProjectInput = { name: string; description?: string }
-// declare const codemode: { createProject: (input: CreateProjectInput) => Promise<unknown>; }
-```
-
-### `sanitizeToolName(name)`
-
-Converts tool names into valid JavaScript identifiers.
-
-```typescript
-import { sanitizeToolName } from "@cloudflare/codemode";
-
-sanitizeToolName("get-weather"); // "get_weather"
-sanitizeToolName("3d-render"); // "_3d_render"
-sanitizeToolName("delete"); // "delete_"
-```
-
-## Security considerations
-
-- Code runs in **isolated Worker sandboxes** — each execution gets its own Worker instance
-- External network access (`fetch`, `connect`) is **blocked by default** at the runtime level
-- Tool calls are dispatched via Workers RPC, not network requests
-- Execution has a configurable **timeout** (default 60 seconds)
-- Console output is captured separately and does not leak to the host
-- Browser iframe execution runs in a sandboxed iframe with a restrictive CSP by
-  default. It uses nonce-scoped internal messages, but its timeout cannot preempt
-  tight synchronous loops like `while (true) {}` because those block the browser
-  event loop.
-
-## Current limitations
-
-- **Tool approval (`needsApproval`) is not supported yet.** Tools with
-  `needsApproval: true` or a `needsApproval` function are excluded from codemode
-  instead of pausing execution for approval. Support for approval flows within
-  codemode is planned. For now, use approval-required tools through standard AI
-  SDK tool calling instead.
-- Requires Cloudflare Workers environment for `DynamicWorkerExecutor`
-- Limited to JavaScript execution
-- The `zod-to-ts` dependency bundles the TypeScript compiler, which increases Worker size
-- LLM code quality depends on prompt engineering and model capability
-
-## Example
-
-See [`examples/codemode/`](https://github.com/cloudflare/agents/tree/main/examples/codemode) for a full working example — a project management assistant that uses codemode to orchestrate tasks, sprints, and comments via SQLite.
-
-See [`examples/codemode-browser/`](https://github.com/cloudflare/agents/tree/main/examples/codemode-browser) for a browser
-iframe executor example with dynamic client tools.
+- [`examples/workspace-chat`](https://github.com/cloudflare/agents/blob/main/examples/workspace-chat) uses a `CodemodeBackend` in an `AIChatAgent`.
+- Computer's [`examples/codemode`](https://github.com/cloudflare/computer/blob/main/examples/codemode) runs ES modules through a `CodemodeBackend`, including a run that waits for an answer.
