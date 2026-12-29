@@ -191,14 +191,17 @@ upstream now provides over keeping our own copy. Don't implement **new feature**
 one. Make build, `check` and every test that covers pi pass, and record pass counts (as
 `harness-pi 51/51`).
 
-For a new minor, now choose **widen** or **move** by the peer policy. Before you widen, prove the
-older minor still works with the finished change: copy `pnpm-workspace.yaml` and `pnpm-lock.yaml`
+For a new minor, now choose **widen** or **move** by the peer policy. Prove the older minor still
+works with the finished change before you widen, and also for an **in range** upgrade that changes
+our shipped code while the peer ranges list two minors: CI tests only the newest one. Copy `pnpm-workspace.yaml` and `pnpm-lock.yaml`
 outside the checkout, replace the `pi-ai` override with one override per pi package except `pi-tui`,
 each pinned to the older minor's latest patch, install, and run the same build, `check` and tests.
-Then put both files back and install again. If the older minor fails, move instead.
+Then put both files back and install again. If the older minor fails, move instead: list only the
+newest minor.
 
 Add a changeset when the published `agents` package changes, following `AGENTS.md`: `minor` when the
-peer ranges move, `patch` when they widen or only source changes.
+peer ranges move, `patch` when they widen or only source changes. Name any minor the peer ranges no
+longer list.
 
 If you can't make everything pass but the result is still worth a maintainer's time, open it as a
 **draft** and say exactly what is left. If you can't install or build for reasons unrelated to the
@@ -299,7 +302,7 @@ Use this shape:
 
 - **Before:** <only if something broke: what failed with the new version and the old code>
 - **After:** <pass counts per test project>. Build, typecheck, lint, format and the exports check pass.
-- **Older minor:** <only when the peer ranges widen: the version tested and its pass counts>
+- **Older minor:** <only when step 4 tested it: the version and its pass counts, or what failed>
 - **Deployed:** Not run. The deployed harness suite needs a Cloudflare account this task doesn't have.
 <For a draft: "## What's left" with each remaining failure, its cause as far as you know, and the
 fix you'd try.>
