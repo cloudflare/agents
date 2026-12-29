@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 
 // `@modelcontextprotocol/sdk` (v1) and `@modelcontextprotocol/server` (v2) are
 // optional peers. Only the legacy `agents/mcp` barrel, `agents/mcp/server`,
-// `agents/x402`, and `agents/experimental/webmcp` may load them. Entries that
-// most apps import must bundle without either package installed.
+// and `agents/x402` may load them. Entries that most apps import must bundle
+// without either package installed.
 const entries = {
   agents: "src/index.ts",
   "agents/mcp/client": "src/mcp/client/index.ts",

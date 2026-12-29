@@ -61,7 +61,6 @@ const entries = [
   "src/web/fetch/tools/pi.ts",
   "src/web/fetch/tools/ai-sdk.ts",
   "src/web/fetch/tools/tanstack-ai.ts",
-  "src/experimental/webmcp.ts",
   "src/voice/index.ts",
   "src/voice/types.ts",
   "src/voice/client.ts",
