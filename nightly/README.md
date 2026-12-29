@@ -43,6 +43,7 @@ Deploys the probe Worker built on the latest release of `agents`, `@cloudflare/a
 - a finished chat keeps every message and takes a new turn;
 - the reply the deploy cut off is recovered by the new build and ends once;
 - an approval asked for before the upgrade still runs its tool, once;
+- questions queued behind a turn the deploy cut off are each answered, in order;
 - three queued Think submissions each complete once, in order;
 - a running fiber is recovered once, from its last checkpoint;
 - a schedule the release set fires once.

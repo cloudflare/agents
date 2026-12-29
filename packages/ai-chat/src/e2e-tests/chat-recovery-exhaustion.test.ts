@@ -28,14 +28,19 @@ function agentUrl(slug: string, name: string): string {
 }
 
 /**
- * Drive a turn to budget exhaustion: start it (it hangs), interrupt it twice
- * with a gap in between so the second interruption seals the incident, and
- * return the recorded `onExhausted` entries.
+ * How long the retry runs before the second kill: past the no-progress agent's
+ * 2 s window, and long enough for the work-budget agent to store its chunks.
+ */
+const RETRY_RUNS_MS = 3000;
+
+/**
+ * Drive a turn to budget exhaustion: start it (it hangs), interrupt it, wait
+ * for recovery's retry to run (it hangs too), interrupt that so the incident is
+ * sealed, and return the recorded `onExhausted` entries.
  */
 async function runToExhaustion(
   slug: string,
-  name: string,
-  gapBeforeSecondKillMs: number
+  name: string
 ): Promise<{ log: ExhaustedLogEntry[]; terminal: { body: string } | null }> {
   const url = agentUrl(slug, name);
   try {
@@ -48,9 +53,15 @@ async function runToExhaustion(
     // Kill #1 — interrupt the original turn (no progress made).
     await server.restart();
 
-    // Let recovery detect the orphan, open the incident, and schedule the
-    // (also-hanging) retry. Wait past the budget window before the 2nd kill.
-    await sleep(gapBeforeSecondKillMs);
+    // Recovery notices the kill at the run's next wake, up to 10 s later. A
+    // second kill before the retry runs would be the first interruption
+    // recovery sees, and would seal nothing.
+    await pollUntil(
+      "recovery's retry",
+      () => rpcCall(url, "getChatMessageInvocations") as Promise<number>,
+      (invocations) => invocations >= 2
+    );
+    await sleep(RETRY_RUNS_MS);
 
     // Kill #2 — interrupt the retry (still no progress) → seals the incident.
     await server.restart();
@@ -86,12 +97,11 @@ describe("chat recovery budget exhaustion e2e", () => {
   afterEach(() => server.clean());
 
   it("seals a stuck turn with no_progress_timeout and fires onExhausted", async () => {
-    // noProgressTimeoutMs is 2s on this agent; the gap before the 2nd kill is
-    // comfortably larger so the second interruption exceeds the window.
+    // noProgressTimeoutMs is 2s on this agent; the retry runs for longer than
+    // that before the 2nd kill, so the second interruption exceeds the window.
     const { log, terminal } = await runToExhaustion(
       "chat-no-progress-exhaust-agent",
-      "exhaust-no-progress",
-      5000
+      "exhaust-no-progress"
     );
 
     expect(log.length).toBeGreaterThanOrEqual(1);
@@ -105,8 +115,7 @@ describe("chat recovery budget exhaustion e2e", () => {
     // aborts on the 2nd attempt regardless of the alarm-debounce window.
     const { log, terminal } = await runToExhaustion(
       "chat-aborted-exhaust-agent",
-      "exhaust-aborted",
-      3000
+      "exhaust-aborted"
     );
 
     expect(log.length).toBeGreaterThanOrEqual(1);
@@ -120,8 +129,7 @@ describe("chat recovery budget exhaustion e2e", () => {
     // so a zero work budget seals it on the second interruption.
     const { log, terminal } = await runToExhaustion(
       "chat-work-budget-exhaust-agent",
-      "exhaust-work",
-      4000
+      "exhaust-work"
     );
 
     expect(log.length).toBeGreaterThanOrEqual(1);

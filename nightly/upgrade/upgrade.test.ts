@@ -193,29 +193,34 @@ beforeAll(async () => {
     );
     tab.close();
   }
-  // Five requests sent at once: the first runs, four wait in the release's
-  // queue, which it keeps in memory (F33). The release's model holds before
-  // the first reply's first chunk, so the deploy cuts that turn off with
-  // none of its reply stored: the state a turn's recovery answers from the
-  // latest question.
+  // Five requests sent at once: the first runs, four wait. The release's model
+  // holds before the first reply's first chunk, so the deploy cuts that turn
+  // off with none of its reply stored. A waiting question is stored in the
+  // chat only when its turn starts; until then the release names it in the
+  // list it sends other tabs.
   for (const cls of QUEUED) {
     await ctl(cls, "queued", "probePace", {
       tokens: 20,
       delayMs: 100,
       holdOn: "release"
     });
+    const watcher = await open(cls, "queued");
     const tab = await open(cls, "queued");
     for (const q of QUESTIONS) tab.request(rid("req"), [user(q)]);
+    await watcher.waitFor(
+      (f) => f.queuedMessageIds?.length === QUESTIONS.length - 1,
+      30_000,
+      `${cls}: four questions waiting behind the first`
+    );
     await until(
       cls,
       "queued",
-      (p) =>
-        runsOf(p, "call").length === 1 &&
-        p.messages.filter((m) => m.role === "user").length === QUESTIONS.length,
-      "five questions stored and the first turn calling the model",
+      (p) => runsOf(p, "call").length === 1,
+      "the first turn calling the model",
       30_000
     );
     tab.close();
+    watcher.close();
   }
   await ctl("think", "submits", "probePace", { tokens: 30, delayMs: 500 });
   for (const n of [1, 2, 3])
@@ -318,34 +323,34 @@ describe("an upgrade from the latest release, mid-turn", () => {
   }
 
   for (const cls of QUEUED) {
-    it(`${cls}: requests queued behind the turn the deploy cut off are answered (F33)`, async () => {
-      // Every question is kept, in the order it was sent, and the chat ends
-      // on a reply with no question after it. The release answers the latest
-      // question when it resets in this state, so one reply may answer the
-      // questions the release's in-memory queue held.
-      const answered = (p: Probe) =>
-        p.messages.filter((m) => m.role === "user").length ===
-          QUESTIONS.length &&
-        p.messages.at(-1)?.role === "assistant" &&
-        text(p.messages.at(-1) as UIMessage).includes("w1 ");
+    it(`${cls}: requests queued behind the turn the deploy cut off are each answered, in order`, async () => {
       await until(
         cls,
         "queued",
-        answered,
-        "a reply after every question",
+        (p) => roles(p) === "ua".repeat(QUESTIONS.length),
+        "a reply to every question",
         240_000
       );
       const p = await quiet(cls, "queued");
+      const breakdown = JSON.stringify(summary(p));
+      expect(roles(p), breakdown).toBe("ua".repeat(QUESTIONS.length));
       expect(
         p.messages.filter((m) => m.role === "user").map(text),
-        JSON.stringify(summary(p))
+        breakdown
       ).toEqual(QUESTIONS);
-      expect(answered(p), JSON.stringify(summary(p))).toBe(true);
-      // The new build answered: the release's queue did not survive it.
+      for (const reply of p.messages.filter((m) => m.role === "assistant")) {
+        expect(text(reply), breakdown).toContain("w20 ");
+      }
+      // The release only called the model for the first question; the new build
+      // answered them all.
+      const turns = runsOf(p, "turn").map((r) => r.id);
       expect(
-        runsOf(p, "call").map((r) => r.id),
-        JSON.stringify(summary(p))
-      ).toContain("main");
+        turns.filter((id) => id.startsWith("release|")),
+        breakdown
+      ).toEqual(["release|alpha"]);
+      expect(turns, breakdown).toEqual(
+        expect.arrayContaining(QUESTIONS.map((q) => `main|${q}`))
+      );
     });
   }
 
