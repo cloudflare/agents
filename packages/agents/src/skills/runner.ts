@@ -209,12 +209,16 @@ function mountedFiles(request: SkillScriptRequest): Record<
   return files;
 }
 
+/** Where a Bash skill script finds its own source: the value of its `$0`. */
+const BASH_SCRIPT_PATH = "/skill-script.sh";
+
 function bashFiles(
   request: SkillScriptRequest
 ): Record<string, string | Uint8Array> {
   const files: Record<string, string | Uint8Array> = {
     "/input.json": JSON.stringify(request.input),
     "/context.json": JSON.stringify(skillScriptContext(request)),
+    [BASH_SCRIPT_PATH]: request.source,
     "/skill/SKILL.md": formatSkill(request.skill),
     [`/skill/${request.path}`]: request.source
   };
@@ -986,6 +990,10 @@ async function runBashScript(
     // From 3.2.0 it also fails non-ASCII input that the script `read`s.
     const result = await bash.exec(request.source, {
       rawScript: true,
+      // Sets `$0`, so a script can read its own source. just-bash's own `bash`
+      // command sets it this way, but just-bash doesn't document it. If it
+      // stops working, `$0` falls back to "bash".
+      env: { "0": BASH_SCRIPT_PATH },
       signal: controller.signal,
       stdin: JSON.stringify(request.input)
     });

@@ -666,6 +666,23 @@ tool shout '{"text":"hello"}'`,
     });
   });
 
+  it("lets a bash script read its own source through $0", async () => {
+    const runner = createRunner({ loader: env.LOADER });
+
+    await expect(
+      runner.run({
+        skill: testSkill("helper", "Print help.", "Use bash."),
+        path: "scripts/help.sh",
+        input: {},
+        source: '# Usage: help.sh\ngrep "^# Usage" "$0"'
+      })
+    ).resolves.toEqual({
+      stdout: "# Usage: help.sh\n",
+      stderr: "",
+      exitCode: 0
+    });
+  });
+
   it("rejects unsafe mounted resource paths", async () => {
     const runner = createRunner({
       loader: env.LOADER
