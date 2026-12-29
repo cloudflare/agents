@@ -81,6 +81,12 @@ export class ChatAgent extends AIChatAgent {
     await this.removeMcpServer(serverId);
   }
 
+  /** Close the browser, discarding its tabs, cookies and logins. */
+  @callable()
+  async closeBrowser() {
+    await this.browser.close();
+  }
+
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const mcpTools = this.mcp.getAITools();
     const workersai = createWorkersAI({ binding: this.env.AI });

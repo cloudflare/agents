@@ -46,4 +46,8 @@ The Browser Run binding is configured with `remote: true`, so the browser runs r
 - "What is 5000 + 3000?" -- asks for approval first, because a number is over 1000
 - Have a long conversation -- old tool calls are pruned from LLM context automatically
 
-An idle browser closes after 10 minutes, and the next request starts a new one. Pass `keepAliveMs` (up to 20 minutes) to `browserRun()` to keep it longer.
+An idle browser closes after 10 minutes, and the next request starts a new one. Pass `keepAliveMs` (up to 20 minutes) to `browserRun()` to keep it longer. **Clear** empties the chat and closes the browser too, so its tabs, cookies and logins are gone.
+
+## Before you deploy it
+
+This example has no sign-in, and every visitor connects to the same `ChatAgent` instance. They share one chat and one browser, including its tabs and any sites it is logged in to. Before you put it somewhere public, add authentication and give each user their own instance: see [Routing with Authentication](../../docs/agents/routing.md#routing-with-authentication).

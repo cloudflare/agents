@@ -272,6 +272,17 @@ function Chat() {
     }
   });
 
+  // Start fresh: empty the chat, then close the browser the agent kept open.
+  // Clearing comes first because it also stops a turn that is still running.
+  const handleClear = async () => {
+    clearHistory();
+    try {
+      await agent.call("closeBrowser", []);
+    } catch (e) {
+      console.error("Failed to close the browser:", e);
+    }
+  };
+
   const isConnected = connectionStatus === "connected";
 
   useEffect(() => {
@@ -480,7 +491,7 @@ function Chat() {
             <Button
               variant="secondary"
               icon={<TrashIcon size={16} />}
-              onClick={clearHistory}
+              onClick={handleClear}
             >
               Clear
             </Button>
