@@ -94,8 +94,7 @@ import {
 ```
 
 Natural-language parsing helpers use Zod and live under
-`agents/schedules/parser`. The previous `agents/schedule` path remains as a
-deprecated compatibility alias.
+`agents/schedules/parser`.
 
 ## Quick Start
 
