@@ -1,0 +1,32 @@
+name: Feature request
+description: Tell us about something you'd like the Agents SDK to do
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you building, and where would this help?
+      description: >-
+        A rough, high-level idea is all we need. It helps us see what you're trying to do. Working on
+        something internal or confidential? No names or details needed: "a customer support agent for
+        an internal tool" is plenty.
+      placeholder: >-
+        A customer support agent for an internal tool. We'd like it to hand over to a person when it
+        gets stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: What would you like to be able to do?
+      description: Describe it in your own words. There's no need to design the API.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead?
+      description: A workaround, another tool, or nothing yet.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else?
