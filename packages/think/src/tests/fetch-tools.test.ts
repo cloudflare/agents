@@ -12,6 +12,16 @@ type Handler = (
   init: RequestInit | undefined
 ) => Response | Promise<Response>;
 
+// encodeURIComponent throws on a lone surrogate.
+function wellFormed(text: string): boolean {
+  try {
+    encodeURIComponent(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function makeBinding(handler: Handler): Fetcher {
   return {
     fetch: (input: RequestInfo | URL, init?: RequestInit) => {
@@ -71,6 +81,10 @@ function docsBinding(): Fetcher {
         });
       case "/v1/docs/big":
         return new Response("x".repeat(200), {
+          headers: { "content-type": "text/plain" }
+        });
+      case "/v1/docs/emoji":
+        return new Response("a" + "😀".repeat(20), {
           headers: { "content-type": "text/plain" }
         });
       case "/v1/docs/redirect":
@@ -309,6 +323,14 @@ describe("fetch — size limits", () => {
     });
     expect(res).toMatchObject({ ok: true, response: "text", truncated: true });
     if (res.ok) expect(res.body?.startsWith("xxxxxxxxxx")).toBe(true);
+  });
+
+  it("does not split a surrogate pair when truncating for the model", async () => {
+    const res = await runTool(docsTools({ maxModelChars: 10 }), "fetch_docs", {
+      path: "/v1/docs/emoji"
+    });
+    expect(res).toMatchObject({ ok: true, truncated: true });
+    if (res.ok) expect(wellFormed(res.body ?? "")).toBe(true);
   });
 
   it("returns too_large for JSON that exceeds the byte cap", async () => {

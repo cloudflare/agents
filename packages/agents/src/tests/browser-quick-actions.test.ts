@@ -44,6 +44,16 @@ function runTool(tool: unknown, input: unknown): Promise<unknown> {
   return execute(input, { toolCallId: "t", messages: [] });
 }
 
+// encodeURIComponent throws on a lone surrogate.
+function wellFormed(value: string): boolean {
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 describe("quick action helpers", () => {
   it("returns markdown and sends the url to the markdown action", async () => {
     const { browser, calls } = fakeBrowser(() =>
@@ -263,6 +273,24 @@ describe("createQuickActionTools", () => {
     expect(result.startsWith("xxxxxxxxxx\n\n[truncated 90 characters]")).toBe(
       true
     );
+  });
+
+  it("does not split a surrogate pair when truncating", async () => {
+    const emoji = "a" + "😀".repeat(20);
+    const { browser } = fakeBrowser(() => jsonResult(emoji));
+    const tools = createQuickActionTools({ browser, maxChars: 10 });
+    const text = (await runTool(tools.browser_markdown, {
+      url: "https://example.com"
+    })) as string;
+    expect(wellFormed(text)).toBe(true);
+
+    const objects = fakeBrowser(() => jsonResult({ big: emoji }));
+    const result = (await runTool(
+      createQuickActionTools({ browser: objects.browser, maxChars: 12 })
+        .browser_extract,
+      { url: "https://example.com", prompt: "x", schema: { type: "object" } }
+    )) as { preview: string };
+    expect(wellFormed(result.preview)).toBe(true);
   });
 
   it("maps the extract tool's schema onto response_format.json_schema", async () => {

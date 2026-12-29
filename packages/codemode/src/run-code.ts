@@ -1,6 +1,6 @@
 import type { CodeOutput } from "./shared";
 import type { Executor, ResolvedProvider, ConnectorBinding } from "./executor";
-import { normalizeCode } from "./normalize";
+import { normalizeCode, withoutWrapperToken } from "./normalize";
 import {
   MAX_MODEL_OUTPUT_CHARS,
   truncateResponse,
@@ -27,7 +27,7 @@ export async function runCode({
   if (executeResult.error !== undefined) {
     throw new Error(
       failureMessage(
-        executeResult.error,
+        withoutWrapperToken(executeResult.error, code),
         executeResult.logs?.length ? executeResult.logs.join("\n") : undefined
       )
     );
