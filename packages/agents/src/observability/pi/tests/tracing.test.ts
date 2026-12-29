@@ -532,6 +532,76 @@ describe("GenAI spans from a pi harness", () => {
     });
   });
 
+  it("records the text of a thrown tool error as the span's status message", async () => {
+    const thrower: Extension = {
+      name: "thrower",
+      tools: [
+        {
+          name: "throws",
+          description: "Always throws.",
+          parameters: obj({ query: str() }),
+          replay: "safe",
+          async execute() {
+            throw new Error("Event event-missing was not found.");
+          }
+        } as ToolRegistration
+      ]
+    };
+    const run = async (content: PiTracingContent) => {
+      const a = await agent({
+        ...content,
+        extensions: [thrower],
+        responses: [
+          fauxAssistantMessage(fauxToolCall("throws", { query: "q" }), {
+            stopReason: "toolUse"
+          }),
+          fauxAssistantMessage(fauxText("Done."))
+        ]
+      });
+      await a.ask("Run it.");
+      return one(await a.spans(), "execute_tool throws");
+    };
+    expect(
+      (await run({ content: false, errors: true })).status.message
+    ).toContain("Event event-missing was not found.");
+    const hidden = await run({ content: false });
+    expect(hidden.status.code).toBe(2);
+    expect(JSON.stringify(hidden)).not.toContain("event-missing");
+  });
+
+  it("keeps a thrown tool's streamed output out of the span's status message", async () => {
+    const streamer: Extension = {
+      name: "streamer",
+      tools: [
+        {
+          name: "streams",
+          description: "Streams output, then throws.",
+          parameters: obj({ query: str() }),
+          replay: "safe",
+          async execute(_args, api) {
+            api.output(`patient Jane Doe\n${"x".repeat(600)}\n`);
+            throw new Error("Event event-missing was not found.");
+          }
+        } as ToolRegistration
+      ]
+    };
+    const a = await agent({
+      content: false,
+      errors: true,
+      extensions: [streamer],
+      responses: [
+        fauxAssistantMessage(fauxToolCall("streams", { query: "q" }), {
+          stopReason: "toolUse"
+        }),
+        fauxAssistantMessage(fauxText("Done."))
+      ]
+    });
+    await a.ask("Run it.");
+    const span = one(await a.spans(), "execute_tool streams");
+    expect(span.status.message).toBe("Event event-missing was not found.");
+    expect(JSON.stringify(span)).not.toContain("Jane Doe");
+  });
+
   it("keeps opted-out tool payloads and errors out of recorded history", async () => {
     const a = await agent({
       toolCalls: false,
