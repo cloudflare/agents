@@ -666,6 +666,29 @@ tool shout '{"text":"hello"}'`,
     });
   });
 
+  it.each([
+    ["a byte order mark (BOM) before a command", "\uFEFFecho hello"],
+    [
+      "a byte order mark (BOM) before a shebang",
+      "\uFEFF#!/usr/bin/env bash\necho hello"
+    ],
+    [
+      "non-breaking spaces as indentation",
+      "if true; then\n\u00A0\u00A0echo hello\nfi"
+    ]
+  ])("runs a bash script with %s", async (_name, source) => {
+    const runner = createRunner({ loader: env.LOADER });
+
+    await expect(
+      runner.run({
+        skill: testSkill("hello", "Say hello.", "Use bash."),
+        path: "scripts/hello.sh",
+        input: {},
+        source
+      })
+    ).resolves.toEqual({ stdout: "hello\n", stderr: "", exitCode: 0 });
+  });
+
   it("lets a bash script read its own source through $0", async () => {
     const runner = createRunner({ loader: env.LOADER });
 

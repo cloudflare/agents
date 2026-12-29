@@ -988,8 +988,9 @@ async function runBashScript(
     // command finishes, just-bash 3.6.5 replaces paths such as /workspace in
     // stderr and then fails the run with "invalid stderr accounting".
     // From 3.2.0 it also fails non-ASCII input that the script `read`s.
+    // Don't set `rawScript`: without it, just-bash trims what `bash <file>`
+    // trims from the start of lines, such as a byte order mark (BOM).
     const result = await bash.exec(request.source, {
-      rawScript: true,
       // Sets `$0`, so a script can read its own source. just-bash's own `bash`
       // command sets it this way, but just-bash doesn't document it. If it
       // stops working, `$0` falls back to "bash".
