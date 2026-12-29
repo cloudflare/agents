@@ -21,7 +21,10 @@ Install Computer and the packages the example agent uses:
 
 ```sh
 npm install @cloudflare/computer agents @cloudflare/ai-chat ai workers-ai-provider
+npm install -D cf
 ```
+
+The React client later on this page also needs React and a Vite setup. [`examples/workspace-chat`](https://github.com/cloudflare/agents/blob/main/examples/workspace-chat) is a complete project to copy from.
 
 Codemode itself needs only a [Worker Loader](https://developers.cloudflare.com/dynamic-workers/) binding (`LOADER`), which starts the isolated Workers that run the model's code, and the `nodejs_compat` compatibility flag. In the example below, the `AI` binding is for the model and `assets` is for the chat client.
 
@@ -241,6 +244,8 @@ The agent exposes two [callable methods](./callable-methods.md), one to list wai
   }
 ```
 
+These two methods do not check who is calling. Any client that can connect to the agent can read the waiting requests and approve a refund. Before you use this pattern, authenticate connections and check that the caller is allowed to approve. See [Routing with Authentication](./routing.md#routing-with-authentication).
+
 One entry from `listApprovals()`:
 
 ```json
@@ -318,7 +323,7 @@ A request can appear while the reply is still streaming, and it is still listed 
 - **You have to opt in.** `onInterrupt` defaults to `"fail"`, which makes `ctx.interrupt()` throw.
 - **Some upgrades fail waiting runs.** A new compatibility date or compatibility flags, or a Computer upgrade that changes how runs replay, fails a run that is waiting.
 - **Requests come one at a time.** If a run makes several calls that need approval, even in `Promise.all`, the person is asked about them one at a time.
-- **Anyone connected can approve.** The two `@callable()` methods above let any connected client list and answer requests. Check who is asking before you use them in your application.
+- **Anyone connected can approve.** The two `@callable()` methods do not check who is calling. See [List and answer requests](#list-and-answer-requests).
 - **`needsApproval` does not carry over.** AI SDK tools with `needsApproval` are not exposed to generated code, including through Computer's [`forAISDKTools()`](https://github.com/cloudflare/computer/blob/main/docs/17_isolate_javascript.md#codemodetools). To require approval, write a function that calls `ctx.interrupt()`.
 - **Existing approval states do not apply.** In `AIChatAgent`, the tool call shows as running (`input-available`), not as waiting for approval (`approval-requested`), so `addToolApprovalResponse` does not apply. Think's `pendingApprovals()` does not list these requests either.
 
