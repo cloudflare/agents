@@ -306,7 +306,7 @@ export function AdvancedMcpDemo() {
                 ["Codemode MCP", "examples/codemode-mcp"],
                 ["OpenAPI MCP", "examples/codemode-mcp-openapi"],
                 ["x402 MCP", "examples/x402-mcp"],
-                ["WebMCP", "examples/webmcp"]
+                ["WebMCP", "examples/webmcp-react"]
               ].map(([label, path]) => (
                 <div
                   key={path}

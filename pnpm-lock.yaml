@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@earendil-works/pi-agent-core>@earendil-works/pi-ai': ~1.11.0
+  '@earendil-works/pi-agent-core>@earendil-works/pi-ai': ~1.12.0
 
 packageExtensionsChecksum: sha256-lZPKfrsuf7kVL0MCUUs++f9MrPMckg1IutDfj+3SE3w=
 
@@ -1884,20 +1884,20 @@ importers:
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
       '@earendil-works/chord':
-        specifier: ~1.11.0
-        version: 1.11.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
+        specifier: ~1.12.0
+        version: 1.12.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
       '@earendil-works/pi-ai':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@earendil-works/pi-telemetry':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       agents:
         specifier: '*'
         version: link:../../../packages/agents
@@ -2171,20 +2171,20 @@ importers:
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
       '@earendil-works/chord':
-        specifier: ~1.11.0
-        version: 1.11.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
+        specifier: ~1.12.0
+        version: 1.12.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
       '@earendil-works/pi-ai':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@earendil-works/pi-telemetry':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -2464,14 +2464,14 @@ importers:
         specifier: ^4.0.0
         version: 4.0.40
       '@earendil-works/pi-agent-core':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-ai':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       agents:
         specifier: '*'
         version: link:../../../packages/agents
@@ -2660,20 +2660,20 @@ importers:
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
       '@earendil-works/chord':
-        specifier: ~1.11.0
-        version: 1.11.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
+        specifier: ~1.12.0
+        version: 1.12.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
       '@earendil-works/pi-ai':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@earendil-works/pi-telemetry':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -3895,34 +3895,6 @@ importers:
         specifier: ^8.1.7
         version: 8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
 
-  examples/webmcp:
-    dependencies:
-      '@cloudflare/kumo':
-        specifier: ^2.6.0
-        version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.7)(zod@4.6.7)
-      '@modelcontextprotocol/sdk':
-        specifier: 1.32.3
-        version: 1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7)
-      '@phosphor-icons/react':
-        specifier: ^2.1.10
-        version: 2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.7)
-      agents:
-        specifier: '*'
-        version: link:../../packages/agents
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@tailwindcss/vite':
-        specifier: ^4
-        version: 4.3.1(vite@8.4.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      cf:
-        specifier: 1.3.0
-        version: 1.3.0(@types/node@26.4.0)
-      tailwindcss:
-        specifier: ^4.3.2
-        version: 4.3.2
-
   examples/webmcp-react:
     dependencies:
       '@cloudflare/kumo':
@@ -4359,17 +4331,17 @@ importers:
         specifier: '*'
         version: link:../packages/think
       '@earendil-works/pi-ai':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-codemode':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@earendil-works/pi-durable':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@opencode/plugin':
         specifier: 2.7.0
         version: 2.7.0(@opentui/core@0.9.18(typescript@6.0.3)(web-tree-sitter@0.25.10))(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@10.2.2)
@@ -4581,26 +4553,26 @@ importers:
         specifier: workspace:*
         version: link:../codemode
       '@earendil-works/chord':
-        specifier: ~1.11.0
-        version: 1.11.0(esbuild@0.28.1)(react@19.2.7)(ws@8.23.1)
+        specifier: ~1.12.0
+        version: 1.12.0(esbuild@0.28.1)(react@19.2.7)(ws@8.23.1)
       '@earendil-works/pi-ai':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-codemode':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@earendil-works/pi-durable':
-        specifier: ~1.11.0
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.1)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+        specifier: ~1.12.0
+        version: 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.1)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@earendil-works/pi-telemetry':
-        specifier: ~1.11.0
-        version: 1.11.0
+        specifier: ~1.12.0
+        version: 1.12.0
       '@earendil-works/pi-tui':
-        specifier: 1.11.0
-        version: 1.11.0
+        specifier: 1.12.0
+        version: 1.12.0
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
@@ -6207,8 +6179,8 @@ packages:
     peerDependencies:
       react: '>=16.8.0'
 
-  '@earendil-works/chord@1.11.0':
-    resolution: {integrity: sha512-ImmOl10SKGSQG9m7ohtEGj5u3dG7h6hKjW7Ue0v30mxoxkwN5CxWb5AKKpKmkuppZyTLnZdx+Pc1iB3D7MIBcQ==}
+  '@earendil-works/chord@1.12.0':
+    resolution: {integrity: sha512-kwUoDBw6HjViPe3fcKn3Pkz4V0Hd0Su10juUu6qEm2m6HDnI8iJ22++GQKe6gQGJmb0CjR4p7Hvx+epXVqaTEg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
       esbuild: ^0.28.2
@@ -6222,37 +6194,37 @@ packages:
       ws:
         optional: true
 
-  '@earendil-works/pi-agent-core@1.11.0':
-    resolution: {integrity: sha512-boAyTmukKuMKiLKhwI23OOiJhADYvlEW7S+hgvZwuSUTwjeBQnuYvfGS6thK02ea5aT9jG3/qX2VEZWhfGKa0A==}
+  '@earendil-works/pi-agent-core@1.12.0':
+    resolution: {integrity: sha512-lOE6giImdk6Wi4WIPCSqBVJMtSuUhl7ws+eJRfskunHcZQ0bbWCXqRYEdMj0e01iJNZ+4O/pSUa3MLXSdug9ow==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-ai@1.11.0':
-    resolution: {integrity: sha512-6quCF6jSNXafeD/zgE7rZR8dahTE31w+UQ4WRCzCxqi3Yuzv3dZrtDbmuwV/QfgCWxUJktvwAGWCRYfvbClyjQ==}
+  '@earendil-works/pi-ai@1.12.0':
+    resolution: {integrity: sha512-JaQvaX24cTrreTFmMI9MvU2ISXCHlUe+S5NYRLhdjXkwpUEwUF8JWhNig3bqcZmQqWVj5Mvx+hMqkeWL28zSMw==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  '@earendil-works/pi-codemode@1.11.0':
-    resolution: {integrity: sha512-Kt34Hc8aobrXYfbzjKFXrZB4BznAsubtfE3/aSFb0jkhALpQ40cNqWtEIpYRhDf4x7ImmRYiyJNpevbmMBglCA==}
+  '@earendil-works/pi-codemode@1.12.0':
+    resolution: {integrity: sha512-A3P5B7VwJIIa3MC+dLklNwKu6JIp4UYK5a+Ue8/a3bCIfmDXZgRYp0KeBGB7AVuC5zyRTsoW2xO3pFfIPH3/Ag==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-durable@1.11.0':
-    resolution: {integrity: sha512-QlHKmPuH4u2ck9/aXcYO8uzJK8MSNGPWPzahTT6arBjNqS/HoZAkxiE9OlhRdLz22/AwvuNKwzDI0rQbx8LVKw==}
+  '@earendil-works/pi-durable@1.12.0':
+    resolution: {integrity: sha512-WMCKXDROU+RbGkhF1MNXImY31ZvoLAEfjuBEAk4O2tOkWI83y7CwlJI/I3UA2qpYfVeRNo5a9LmzLQEnTfhJPw==}
     engines: {node: '>=22.19.0'}
 
   '@earendil-works/pi-images@0.1.1':
     resolution: {integrity: sha512-VJ9BmagUew162uPN8fpHbqeCwNmAzrolbrTtssw8L+Lt+U6MKPjadfGywrLrj1XMxLD56kEXID+2fS6sQYjmvw==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-schema@1.11.0':
-    resolution: {integrity: sha512-x2wQrUxVFrieosCDYMOIgZ7OABBbVVTjnpA4nl68yqAiiYE8vY6MwHEzP4kDwBBirbui1EijceexZCqbrit6XA==}
+  '@earendil-works/pi-schema@1.12.0':
+    resolution: {integrity: sha512-S2EtyTUr3yatxbGNEOebOCQz7hY9UaRK7xps6Zmn00J2RYrkjejaqGWOxQRTMYOBWvn4HU0DGuT2JlPrS9IN6g==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-telemetry@1.11.0':
-    resolution: {integrity: sha512-vMX/Y+T+M55ei6l8P5VSteFDLsUHCiAV9CuBob3+H9vTXfDNbABao8qZxTtc+hPMqT+i90A/BuwH5B/DEfqDfg==}
+  '@earendil-works/pi-telemetry@1.12.0':
+    resolution: {integrity: sha512-URzs3Soo/BSWxmqT4A+TsrLGwnI7IzD6PQaNinovlsdeHbtrWq904gLtaEQkhqG1z0QSpBTa0lPUfuFhFjPEFw==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-tui@1.11.0':
-    resolution: {integrity: sha512-9o02tJbfWlCpbwZUo/6F/r51kTbqIeM5VirJo2qA7mwbJiM1E6rwsBh465t81JD8vCPdRMSQo98Y3N3Wj/rAfg==}
+  '@earendil-works/pi-tui@1.12.0':
+    resolution: {integrity: sha512-9fq9QGixJvZU2nxIepPf47mbSbgMywbS3Gal9mu/7Z5nSZSz8UV2zoJJvj+DPYUHCqh2H/Yas2j+pW1RMeQEww==}
     engines: {node: '>=22.19.0'}
 
   '@effect/platform-node-shared@4.1.0':
@@ -11348,10 +11320,6 @@ packages:
     resolution: {integrity: sha512-jhIXaOzy1sb8IyocaruWSn1TjmnBVs8Ayhcy83rmxNJ8q2uWKCAj3CnJY+KpGSXCueAPc0i05kVvVKtP1t9S3g==}
     engines: {node: '>=10'}
 
-  google-auth-library@10.7.0:
-    resolution: {integrity: sha512-QpTAbNJ36TliZLx3TTtahR8HG0hN9RllL1e3FymOvQSIKK8JmgV58H924ub2wa2DsS3ANjjP1Aw1N+Ramc8hqQ==}
-    engines: {node: '>=18'}
-
   google-auth-library@10.9.1:
     resolution: {integrity: sha512-i1ydyHrqcIxXkWh/uBmVkzCvIuq5yiK2ATndIe5XxKholrG/MTYP9xGYka4sQhrbIAgGjL2B6NOE7rFaiF3fXw==}
     engines: {node: '>=18'}
@@ -15627,20 +15595,6 @@ snapshots:
       '@types/react': 19.2.17
       date-fns: 4.4.0
 
-  '@base-ui/react@1.6.0(@date-fns/tz@1.5.0)(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.7)':
-    dependencies:
-      '@babel/runtime': 7.29.7
-      '@base-ui/utils': 0.3.1(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.7)
-      '@floating-ui/react-dom': 2.1.8(react-dom@19.2.8(react@19.2.8))(react@19.2.7)
-      '@floating-ui/utils': 0.2.11
-      react: 19.2.7
-      react-dom: 19.2.8(react@19.2.8)
-      use-sync-external-store: 1.6.0(react@19.2.7)
-    optionalDependencies:
-      '@date-fns/tz': 1.5.0
-      '@types/react': 19.2.17
-      date-fns: 4.4.0
-
   '@base-ui/react@1.6.0(@date-fns/tz@1.5.0)(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@babel/runtime': 7.29.7
@@ -15661,17 +15615,6 @@ snapshots:
       '@floating-ui/utils': 0.2.11
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
-      reselect: 5.2.0
-      use-sync-external-store: 1.6.0(react@19.2.7)
-    optionalDependencies:
-      '@types/react': 19.2.17
-
-  '@base-ui/utils@0.3.1(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.7)':
-    dependencies:
-      '@babel/runtime': 7.29.7
-      '@floating-ui/utils': 0.2.11
-      react: 19.2.7
-      react-dom: 19.2.8(react@19.2.8)
       reselect: 5.2.0
       use-sync-external-store: 1.6.0(react@19.2.7)
     optionalDependencies:
@@ -16037,27 +15980,6 @@ snapshots:
       - '@types/react'
       - date-fns
 
-  '@cloudflare/kumo@2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.7)(zod@4.6.7)':
-    dependencies:
-      '@base-ui/react': 1.6.0(@date-fns/tz@1.5.0)(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.7)
-      '@phosphor-icons/react': 2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.7)
-      '@shikijs/langs': 4.3.0
-      '@shikijs/themes': 4.3.0
-      clsx: 2.1.1
-      motion: 12.40.0(react-dom@19.2.8(react@19.2.8))(react@19.2.7)
-      react: 19.2.7
-      react-day-picker: 9.14.0(react@19.2.7)
-      react-dom: 19.2.8(react@19.2.8)
-      shiki: 4.3.0
-      tailwind-merge: 3.6.0
-    optionalDependencies:
-      zod: 4.6.7
-    transitivePeerDependencies:
-      - '@date-fns/tz'
-      - '@emotion/is-prop-valid'
-      - '@types/react'
-      - date-fns
-
   '@cloudflare/kumo@2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)':
     dependencies:
       '@base-ui/react': 1.6.0(@date-fns/tz@1.5.0)(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -16316,37 +16238,37 @@ snapshots:
       react: 19.2.7
       tslib: 2.8.1
 
-  '@earendil-works/chord@1.11.0(esbuild@0.28.1)(react@19.2.7)(ws@8.23.1)':
+  '@earendil-works/chord@1.12.0(esbuild@0.28.1)(react@19.2.7)(ws@8.23.1)':
     dependencies:
-      '@earendil-works/pi-schema': 1.11.0
-      '@earendil-works/pi-telemetry': 1.11.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
     optionalDependencies:
       esbuild: 0.28.1
       react: 19.2.7
       ws: 8.23.1
 
-  '@earendil-works/chord@1.11.0(esbuild@0.28.2)(react@19.2.7)(ws@8.23.1)':
+  '@earendil-works/chord@1.12.0(esbuild@0.28.2)(react@19.2.7)(ws@8.23.1)':
     dependencies:
-      '@earendil-works/pi-schema': 1.11.0
-      '@earendil-works/pi-telemetry': 1.11.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
     optionalDependencies:
       esbuild: 0.28.2
       react: 19.2.7
       ws: 8.23.1
 
-  '@earendil-works/chord@1.11.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)':
+  '@earendil-works/chord@1.12.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)':
     dependencies:
-      '@earendil-works/pi-schema': 1.11.0
-      '@earendil-works/pi-telemetry': 1.11.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
     optionalDependencies:
       esbuild: 0.28.2
       react: 19.2.8
       ws: 8.23.1
 
-  '@earendil-works/pi-agent-core@1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-agent-core@1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
-      '@earendil-works/pi-schema': 1.11.0
+      '@earendil-works/pi-ai': 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-schema': 1.12.0
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
@@ -16360,13 +16282,13 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-ai@1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-ai@1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.7)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
       '@aws-sdk/credential-provider-node': 3.972.82
-      '@earendil-works/pi-schema': 1.11.0
-      '@earendil-works/pi-telemetry': 1.11.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
       '@google/genai': 3.6.1(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)
       '@smithy/node-http-handler': 4.12.1
       http-proxy-agent: 9.1.0(supports-color@10.2.2)
@@ -16386,18 +16308,18 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-codemode@1.11.0':
+  '@earendil-works/pi-codemode@1.12.0':
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-durable@1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.1)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-durable@1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.1)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/chord': 1.11.0(esbuild@0.28.1)(react@19.2.7)(ws@8.23.1)
-      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
-      '@earendil-works/pi-codemode': 1.11.0
+      '@earendil-works/chord': 1.12.0(esbuild@0.28.1)(react@19.2.7)(ws@8.23.1)
+      '@earendil-works/pi-ai': 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-codemode': 1.12.0
       '@earendil-works/pi-images': 0.1.1
-      '@earendil-works/pi-schema': 1.11.0
-      '@earendil-works/pi-telemetry': 1.11.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
       '@silvia-odwyer/photon': 0.3.3
       diff: 8.0.4
     transitivePeerDependencies:
@@ -16415,14 +16337,14 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-durable@1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-durable@1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.7)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/chord': 1.11.0(esbuild@0.28.2)(react@19.2.7)(ws@8.23.1)
-      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
-      '@earendil-works/pi-codemode': 1.11.0
+      '@earendil-works/chord': 1.12.0(esbuild@0.28.2)(react@19.2.7)(ws@8.23.1)
+      '@earendil-works/pi-ai': 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-codemode': 1.12.0
       '@earendil-works/pi-images': 0.1.1
-      '@earendil-works/pi-schema': 1.11.0
-      '@earendil-works/pi-telemetry': 1.11.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
       '@silvia-odwyer/photon': 0.3.3
       diff: 8.0.4
     transitivePeerDependencies:
@@ -16440,14 +16362,14 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-durable@1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-durable@1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.2.8)(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/chord': 1.11.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
-      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
-      '@earendil-works/pi-codemode': 1.11.0
+      '@earendil-works/chord': 1.12.0(esbuild@0.28.2)(react@19.2.8)(ws@8.23.1)
+      '@earendil-works/pi-ai': 1.12.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.13.1)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-codemode': 1.12.0
       '@earendil-works/pi-images': 0.1.1
-      '@earendil-works/pi-schema': 1.11.0
-      '@earendil-works/pi-telemetry': 1.11.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
       '@silvia-odwyer/photon': 0.3.3
       diff: 8.0.4
     transitivePeerDependencies:
@@ -16467,11 +16389,11 @@ snapshots:
 
   '@earendil-works/pi-images@0.1.1': {}
 
-  '@earendil-works/pi-schema@1.11.0': {}
+  '@earendil-works/pi-schema@1.12.0': {}
 
-  '@earendil-works/pi-telemetry@1.11.0': {}
+  '@earendil-works/pi-telemetry@1.12.0': {}
 
-  '@earendil-works/pi-tui@1.11.0':
+  '@earendil-works/pi-tui@1.12.0':
     dependencies:
       get-east-asian-width: 1.6.0
       marked: 18.0.11
@@ -16862,12 +16784,6 @@ snapshots:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@floating-ui/react-dom@2.1.8(react-dom@19.2.8(react@19.2.8))(react@19.2.7)':
-    dependencies:
-      '@floating-ui/dom': 1.7.6
-      react: 19.2.7
-      react-dom: 19.2.8(react@19.2.8)
-
   '@floating-ui/react-dom@2.1.8(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@floating-ui/dom': 1.7.6
@@ -16880,7 +16796,7 @@ snapshots:
 
   '@google/genai@3.6.1(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)':
     dependencies:
-      google-auth-library: 10.7.0(supports-color@10.2.2)
+      google-auth-library: 10.9.1(supports-color@10.2.2)
       p-retry: 4.6.2
       protobufjs: 7.6.6
       ws: 8.23.1
@@ -18552,11 +18468,6 @@ snapshots:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.7)':
-    dependencies:
-      react: 19.2.7
-      react-dom: 19.2.8(react@19.2.8)
-
   '@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       react: 19.2.8
@@ -19382,13 +19293,6 @@ snapshots:
       '@tailwindcss/oxide': 4.3.1
       tailwindcss: 4.3.1
       vite: 8.4.5(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  '@tailwindcss/vite@4.3.1(vite@8.4.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))':
-    dependencies:
-      '@tailwindcss/node': 4.3.1
-      '@tailwindcss/oxide': 4.3.1
-      tailwindcss: 4.3.1
-      vite: 8.4.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
 
   '@tailwindcss/vite@4.3.3(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))':
     dependencies:
@@ -21859,15 +21763,6 @@ snapshots:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  framer-motion@12.42.0(react-dom@19.2.8(react@19.2.8))(react@19.2.7):
-    dependencies:
-      motion-dom: 12.42.0
-      motion-utils: 12.39.0
-      tslib: 2.8.1
-    optionalDependencies:
-      react: 19.2.7
-      react-dom: 19.2.8(react@19.2.8)
-
   framer-motion@12.42.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
     dependencies:
       motion-dom: 12.42.0
@@ -22051,17 +21946,6 @@ snapshots:
       ignore: 5.3.2
       merge2: 1.4.1
       slash: 3.0.0
-
-  google-auth-library@10.7.0(supports-color@10.2.2):
-    dependencies:
-      base64-js: 1.5.1
-      ecdsa-sig-formatter: 1.0.11
-      gaxios: 7.1.5(supports-color@10.2.2)
-      gcp-metadata: 8.1.2(supports-color@10.2.2)
-      google-logging-utils: 1.1.3
-      jws: 4.0.1
-    transitivePeerDependencies:
-      - supports-color
 
   google-auth-library@10.9.1(supports-color@10.2.2):
     dependencies:
@@ -23323,14 +23207,6 @@ snapshots:
     optionalDependencies:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
-
-  motion@12.40.0(react-dom@19.2.8(react@19.2.8))(react@19.2.7):
-    dependencies:
-      framer-motion: 12.42.0(react-dom@19.2.8(react@19.2.8))(react@19.2.7)
-      tslib: 2.8.1
-    optionalDependencies:
-      react: 19.2.7
-      react-dom: 19.2.8(react@19.2.8)
 
   motion@12.40.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
     dependencies:
