@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/follow-up/TASK.md
 # Task: follow-up
-# Bundle: sha256:e0735fbd74f5527ea504b2711392b14157d84661eebf97bc43c95ff7e956c9d2
+# Bundle: sha256:0d40056ab32571f4dc2e276246e73d8a035b3e0482777269bd7674987bb6f9b0
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Follow-up"
@@ -44,5 +44,5 @@ jobs:
       task-id: "follow-up"
       task-name: "Follow-up"
       task-source: ".gardener/tasks/follow-up/TASK.md"
-      task-bundle-hash: e0735fbd74f5527ea504b2711392b14157d84661eebf97bc43c95ff7e956c9d2
+      task-bundle-hash: 0d40056ab32571f4dc2e276246e73d8a035b3e0482777269bd7674987bb6f9b0
       plan-timeout-minutes: 20

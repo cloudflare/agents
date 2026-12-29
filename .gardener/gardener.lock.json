@@ -105,7 +105,7 @@
     },
     "fix": {
       "source": "tasks/fix/TASK.md",
-      "bundleHash": "c76a25b97048b8a522bb9ecbbe57d7048af447cdee18b267630dd962bd69f194",
+      "bundleHash": "1edd85c976c4bb2fc45a1cd75c97ca3feddc6e5b6f66383574ed606ebf7c35da",
       "workflow": ".github/workflows/gardener-fix.yml",
       "bundle": {
         "schemaVersion": "gardener.task-bundle/v1",
@@ -175,7 +175,7 @@
           "outputTokens": 200000,
           "runsPerAuthor": "10/day"
         },
-        "model": "anthropic/claude-sonnet-5-5"
+        "model": "anthropic/claude-opus-5-5"
       },
       "deployment": {
         "schemaVersion": "gardener.github-actions-task-plan/v1",
@@ -396,7 +396,7 @@
     },
     "follow-up": {
       "source": "tasks/follow-up/TASK.md",
-      "bundleHash": "e0735fbd74f5527ea504b2711392b14157d84661eebf97bc43c95ff7e956c9d2",
+      "bundleHash": "0d40056ab32571f4dc2e276246e73d8a035b3e0482777269bd7674987bb6f9b0",
       "workflow": ".github/workflows/gardener-follow-up.yml",
       "bundle": {
         "schemaVersion": "gardener.task-bundle/v1",
@@ -442,7 +442,7 @@
           "runs": "50/day",
           "runsPerAuthor": "10/day"
         },
-        "model": "anthropic/claude-sonnet-5-5",
+        "model": "anthropic/claude-opus-5-5",
         "reactions": false
       },
       "deployment": {
@@ -1100,7 +1100,7 @@
     },
     "triage": {
       "source": "tasks/triage/TASK.md",
-      "bundleHash": "44176fec2bdba9097c99c01ef224a9963e789eb0ef0c60658c7e1b082173c9ce",
+      "bundleHash": "33ad6f6745a1a80ea0ed5246d0ce5036f39da5147c06a255a4c3fc4ab6a5f934",
       "workflow": ".github/workflows/gardener-triage.yml",
       "bundle": {
         "schemaVersion": "gardener.task-bundle/v1",
@@ -1152,7 +1152,7 @@
           "outputTokens": 16000,
           "runsPerAuthor": "10/day"
         },
-        "model": "anthropic/claude-sonnet-5-5"
+        "model": "anthropic/claude-opus-5-5"
       },
       "deployment": {
         "schemaVersion": "gardener.github-actions-task-plan/v1",

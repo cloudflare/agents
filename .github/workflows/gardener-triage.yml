@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/triage/TASK.md
 # Task: triage
-# Bundle: sha256:44176fec2bdba9097c99c01ef224a9963e789eb0ef0c60658c7e1b082173c9ce
+# Bundle: sha256:33ad6f6745a1a80ea0ed5246d0ce5036f39da5147c06a255a4c3fc4ab6a5f934
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Triage"
@@ -45,7 +45,7 @@ jobs:
       task-id: "triage"
       task-name: "Triage"
       task-source: ".gardener/tasks/triage/TASK.md"
-      task-bundle-hash: 44176fec2bdba9097c99c01ef224a9963e789eb0ef0c60658c7e1b082173c9ce
+      task-bundle-hash: 33ad6f6745a1a80ea0ed5246d0ce5036f39da5147c06a255a4c3fc4ab6a5f934
       plan-timeout-minutes: 20
       reactions: >-
         ${{

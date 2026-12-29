@@ -3,7 +3,7 @@ schema: gardener.task/v1
 id: fix
 name: Fix
 description: Implements the fix for an issue that triage judged cheap to fix, or that a maintainer labelled gardener-fix, and opens a pull request.
-model: anthropic/claude-sonnet-5-5
+model: anthropic/claude-opus-5-5
 triggers:
   - event: github.issue.labeled
     labels-all:

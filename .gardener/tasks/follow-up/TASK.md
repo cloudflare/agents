@@ -6,7 +6,7 @@ description: >-
   Picks up real replies on issues the bot closed and ignores the rest. Keeps helping on an answered
   question, reopens a report when the reply shows real use or new evidence, and hands over to a
   maintainer when it isn't sure of an answer.
-model: anthropic/claude-sonnet-5-5
+model: anthropic/claude-opus-5-5
 trigger:
   event: github.issue_comment.created
   labels-all: [question]

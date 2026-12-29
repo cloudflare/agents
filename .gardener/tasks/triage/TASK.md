@@ -5,7 +5,7 @@ name: Triage
 description: >-
   Checks each new issue against the code and for signs that someone hit it while using the SDK, then
   answers it, starts a fix, hands it to a maintainer, or closes it.
-model: anthropic/claude-sonnet-5-5
+model: anthropic/claude-opus-5-5
 trigger:
   event: github.issue.opened
   authors: any
