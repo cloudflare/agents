@@ -631,6 +631,41 @@ tool shout '{"text":"hello"}'`,
     });
   });
 
+  it("keeps the result of a bash script that names /workspace in stderr", async () => {
+    const runner = createRunner({ loader: env.LOADER });
+
+    await expect(
+      runner.run({
+        skill: testSkill("report", "Save a report.", "Use bash."),
+        path: "scripts/report.sh",
+        input: {},
+        source:
+          'echo "started"\necho "saved /workspace/report.md" >&2\necho "done"'
+      })
+    ).resolves.toEqual({
+      stdout: "started\ndone\n",
+      stderr: "saved /workspace/report.md\n",
+      exitCode: 0
+    });
+  });
+
+  it("keeps non-ASCII input that a bash script reads and prints", async () => {
+    const runner = createRunner({ loader: env.LOADER });
+
+    await expect(
+      runner.run({
+        skill: testSkill("greeter", "Greet someone.", "Use bash."),
+        path: "scripts/greet.sh",
+        input: { name: "Zoë" },
+        source: 'read -r line\necho "input=$line"'
+      })
+    ).resolves.toEqual({
+      stdout: 'input={"name":"Zoë"}\n',
+      stderr: "",
+      exitCode: 0
+    });
+  });
+
   it("rejects unsafe mounted resource paths", async () => {
     const runner = createRunner({
       loader: env.LOADER

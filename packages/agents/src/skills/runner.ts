@@ -215,7 +215,6 @@ function bashFiles(
   const files: Record<string, string | Uint8Array> = {
     "/input.json": JSON.stringify(request.input),
     "/context.json": JSON.stringify(skillScriptContext(request)),
-    "/skill-script.sh": request.source,
     "/skill/SKILL.md": formatSkill(request.skill),
     [`/skill/${request.path}`]: request.source
   };
@@ -981,7 +980,12 @@ async function runBashScript(
       defenseInDepth: true,
       network: options.network ? {} : undefined
     });
-    const result = await bash.exec("bash /skill-script.sh", {
+    // Run the source directly, not as `bash <file>`. When its own `bash`
+    // command finishes, just-bash 3.6.5 replaces paths such as /workspace in
+    // stderr and then fails the run with "invalid stderr accounting".
+    // From 3.2.0 it also fails non-ASCII input that the script `read`s.
+    const result = await bash.exec(request.source, {
+      rawScript: true,
       signal: controller.signal,
       stdin: JSON.stringify(request.input)
     });
