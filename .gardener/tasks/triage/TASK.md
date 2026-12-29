@@ -130,7 +130,8 @@ an example has the problem, check whether a published package has it too.
 **A question inside a bug report or feature request** gets its answer in the same comment, whichever
 of those rules applies. Answering it is never a reason to close the issue. If you aren't certain of
 the whole answer, say which part you aren't and leave the issue open for a maintainer, even if the
-rule would close it. An offer to help or to open a pull request isn't a question.
+rule would close it. Asking whether we'd take the request, or offering to help or open a pull
+request, isn't a question here.
 
 Label every actionable issue `bug` (wrong or wasteful, including memory, CPU or bundle size) or
 `enhancement` (something new), plus `regression` if it worked in an earlier release.
