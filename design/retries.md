@@ -63,8 +63,8 @@ Validation is designed to fail fast and fail clearly:
 | `resumeWorkflow()`                                      | `instance.resume()`         | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
 | `restartWorkflow()`                                     | `instance.restart()`        | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
 | `sendEventToWorkflow()`                                 | `instance.sendEvent()`      | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
-| MCP server registry `bringUp` (`mcp/client/servers.ts`) | Server reconnection         | All but refusals   | Per-server config or 3/500ms/5s |
-| MCP `establishConnection()`                             | Post-OAuth connection       | All but refusals   | Per-server config or 3/500ms/5s |
+| MCP server registry `bringUp` (`mcp/client/servers.ts`) | Server reconnection         | All but final ones | Per-server config or 3/500ms/5s |
+| MCP `establishConnection()`                             | Post-OAuth connection       | All but final ones | Per-server config or 3/500ms/5s |
 
 Workflow operations use `isErrorRetryable` because they are DO RPC calls where we can distinguish transient errors from permanent failures. Queue/schedule callbacks and MCP connections retry nearly all errors because the failure modes are broader and user-defined. The exceptions: Lifecycle's job driver, which runs both kinds of callback, does not retry one in place after a Durable Object reset (a code update or a storage reset) or a memory-limit reset, because the isolate is going away; the job is kept and a later invocation runs it. An MCP connection whose authorization was refused, or whose failure was recorded as final (the step-up limit, say), is not retried.
 
