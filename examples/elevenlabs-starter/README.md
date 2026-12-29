@@ -13,7 +13,7 @@ Hackathon starter kit combining [Cloudflare Agents SDK](https://developers.cloud
 npm install
 ```
 
-Create a `.env` file with your ElevenLabs API key (get one free at [elevenlabs.io](https://elevenlabs.io/)):
+Create a `.env` file with your ElevenLabs API key (get one at [elevenlabs.io](https://elevenlabs.io/); the default voice needs a paid plan):
 
 ```
 ELEVENLABS_API_KEY=your-key-here

@@ -22,7 +22,7 @@ const MAX_PENDING_BYTES = 960_000;
 export interface ElevenLabsTTSOptions {
   /** ElevenLabs API key. */
   apiKey: string;
-  /** Voice ID. Browse voices at https://elevenlabs.io/app/voice-library @default "JBFqnCBsd6RMkjVDRZzb" (George) */
+  /** Voice ID. Browse voices at https://elevenlabs.io/app/voice-library @default "6WwXjDDEMyNmFG95zycZ" (Eldrin) */
   voiceId?: string;
   /** Model ID. @default "eleven_flash_v2_5" (lowest latency) */
   modelId?: string;
@@ -63,7 +63,7 @@ export interface ElevenLabsSTTOptions {
   baseUrl?: string;
 }
 
-const DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"; // George
+const DEFAULT_VOICE_ID = "6WwXjDDEMyNmFG95zycZ"; // Eldrin
 const DEFAULT_MODEL_ID = "eleven_flash_v2_5";
 const DEFAULT_OUTPUT_FORMAT = "mp3_44100_128";
 

@@ -151,7 +151,7 @@ export function VoiceChatTab() {
   });
 
   const isStreaming = status === "streaming" || status === "submitted";
-  const currentVoiceId = agent.state?.voiceId ?? "JBFqnCBsd6RMkjVDRZzb";
+  const currentVoiceId = agent.state?.voiceId ?? "6WwXjDDEMyNmFG95zycZ";
 
   const prevStreamingRef = useRef(false);
   const lastSpokenIdRef = useRef<string>("");
