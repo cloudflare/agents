@@ -10,8 +10,6 @@ The `increase-counter` tool is write-once and stateless. One tool call progresse
 
 Each retry carries only that round's input responses. The signed `requestState` carries trusted intermediate data between fresh Worker requests. The tool does not suspend a Worker, store a pending Promise, or share a server instance between requests.
 
-For existing Legacy deployments that require pushed `elicitation/create`, Durable Object session state, and SSE replay, see the [`mcp-elicitation`](../mcp-elicitation/) **Legacy Elicitation** example.
-
 ## Run
 
 Create a local signing secret of at least 32 bytes, then run the Worker:

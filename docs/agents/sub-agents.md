@@ -486,7 +486,7 @@ Each chat gets its own alarms, placement, and storage budget; deletion is one `c
 
 - [`examples/next/dynamic-agents`](https://github.com/cloudflare/agents/tree/main/examples/next/dynamic-agents) — the headline use case: a supervisor stores user-submitted Durable Object code, loads it via Worker Loader, and runs it as facets with isolated storage, supervised abort, and code upgrades over stable state.
 - [`examples/agents-as-tools`](https://github.com/cloudflare/agents/tree/main/examples/agents-as-tools) — per-run child agents as tools with inline streaming.
-- [`examples/multi-ai-chat`](https://github.com/cloudflare/agents/tree/main/examples/multi-ai-chat) — a multi-session chat app built on facet children under one `Inbox`. It works and demonstrates the routing surface, but for many long-lived chats per user prefer the top-level-DO-per-chat pattern in [`examples/next/routing`](https://github.com/cloudflare/agents/tree/main/examples/next/routing) — see [When to use dynamic agents](#when-to-use-dynamic-agents).
+- [`examples/next/routing`](https://github.com/cloudflare/agents/tree/main/examples/next/routing) — many chats per user: one top-level Agent per chat behind a per-user hub, with its own storage and alarms. See [When to use dynamic agents](#when-to-use-dynamic-agents) for why chats are not dynamic agents.
 
 ## Related
 

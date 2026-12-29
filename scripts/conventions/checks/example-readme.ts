@@ -1,6 +1,6 @@
 /**
- * The scripts an example's or guide's README runs exist in its package.json:
- * people copy an example out of the repository and follow its README.
+ * The scripts an example's README runs exist in its package.json: people copy
+ * an example out of the repository and follow its README.
  *
  * A script command is `npm run <x>`, `pnpm run <x>`, `npm start` or
  * `npm test`, in the README's code spans and code fences. A command with a
@@ -8,9 +8,9 @@
  * `npm run build --workspace agents`) runs somewhere else and is skipped.
  *
  * An app is a folder with a package.json at `examples/<name>`,
- * `examples/next/<name>`, `examples/next/harnesses/<name>`,
- * `examples/next/tools/<name>` or `guides/<name>` (the workspace globs in
- * pnpm-workspace.yaml). An app without a README is not checked.
+ * `examples/next/<name>`, `examples/next/harnesses/<name>` or
+ * `examples/next/tools/<name>` (the workspace globs in pnpm-workspace.yaml).
+ * An app without a README is not checked.
  */
 import { markdownCode } from "../markdown-links.ts";
 import type { Check, Context, Violation } from "../types.ts";
@@ -19,8 +19,7 @@ const APPS = [
   "examples/*/package.json",
   "examples/next/*/package.json",
   "examples/next/harnesses/*/package.json",
-  "examples/next/tools/*/package.json",
-  "guides/*/package.json"
+  "examples/next/tools/*/package.json"
 ];
 
 /** npm or pnpm, then the rest of the command up to code's end, a comment or `&&`. */
@@ -77,8 +76,11 @@ export default {
         scripts: { start: "vite dev" }
       }),
       "examples/a/README.md": "# A\n\n```sh\nnpm install\nnpm run dev\n```\n",
-      "guides/b/package.json": JSON.stringify({ scripts: { dev: "vite dev" } }),
-      "guides/b/README.md": "# B\n\nRun `npm start`, then `pnpm run lint`.\n"
+      "examples/next/b/package.json": JSON.stringify({
+        scripts: { dev: "vite dev" }
+      }),
+      "examples/next/b/README.md":
+        "# B\n\nRun `npm start`, then `pnpm run lint`.\n"
     },
     good: {
       "examples/a/package.json": JSON.stringify({
