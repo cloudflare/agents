@@ -7,6 +7,8 @@
  * looks the same in a transcript whoever ran it.
  */
 
+import { sliceWellFormed } from "../../chat/tool-output-truncation";
+
 /**
  * The tool's name, as the model calls it and as it appears in transcripts.
  * `web_search` is the name models know from Anthropic's and OpenAI's built-in
@@ -172,7 +174,7 @@ function compactDescription(
   const compact = description.replace(/\s+/g, " ").trim();
   if (!compact) return undefined;
   if (compact.length <= maxChars) return compact;
-  const cut = compact.slice(0, Math.max(0, maxChars - 1));
+  const cut = sliceWellFormed(compact, maxChars - 1);
   // Back off to the last word boundary, unless that loses too much.
   const space = cut.lastIndexOf(" ");
   const end = space >= cut.length - WORD_BOUNDARY_BACKOFF ? space : cut.length;

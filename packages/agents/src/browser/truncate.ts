@@ -42,7 +42,7 @@ function budget(options?: TruncateOptions): {
 }
 
 /** `text.slice(0, end)`, backing off one unit rather than split a surrogate pair. */
-function sliceWellFormed(text: string, end: number): string {
+export function sliceWellFormed(text: string, end: number): string {
   if (end > 0 && end < text.length) {
     const unit = text.charCodeAt(end - 1);
     const next = text.charCodeAt(end);

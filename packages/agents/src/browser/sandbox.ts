@@ -90,11 +90,18 @@ export default class BrowserCode extends WorkerEntrypoint {
         return;
       }
       const line = prefix + args.map(String).join(" ");
-      lines.push(
-        line.length > ${MAX_LOG_LINE_CHARS}
-          ? line.slice(0, ${MAX_LOG_LINE_CHARS}) + "…"
-          : line
-      );
+      if (line.length <= ${MAX_LOG_LINE_CHARS}) {
+        lines.push(line);
+        return;
+      }
+      // Back off one unit rather than split a surrogate pair.
+      const high = line.charCodeAt(${MAX_LOG_LINE_CHARS} - 1);
+      const low = line.charCodeAt(${MAX_LOG_LINE_CHARS});
+      const end =
+        high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff
+          ? ${MAX_LOG_LINE_CHARS} - 1
+          : ${MAX_LOG_LINE_CHARS};
+      lines.push(line.slice(0, end) + "…");
     };
     const logs = () =>
       dropped > 0 ? [...lines, "[" + dropped + " more lines dropped]"] : lines;

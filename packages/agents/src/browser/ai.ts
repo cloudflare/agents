@@ -25,6 +25,7 @@ import {
   DurableBrowserSessionStore,
   type BrowserSessionStore
 } from "./session-store";
+import { sliceWellFormed } from "./truncate";
 import {
   browserExecuteModelOutput,
   resolveCtx,
@@ -414,7 +415,7 @@ function toPage(
 
 function truncate(text: string, maxChars: number): string {
   if (maxChars <= 0 || text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n\n[truncated ${text.length - maxChars} characters]`;
+  return `${sliceWellFormed(text, maxChars)}\n\n[truncated ${text.length - maxChars} characters]`;
 }
 
 /**
@@ -447,7 +448,7 @@ function boundResult(value: unknown, maxChars: number): unknown {
   return {
     truncated: true,
     note: `Result is too large (${json.length} characters); narrow the request.`,
-    preview: `${json.slice(0, maxChars)}…`
+    preview: `${sliceWellFormed(json, maxChars)}…`
   };
 }
 
