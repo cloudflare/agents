@@ -1,16 +1,12 @@
-// Deploying and deleting the suites' probe Workers with wrangler.
+// Deploying and deleting the suites' probe Workers with cf.
 
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
-/** This workspace's wrangler, also for a build outside it (the release). */
-const WRANGLER = path.join(
-  import.meta.dirname,
-  "..",
-  "node_modules",
-  ".bin",
-  "wrangler"
-);
+/** The folder of a fixture Worker (`nightly/fixtures/<name>`). */
+export const fixture = (name: string) =>
+  path.join(import.meta.dirname, "..", "fixtures", name);
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -28,33 +24,64 @@ export function workerName(suite: string): string {
   return `nightly-${suite}-${process.env.NIGHTLY_RUN ?? Date.now().toString(36)}`;
 }
 
-export function wrangler(args: string[], cwd: string): string {
+/** Run the `cf` that the Worker in `dir` declares, and return what it printed. */
+function cf(args: string[], dir: string, env: Record<string, string> = {}) {
+  const bin = path.join(dir, "node_modules", ".bin", "cf");
+  const run = spawnSync(bin, args, {
+    cwd: dir,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, NO_COLOR: "1", ...env }
+  });
+  // cf reports a deploy (the URL, the version) on stderr.
+  const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+  if (run.status !== 0) {
+    // Keep the error short: the output repeats every bundling warning.
+    const tail = (output || String(run.error)).slice(-1500);
+    throw new Error(`cf ${args[0]} failed:\n${tail}`);
+  }
+  return output;
+}
+
+/**
+ * Deploy the Worker in `dir` as `name`. The Worker answers only requests
+ * that carry `key`, and `/ready` answers `ready:<build>`. The version id
+ * this deploy made is printed once that build answers.
+ */
+export async function deploy(opts: DeployOptions): Promise<string> {
   try {
-    return execFileSync(WRANGLER, args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, NO_COLOR: "1" }
-    });
-  } catch (e) {
-    // Keep the error short: wrangler's output repeats every bundling warning.
-    const { stderr } = e as { stderr?: string };
-    const tail = (stderr ?? String(e)).slice(-1500);
-    throw new Error(`wrangler ${args[0]} failed:\n${tail}`);
+    return await deployOnce(opts);
+  } catch (error) {
+    annotateFailedDeploy(opts.name, error);
+    throw error;
   }
 }
 
 /**
- * Deploy `config` (from `cwd`) as `name`. The Worker answers only requests
- * that carry `key`, and `/ready` answers `ready:<build>`. The version id
- * this deploy made is printed once that build answers.
+ * Put a failed deploy in the job's annotations. Most suites deploy in
+ * vitest's global setup, and vitest annotates failed tests only, so the reason
+ * would be in the job log alone. Gardener's `nightly-fix` task reads
+ * annotations and cannot read logs.
  */
-export async function deploy(opts: {
-  config: string;
-  cwd: string;
+function annotateFailedDeploy(name: string, error: unknown) {
+  if (!process.env.GITHUB_ACTIONS) return;
+  const message = stripVTControlCharacters(String(error))
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A");
+  process.stdout.write(`::error title=Deploying ${name} failed::${message}\n`);
+}
+
+type DeployOptions = {
+  dir: string;
   name: string;
   key: string;
   build: string;
+  /**
+   * Reset a busy object at once when a deploy changes its code. By default it
+   * keeps the old code until it is idle, for up to 300 s.
+   */
+  resetBusyObjects?: boolean;
   /**
    * URL prefixes of the Worker's agents (`/agents/<class>/`). The deploy
    * then also waits until new objects under each accept sockets: a new
@@ -62,21 +89,19 @@ export async function deploy(opts: {
    * requests to its objects.
    */
   sockets?: string[];
-}): Promise<string> {
+};
+
+async function deployOnce(opts: DeployOptions): Promise<string> {
   const out = await retried(opts.name, () =>
-    wrangler(
+    cf(
       [
         "deploy",
-        "--config",
-        opts.config,
-        "--name",
-        opts.name,
-        "--var",
-        `PROBE_KEY:${opts.key}`,
-        "--var",
-        `BUILD:${opts.build}`
+        ...(opts.resetBusyObjects
+          ? ["--durable-objects-code-update-mode", "immediate"]
+          : [])
       ],
-      opts.cwd
+      opts.dir,
+      { PROBE_NAME: opts.name, PROBE_KEY: opts.key, PROBE_BUILD: opts.build }
     )
   );
   const url = out.match(/https:\/\/[^\s]+\.workers\.dev/)?.[0];
@@ -134,8 +159,8 @@ export async function retried(
   }
 }
 
-export function remove(name: string, cwd: string) {
-  wrangler(["delete", "--name", name, "--force"], cwd);
+export function remove(name: string, dir: string) {
+  cf(["workers", "delete", name, "--force"], dir);
 }
 
 /**

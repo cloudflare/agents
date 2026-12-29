@@ -19,6 +19,12 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["env.d.ts", "src/**/*.ts", "src/**/*.tsx", "src/**/*.astro"],
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "src/**/*.astro",
+    "cloudflare.config.ts",
+    ".cloudflare/types"
+  ],
   "exclude": ["node_modules", "dist"]
 }

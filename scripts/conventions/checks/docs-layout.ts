@@ -114,7 +114,7 @@ export default {
       "docs/agents/index.md": "# Agents\n\n- [State](./state.md)\n",
       "docs/agents/state.md": "# State\n",
       "docs/agents/email.md": "# Email\n",
-      "docs/experimental/webmcp.md": "# WebMCP\n",
+      "docs/experimental/channels.md": "# Channels\n",
       "docs/stray.md": "# Stray\n",
       // A section index below the package's index.md, not listed there.
       "docs/agents/harnesses/index.md": "# Harnesses\n",

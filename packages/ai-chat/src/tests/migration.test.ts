@@ -8,7 +8,23 @@ import {
   migrateToUIMessage,
   migrateMessagesToUIFormat
 } from "../ai-chat-v5-migration";
-import type { UIMessage } from "ai";
+import { convertToModelMessages, type UIMessage } from "ai";
+
+/** A finished tool call as AI SDK v4 stored it, and the part it becomes. */
+const v4WeatherCall = {
+  toolCallId: "call_1",
+  toolName: "getWeather",
+  args: { city: "London" },
+  state: "result",
+  result: "Sunny"
+};
+const weatherPart = {
+  type: "tool-getWeather",
+  toolCallId: "call_1",
+  state: "output-available",
+  input: { city: "London" },
+  output: "Sunny"
+};
 
 describe("AI SDK v5 Migration", () => {
   describe("isUIMessage", () => {
@@ -219,70 +235,618 @@ describe("AI SDK v5 Migration", () => {
       );
     });
 
-    it("transforms reasoning field to reasoning part", () => {
-      const result = autoTransformMessage({
-        id: "reasoning-1",
-        role: "assistant",
-        content: "Final answer",
-        reasoning: "Let me think about this..."
-      });
-
-      // When reasoning exists, the content fallback (`!parts.length`) doesn't trigger.
-      // Only the reasoning part is created. The `content` field is only used
-      // as fallback when there are no other parts.
-      expect(result.parts.length).toBe(1);
-      expect(result.parts[0].type).toBe("reasoning");
-      expect((result.parts[0] as { text: string }).text).toBe(
-        "Let me think about this..."
-      );
+    it("keeps the text of a v4 reply that also has reasoning", () => {
+      expect(
+        autoTransformMessage({
+          id: "reasoning-1",
+          role: "assistant",
+          content: "Final answer",
+          reasoning: "Let me think about this..."
+        }).parts
+      ).toEqual([
+        { type: "reasoning", text: "Let me think about this..." },
+        { type: "text", text: "Final answer" }
+      ]);
     });
 
-    it("transforms file parts from legacy format (without parts array)", () => {
-      // Note: if the message has a `parts` array, isUIMessage() returns true
-      // and the message passes through unchanged. File transformation only
-      // applies to messages that have `parts` but are NOT UIMessages.
-      // In practice, legacy messages with file `parts` also have `content`
-      // as a string, and crucially `parts` contains objects with `data`
-      // (not the UIMessage part shape). However, isUIMessage only checks
-      // Array.isArray(parts), so it still matches.
-      //
-      // To test the actual data→url transformation, we construct a message
-      // that won't match isUIMessage (no `parts` key at the top level, but
-      // file data embedded differently). In practice this path is hit when
-      // messages come from v4 storage with toolInvocations + file data.
+    it("keeps the text of a v4 reply that also called a tool", () => {
+      expect(
+        autoTransformMessage({
+          id: "tool-text",
+          role: "assistant",
+          content: "It is sunny in London.",
+          toolInvocations: [v4WeatherCall]
+        }).parts
+      ).toEqual([
+        weatherPart,
+        { type: "step-start" },
+        { type: "text", text: "It is sunny in London." }
+      ]);
+    });
+
+    it("orders a v4 reply's parts reasoning, tool calls, text", () => {
+      expect(
+        autoTransformMessage({
+          id: "all-three",
+          role: "assistant",
+          content: "It is sunny in London.",
+          reasoning: "I should look it up.",
+          toolInvocations: [v4WeatherCall]
+        }).parts
+      ).toEqual([
+        { type: "reasoning", text: "I should look it up." },
+        weatherPart,
+        { type: "step-start" },
+        { type: "text", text: "It is sunny in London." }
+      ]);
+    });
+
+    it("keeps array content once, after reasoning and tool calls", () => {
+      expect(
+        autoTransformMessage({
+          id: "array-content",
+          role: "assistant",
+          content: [{ type: "text", text: "It is sunny in London." }],
+          reasoning: "I should look it up.",
+          toolInvocations: [v4WeatherCall]
+        }).parts
+      ).toEqual([
+        { type: "reasoning", text: "I should look it up." },
+        weatherPart,
+        { type: "step-start" },
+        { type: "text", text: "It is sunny in London." }
+      ]);
+    });
+
+    it("adds no empty text part beside reasoning or tool calls", () => {
+      expect(
+        autoTransformMessage({
+          id: "empty-content",
+          role: "assistant",
+          content: "",
+          reasoning: "I should look it up.",
+          toolInvocations: [v4WeatherCall]
+        }).parts
+      ).toEqual([
+        { type: "reasoning", text: "I should look it up." },
+        weatherPart
+      ]);
+    });
+
+    it("converts a v4 tool-invocation part and leaves the parts around it alone", () => {
+      const before = { type: "text", text: "Let me check." };
+      const after = { type: "text", text: "It is sunny in London." };
       const result = autoTransformMessage({
-        id: "file-1",
+        id: "v4-parts",
         role: "assistant",
-        content: "",
-        toolInvocations: [
+        content: "It is sunny in London.",
+        parts: [
+          { type: "step-start" },
+          before,
           {
-            toolCallId: "call_file",
-            toolName: "generateImage",
-            args: {},
-            state: "result",
-            result: "image.png"
-          }
+            type: "tool-invocation",
+            toolInvocation: { ...v4WeatherCall, step: 0 }
+          },
+          { type: "step-start" },
+          after
         ]
       });
 
-      // Should have tool part with result
-      const toolPart = result.parts[0] as {
-        type: string;
-        state: string;
-        output: unknown;
-      };
-      expect(toolPart.type).toBe("tool-generateImage");
-      expect(toolPart.state).toBe("output-available");
-      expect(toolPart.output).toBe("image.png");
+      expect(result.parts).toEqual([
+        { type: "step-start" },
+        before,
+        weatherPart,
+        { type: "step-start" },
+        after
+      ]);
     });
 
-    it("uses 'data' role mapped to 'system'", () => {
-      const result = autoTransformMessage({
-        id: "data-1",
-        role: "data",
-        content: "System instruction"
+    it("lets a converted v4 tool-invocation part go to the model", async () => {
+      const messages = autoTransformMessages([
+        {
+          id: "v4-parts",
+          role: "assistant",
+          parts: [
+            { type: "tool-invocation", toolInvocation: v4WeatherCall },
+            { type: "step-start" },
+            { type: "text", text: "It is sunny in London." }
+          ]
+        }
+      ]);
+
+      expect(await convertToModelMessages(messages)).toMatchObject([
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call_1",
+              toolName: "getWeather",
+              input: { city: "London" }
+            }
+          ]
+        },
+        {
+          role: "tool",
+          content: [{ type: "tool-result", toolCallId: "call_1" }]
+        },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "It is sunny in London." }]
+        }
+      ]);
+    });
+
+    it("does not mistake a current tool named invocation for a v4 part", () => {
+      const message = {
+        id: "named-invocation",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-invocation",
+            toolCallId: "call_1",
+            state: "output-available",
+            input: { city: "London" },
+            output: "Sunny"
+          }
+        ]
+      } as unknown as UIMessage;
+      expect(autoTransformMessage(message)).toBe(message);
+    });
+
+    it("passes a message that has parts through, whatever else it holds", () => {
+      const message = {
+        id: "has-parts",
+        role: "assistant",
+        content: "It is sunny in London.",
+        reasoning: "I should look it up.",
+        toolInvocations: [v4WeatherCall],
+        parts: [{ type: "text", text: "It is sunny in London." }]
+      } as unknown as UIMessage;
+      expect(autoTransformMessage(message)).toBe(message);
+    });
+
+    it("changes nothing when a converted message is converted again", () => {
+      const converted = autoTransformMessages([
+        {
+          id: "fields",
+          role: "assistant",
+          content: "It is sunny in London.",
+          reasoning: "I should look it up.",
+          toolInvocations: [v4WeatherCall]
+        },
+        {
+          id: "parts",
+          role: "assistant",
+          parts: [
+            { type: "tool-invocation", toolInvocation: v4WeatherCall },
+            { type: "file", mimeType: "image/png", data: "aGk=" },
+            { type: "reasoning", reasoning: "Done.", details: [] },
+            {
+              type: "source",
+              source: { sourceType: "url", id: "s", url: "https://example.com" }
+            },
+            { type: "text", text: "It is sunny in London." }
+          ]
+        }
+      ]);
+      expect(converted[1].parts.map((part) => part.type)).toEqual([
+        "tool-getWeather",
+        "file",
+        "reasoning",
+        "source-url",
+        "step-start",
+        "text"
+      ]);
+      const again = autoTransformMessages(converted);
+      expect(again[0]).toBe(converted[0]);
+      expect(again[1]).toBe(converted[1]);
+    });
+
+    describe("v4 parts inside a parts array", () => {
+      const convertPart = (part: unknown) =>
+        autoTransformMessage({
+          id: "v4-part",
+          role: "assistant",
+          parts: [part, { type: "text", text: "after" }]
+        }).parts;
+      const after = { type: "text", text: "after" };
+
+      it("converts a file part's base64 data to a data URL", () => {
+        expect(
+          convertPart({ type: "file", mimeType: "image/png", data: "aGk=" })
+        ).toStrictEqual([
+          {
+            type: "file",
+            mediaType: "image/png",
+            url: "data:image/png;base64,aGk="
+          },
+          after
+        ]);
       });
-      expect(result.role).toBe("system");
+
+      it("keeps a file part's name", () => {
+        expect(
+          convertPart({
+            type: "file",
+            mimeType: "image/png",
+            data: "aGk=",
+            filename: "a.png"
+          })[0]
+        ).toMatchObject({ filename: "a.png" });
+      });
+
+      it("keeps a file part's data that is already a URL", () => {
+        for (const data of [
+          "data:image/png;base64,aGk=",
+          "https://example.com/a.png"
+        ]) {
+          expect(
+            convertPart({ type: "file", mimeType: "image/png", data })
+          ).toEqual([
+            { type: "file", mediaType: "image/png", url: data },
+            after
+          ]);
+        }
+      });
+
+      it("converts a reasoning part", () => {
+        expect(
+          convertPart({
+            type: "reasoning",
+            reasoning: "I should look it up.",
+            details: [{ type: "text", text: "I should look it up." }]
+          })
+        ).toEqual([{ type: "reasoning", text: "I should look it up." }, after]);
+      });
+
+      it("converts a source part, with and without its optional fields", () => {
+        const source = {
+          sourceType: "url",
+          id: "source-1",
+          url: "https://example.com"
+        };
+        const converted = {
+          type: "source-url",
+          sourceId: "source-1",
+          url: "https://example.com"
+        };
+        const optional = {
+          title: "Example",
+          providerMetadata: { google: { rank: 1 } }
+        };
+        // Strict: an absent title is no key at all, as in what Sessions stores.
+        expect(convertPart({ type: "source", source })).toStrictEqual([
+          converted,
+          after
+        ]);
+        expect(
+          convertPart({ type: "source", source: { ...source, ...optional } })
+        ).toStrictEqual([{ ...converted, ...optional }, after]);
+      });
+
+      it("leaves current parts of the same types alone, and unreadable ones", () => {
+        const message = {
+          id: "current-parts",
+          role: "assistant",
+          parts: [
+            {
+              type: "file",
+              mediaType: "image/png",
+              url: "data:image/png;base64,aGk="
+            },
+            { type: "reasoning", text: "I should look it up.", state: "done" },
+            {
+              type: "source-url",
+              sourceId: "source-1",
+              url: "https://example.com"
+            },
+            { type: "file", mimeType: "image/png" },
+            { type: "reasoning" },
+            { type: "source" }
+          ]
+        } as unknown as UIMessage;
+        expect(autoTransformMessage(message)).toBe(message);
+      });
+    });
+
+    describe("rounds of v4 tool calls", () => {
+      const lookup = (id: string, step?: number, state = "result") => ({
+        toolCallId: id,
+        toolName: "lookup",
+        args: { id },
+        state,
+        ...(state === "result" && { result: `${id} found` }),
+        ...(step !== undefined && { step })
+      });
+      const part = (invocation: object) => ({
+        type: "tool-invocation",
+        toolInvocation: invocation
+      });
+      const done = { type: "text", text: "Done." };
+
+      /** Each model message: its role, and what it holds, in order. */
+      const sent = async (message: object) => {
+        const once = autoTransformMessages([message]);
+        // Converting again adds nothing.
+        expect(autoTransformMessages(once)[0]).toBe(once[0]);
+        return (await convertToModelMessages(once)).map(
+          ({ role, content }) =>
+            `${role}: ${(content as Array<Record<string, unknown>>)
+              .map((item) => item.toolCallId ?? item.text)
+              .join(", ")}`
+        );
+      };
+      const inOrder = [
+        "assistant: a",
+        "tool: a",
+        "assistant: b",
+        "tool: b",
+        "assistant: Done."
+      ];
+
+      it("stay apart in a reply without parts", async () => {
+        expect(
+          await sent({
+            id: "fields",
+            role: "assistant",
+            content: "Done.",
+            toolInvocations: [lookup("a", 0), lookup("b", 1)]
+          })
+        ).toEqual(inOrder);
+      });
+
+      it("stay apart in parts without step markers", async () => {
+        expect(
+          await sent({
+            id: "parts",
+            role: "assistant",
+            parts: [part(lookup("a", 0)), part(lookup("b", 1)), done]
+          })
+        ).toEqual(inOrder);
+      });
+
+      it("keep the markers they have, and get no others", async () => {
+        const marker = { type: "step-start" };
+        const message = {
+          id: "marked",
+          role: "assistant",
+          parts: [
+            marker,
+            part(lookup("a", 0)),
+            marker,
+            part(lookup("b", 1)),
+            marker,
+            done
+          ]
+        };
+        expect(await sent(message)).toEqual(inOrder);
+        expect(
+          autoTransformMessages([message])[0].parts.map(({ type }) => type)
+        ).toEqual([
+          "step-start",
+          "tool-lookup",
+          "step-start",
+          "tool-lookup",
+          "step-start",
+          "text"
+        ]);
+      });
+
+      it("leave calls of one step, or of no step, parallel", async () => {
+        for (const step of [0, undefined]) {
+          expect(
+            await sent({
+              id: "parallel",
+              role: "assistant",
+              parts: [part(lookup("a", step)), part(lookup("b", step)), done]
+            })
+          ).toEqual(["assistant: a, b", "tool: a, b", "assistant: Done."]);
+        }
+      });
+
+      it("keep a step's text with the calls that follow it", async () => {
+        expect(
+          await sent({
+            id: "text-first",
+            role: "assistant",
+            parts: [
+              { type: "text", text: "First." },
+              part(lookup("a", 0)),
+              { type: "text", text: "Then." },
+              part(lookup("b", 1)),
+              done
+            ]
+          })
+        ).toEqual([
+          "assistant: First., a",
+          "tool: a",
+          "assistant: Then., b",
+          "tool: b",
+          "assistant: Done."
+        ]);
+      });
+
+      it("split at text between two calls of one step, as v4 did", async () => {
+        // v4 (ai 4.3.19) sent the first call's result before the text too,
+        // with or without the marker. It sent the text and the second call
+        // as two assistant messages in a row.
+        for (const start of [[{ type: "step-start" }], []]) {
+          expect(
+            await sent({
+              id: "text-between",
+              role: "assistant",
+              parts: [
+                ...start,
+                part(lookup("a", 0)),
+                { type: "text", text: "Checking both." },
+                part(lookup("b", 0))
+              ]
+            })
+          ).toEqual([
+            "assistant: a",
+            "tool: a",
+            "assistant: Checking both., b",
+            "tool: b"
+          ]);
+        }
+      });
+
+      it("do not split at reasoning between calls, as v4 did not", async () => {
+        const thought = { type: "reasoning", reasoning: "Hmm.", details: [] };
+        const parts = (step: number) => [
+          part(lookup("a", 0)),
+          thought,
+          part(lookup("b", step)),
+          done
+        ];
+        expect(
+          await sent({ id: "one-step", role: "assistant", parts: parts(0) })
+        ).toEqual(["assistant: a, Hmm., b", "tool: a, b", "assistant: Done."]);
+        expect(
+          await sent({ id: "two-steps", role: "assistant", parts: parts(1) })
+        ).toEqual([
+          "assistant: a, Hmm.",
+          "tool: a",
+          "assistant: b",
+          "tool: b",
+          "assistant: Done."
+        ]);
+      });
+
+      it("do not make text beside an unanswered call an answer", () => {
+        expect(
+          autoTransformMessage({
+            id: "waiting",
+            role: "assistant",
+            content: "Let me check.",
+            toolInvocations: [lookup("a", 0, "call")]
+          }).parts
+        ).toStrictEqual([
+          {
+            type: "tool-lookup",
+            toolCallId: "a",
+            state: "input-available",
+            input: { id: "a" }
+          },
+          { type: "text", text: "Let me check." }
+        ]);
+      });
+    });
+
+    describe("v4 attachments", () => {
+      const experimental_attachments = [
+        {
+          name: "a.png",
+          contentType: "image/png",
+          url: "data:image/png;base64,aGk="
+        }
+      ];
+
+      it("stay on the message, beside its text or beside no text", () => {
+        for (const content of ["What is this?", ""]) {
+          const converted = autoTransformMessage({
+            id: "attachments",
+            role: "user",
+            content,
+            experimental_attachments
+          });
+          expect(converted).toStrictEqual({
+            id: "attachments",
+            role: "user",
+            parts: [{ type: "text", text: content }],
+            experimental_attachments
+          });
+          expect(autoTransformMessage(converted)).toBe(converted);
+        }
+      });
+
+      it("stay on a message that has parts", () => {
+        const message = {
+          id: "attachments",
+          role: "user",
+          content: "What is this?",
+          parts: [{ type: "text", text: "What is this?" }],
+          experimental_attachments
+        } as unknown as UIMessage;
+        expect(autoTransformMessage(message)).toBe(message);
+      });
+    });
+
+    it("keeps the v4 fields that have no part to become", () => {
+      expect(
+        autoTransformMessage({
+          id: "extra-fields",
+          role: "assistant",
+          content: "Hello",
+          createdAt: "2025-01-01T00:00:00.000Z",
+          annotations: [{ rating: 5 }],
+          data: { source: "app" }
+        })
+      ).toStrictEqual({
+        id: "extra-fields",
+        role: "assistant",
+        parts: [{ type: "text", text: "Hello" }],
+        createdAt: "2025-01-01T00:00:00.000Z",
+        annotations: [{ rating: 5 }],
+        data: { source: "app" }
+      });
+    });
+
+    it("keeps array content that holds more than text", () => {
+      const content = [
+        { type: "text", text: "Hello" },
+        { type: "tool-call", toolCallId: "call_1" }
+      ];
+      const converted = autoTransformMessage({
+        id: "mixed-content",
+        role: "assistant",
+        content
+      });
+      expect(converted).toStrictEqual({
+        id: "mixed-content",
+        role: "assistant",
+        parts: [{ type: "text", text: "Hello" }],
+        content
+      });
+      expect(autoTransformMessage(converted)).toBe(converted);
+    });
+
+    it("turns a data message into a data part the model is not sent", async () => {
+      const messages = autoTransformMessages([
+        { id: "content", role: "data", content: "saved" },
+        { id: "data", role: "data", content: "saved", data: { step: 1 } },
+        // useChat gave every message parts.
+        {
+          id: "parts",
+          role: "data",
+          content: "saved",
+          data: { step: 2 },
+          parts: [{ type: "text", text: "saved" }]
+        }
+      ]);
+      expect(messages).toStrictEqual([
+        {
+          id: "content",
+          role: "assistant",
+          parts: [{ type: "data-custom", data: "saved" }]
+        },
+        {
+          id: "data",
+          role: "assistant",
+          content: "saved",
+          parts: [{ type: "data-custom", data: { step: 1 } }]
+        },
+        {
+          id: "parts",
+          role: "assistant",
+          content: "saved",
+          parts: [{ type: "data-custom", data: { step: 2 } }]
+        }
+      ]);
+      expect(autoTransformMessages(messages)).toEqual(messages);
+      // No message at all, not one with nothing in it.
+      expect(await convertToModelMessages(messages)).toEqual([]);
     });
 
     it("generates fallback id when none provided", () => {

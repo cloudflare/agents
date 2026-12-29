@@ -8,7 +8,7 @@
 //
 // With GITHUB_STEP_SUMMARY set (a CI job), the table also goes there.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   copyFileSync,
@@ -18,34 +18,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { cfDevServer } from "../../scripts/e2e/cf-dev";
+import { installedTools } from "../shared/release";
 import { runScenarios, type Result } from "./run";
 
-const DIR = import.meta.dirname;
-const WRANGLER = path.join(DIR, "..", "node_modules", ".bin", "wrangler");
+/** The perf Worker (`fixtures/perf`), as this repository builds it. */
+const MAIN = path.join(import.meta.dirname, "..", "fixtures", "perf");
 const RELEASE = ["agents", "@cloudflare/ai-chat", "@cloudflare/think"];
 const only = process.argv[2];
 
-/** Bundle the Worker in `cwd` (its `config`) into `out` without deploying. */
-function bundle(cwd: string, out: string, config = "wrangler.jsonc") {
-  execFileSync(
-    WRANGLER,
-    [
-      "deploy",
-      "--dry-run",
-      "--outdir",
-      out,
-      "--config",
-      path.join(cwd, config)
-    ],
-    {
-      cwd,
-      stdio: ["ignore", "ignore", "pipe"]
-    }
-  );
-}
-
-/** The Worker bundled on the latest release, in a scratch directory. */
-function releaseBundle(scratch: string): Record<string, string> {
+/** The perf Worker on the latest release, in a scratch directory. */
+function releaseWorker(scratch: string): Record<string, string> {
   const versions = Object.fromEntries(
     RELEASE.map((p) => [
       p,
@@ -63,7 +46,8 @@ function releaseBundle(scratch: string): Record<string, string> {
         ai: "^7.0.0",
         zod: "^4.0.0",
         "just-bash": "^3.0.0"
-      }
+      },
+      devDependencies: installedTools(MAIN)
     })
   );
   execFileSync(
@@ -71,83 +55,71 @@ function releaseBundle(scratch: string): Record<string, string> {
     ["install", "--no-audit", "--no-fund", "--loglevel=error"],
     { cwd: scratch, stdio: "ignore" }
   );
-  for (const f of ["worker.ts", "meter.ts", "model.ts", "wrangler.jsonc"]) {
-    copyFileSync(path.join(DIR, f), path.join(scratch, f));
+  for (const f of [
+    "worker.ts",
+    "meter.ts",
+    "model.ts",
+    "cloudflare.config.ts"
+  ]) {
+    copyFileSync(path.join(MAIN, f), path.join(scratch, f));
   }
-  bundle(scratch, path.join(scratch, "out"));
   return versions;
 }
 
 /**
  * Stop every local runtime this report started and remove its scratch
- * directory, also when it is interrupted.
+ * directories, also when it is interrupted.
  */
-const running = new Set<() => void>();
+const running = new Set<() => Promise<void>>();
 const scratchDirs = new Set<string>();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
-    for (const stop of running) stop();
+    // Sends each runtime its SIGKILL at once; the exit below doesn't wait for
+    // the rest of stop(), so the directories are removed here.
+    for (const stop of running) void stop();
     for (const dir of scratchDirs)
       rmSync(dir, { recursive: true, force: true });
     process.exit(1);
   });
 }
 
-/** A local `wrangler dev` of a bundle on fresh state, in its own process group. */
+/** Run the perf Worker in `dir` (this repository's or the release's) on fresh state. */
 async function startDev(
-  out: string,
+  dir: string,
   port: number,
-  entry = "worker.js",
-  config = "wrangler.jsonc",
   /** A state directory to keep: the next runtime started on it finds the same objects. */
   keep?: string
-): Promise<() => void> {
+): Promise<() => Promise<void>> {
   if (await alive(port)) throw new Error(`port ${port} is in use`);
   const state = keep ?? mkdtempSync(path.join(tmpdir(), "nightly-perf-state-"));
-  const dev = spawn(
-    WRANGLER,
-    [
-      "dev",
-      path.join(out, entry),
-      "--no-bundle",
-      "--config",
-      path.join(DIR, config),
-      "--port",
-      String(port),
-      "--inspector-port",
-      String(port + 1000),
-      "--persist-to",
-      state,
-      "--log-level",
-      "warn"
-    ],
-    // Its own process group, so wrangler and workerd stop together.
-    { cwd: DIR, stdio: "ignore", detached: true }
-  );
-  const stop = () => {
+  scratchDirs.add(state);
+  const server = cfDevServer({
+    fixtureDir: dir,
+    port,
+    persistDir: state,
+    mode: dir === MAIN ? "main" : undefined,
+    args: ["--log-level", "warn"],
+    quiet: true
+  });
+  const stop = async () => {
     running.delete(stop);
-    if (dev.pid) {
-      try {
-        process.kill(-dev.pid, "SIGKILL");
-      } catch {
-        // already gone
-      }
-    }
-    if (!keep) rmSync(state, { recursive: true, force: true });
+    await server.kill();
+    if (keep) return;
+    rmSync(state, { recursive: true, force: true });
+    scratchDirs.delete(state);
   };
   running.add(stop);
-  for (let i = 0; !(await alive(port)); i++) {
-    if (i > 90) {
-      stop();
-      throw new Error(`wrangler dev on ${port} did not come up`);
-    }
-    await new Promise((r) => setTimeout(r, 1000));
+  try {
+    await server.start();
+  } catch (error) {
+    await stop();
+    throw error;
   }
   return stop;
 }
 
 function alive(port: number): Promise<boolean> {
-  return fetch(`http://localhost:${port}/since/agent/ping`).then(
+  return fetch(`http://127.0.0.1:${port}/since/agent/ping`).then(
     (r) => r.ok,
     () => false
   );
@@ -160,33 +132,30 @@ function alive(port: number): Promise<boolean> {
  * again on a fresh runtime is reported broken.
  */
 async function runLocal(
-  out: string,
-  port: number,
-  entry = "worker.js",
-  config = "wrangler.jsonc",
-  /** This bundle has the direct app. */
-  direct = false
+  dir: string,
+  port: number
 ): Promise<Record<string, Result>> {
-  let stop = await startDev(out, port, entry, config);
+  let stop = await startDev(dir, port);
   const results: Record<string, Result> = {};
   const rerun = new Set<string>();
   try {
     for (;;) {
       let next: string | undefined;
       const batch = await runScenarios(
-        `http://localhost:${port}`,
+        `http://127.0.0.1:${port}`,
         (key) => {
           if (next || key in results || (only && !new RegExp(only).test(key)))
             return false;
           next = key;
           return true;
         },
-        direct
+        // Only this repository's Worker has the direct app.
+        dir === MAIN
       );
       if (!next) break;
       if (!(await alive(port))) {
-        stop();
-        stop = await startDev(out, port, entry, config);
+        await stop();
+        stop = await startDev(dir, port);
         if (!rerun.has(next) && Object.values(batch).some(failed)) {
           rerun.add(next);
           continue;
@@ -195,7 +164,7 @@ async function runLocal(
       Object.assign(results, batch);
     }
   } finally {
-    stop();
+    await stop();
   }
   return results;
 }
@@ -300,7 +269,7 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
   scratchDirs.add(state);
   const get = async (p: string): Promise<Result> => {
     try {
-      const res = await fetch(`http://localhost:${port}${p}`, {
+      const res = await fetch(`http://127.0.0.1:${port}${p}`, {
         signal: AbortSignal.timeout(120_000)
       });
       return (await res.json()) as Result;
@@ -336,29 +305,13 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
   const classes = ["agent", "chat", "think"];
   const starts: Record<string, Result[]> = {};
   try {
-    let stop = await startDev(
-      path.join(scratch, "out"),
-      port,
-      "worker.js",
-      "wrangler.jsonc",
-      state
-    );
+    let stop = await startDev(scratch, port, state);
     try {
       for (const cls of classes) starts[cls] = [await make(cls, `up-${cls}`)];
     } finally {
-      stop();
+      await stop();
     }
-    // The release's runtime has let the port go (bounded at 30 s).
-    for (let i = 0; i < 150 && (await alive(port)); i++) {
-      await new Promise((r) => setTimeout(r, 200));
-    }
-    stop = await startDev(
-      path.join(scratch, "main"),
-      port,
-      "worker-main.js",
-      "wrangler.main.jsonc",
-      state
-    );
+    stop = await startDev(MAIN, port, state);
     try {
       for (const cls of classes) {
         starts[cls].push(await get(`/since/${cls}/up-${cls}`));
@@ -366,7 +319,7 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
         starts[cls].push(await make(cls, `own-${cls}`));
       }
     } finally {
-      stop();
+      await stop();
     }
   } finally {
     rmSync(state, { recursive: true, force: true });
@@ -410,21 +363,14 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
 const scratch = mkdtempSync(path.join(tmpdir(), "nightly-perf-release-"));
 scratchDirs.add(scratch);
 try {
-  const versions = releaseBundle(scratch);
-  // This build's Worker also has the direct app, which the release cannot
-  // bundle: its rows have no release column.
-  bundle(DIR, path.join(scratch, "main"), "wrangler.main.jsonc");
+  const versions = releaseWorker(scratch);
   // PERF_PORT moves both runtimes (it and the port two above), so two
   // reports can run on one machine.
   const port = Number(process.env.PERF_PORT ?? 8791);
-  const release = await runLocal(path.join(scratch, "out"), port);
-  const main = await runLocal(
-    path.join(scratch, "main"),
-    port + 2,
-    "worker-main.js",
-    "wrangler.main.jsonc",
-    true
-  );
+  const release = await runLocal(scratch, port);
+  // This build's Worker also has the direct app, which the release cannot
+  // bundle: its rows have no release column.
+  const main = await runLocal(MAIN, port + 2);
   const why = (r: Result) =>
     r.error ??
     ((r.value as { timeout?: boolean } | undefined)?.timeout

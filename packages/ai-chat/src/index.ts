@@ -34,6 +34,7 @@ import {
   type ChatRecoveryRetryData
 } from "./released-rows";
 import { autoTransformMessages } from "./ai-chat-v5-migration";
+import { readV4PartsAsCurrent } from "./v4-parts";
 import {
   LEGACY_MESSAGES_TABLE,
   hydrateMessages,
@@ -292,8 +293,11 @@ export class AIChatAgent<
    */
   hydrationByteBudget: number = 32 * 1024 * 1024;
 
-  /** The default linear conversation handle. */
-  readonly #session: Session = this.sessions.session();
+  /**
+   * The default linear conversation handle. The chat module and the app get
+   * the same one from `sessions`.
+   */
+  readonly #session: Session = readV4PartsAsCurrent(this.sessions.session());
 
   /**
    * The Streams capability backing `_replyStreams`: chat's in-flight

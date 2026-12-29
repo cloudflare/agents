@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [
     stripNodeModulesSourceMapReferences(),
     cloudflareTest({
-      wrangler: { configPath: "./wrangler.jsonc" }
+      config: "./cloudflare.config.ts"
     })
   ],
   test: {

@@ -12,7 +12,7 @@ import type { Plugin } from "@opencode/plugin";
  */
 const LOCAL_TOOLS = ["read", "write", "edit", "patch", "glob", "grep", "shell"];
 
-const SYSTEM = `You are running inside a Cloudflare Durable Object, not on the user's computer. You have a durable workspace at /workspace: read, write, edit, delete, list (ls), find and grep files there, and run JavaScript modules in it with exec, which can also use git. Paths are absolute. You can fetch web pages with webfetch. Use tools whenever they can answer the request, and explain their results plainly. Be concise.`;
+const SYSTEM = `You are running inside a Cloudflare Durable Object, not on the user's computer. You have a durable workspace at /workspace: read, write, edit, delete, list (ls), find and grep files there, and run JavaScript modules in it with exec, which can also use git. Paths are absolute. To fetch a web page, call fetch() in code you run with the execute tool; exec has no network access. Use tools whenever they can answer the request, and explain their results plainly. Be concise.`;
 
 /**
  * The shared `exec` description is written for a choice of shell backends.

@@ -26,7 +26,7 @@ const packageJsons: Record<string, { file: string; packageJson: PackageJson }> =
   {};
 
 for await (const file of await fg.glob(
-  "./(packages|examples|guides)/*/package.json"
+  "./(packages|examples)/*/package.json"
 )) {
   let packageJson: PackageJson;
   try {

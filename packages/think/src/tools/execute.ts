@@ -52,7 +52,7 @@ export interface CreateExecuteToolOptions {
    * connector (cdp.send, cdp.attachToTarget, cdp.spec, …) — a live browser
    * over the Chrome DevTools Protocol.
    *
-   * Requires `"browser": { "binding": "BROWSER" }` in wrangler.jsonc.
+   * Requires `BROWSER: bindings.browser()` in cloudflare.config.ts.
    */
   browser?: BrowserBinding;
 
@@ -77,7 +77,7 @@ export interface CreateExecuteToolOptions {
   /**
    * WorkerLoader binding for creating a `DynamicWorkerExecutor`.
    *
-   * Requires `"worker_loaders": [{ "binding": "LOADER" }]` in wrangler.jsonc.
+   * Requires `LOADER: bindings.workerLoader()` in cloudflare.config.ts.
    */
   loader?: WorkerLoader;
 
@@ -187,7 +187,7 @@ export function createExecuteRuntime(
   if (agent && !options.executor && !options.loader) {
     throw new Error(
       "createExecuteTool(agent) requires a WorkerLoader binding named LOADER — " +
-        'add `"worker_loaders": [{ "binding": "LOADER" }]` to wrangler.jsonc, ' +
+        "add `LOADER: bindings.workerLoader()` to cloudflare.config.ts, " +
         "or call createExecuteTool({ ctx, loader, ... }) with explicit options."
     );
   }
@@ -204,8 +204,8 @@ export function createExecuteRuntime(
   } else {
     throw new Error(
       "createExecuteTool requires either an `executor` or a `loader` " +
-        '(WorkerLoader binding — `"worker_loaders": [{ "binding": "LOADER" }]` ' +
-        "in wrangler.jsonc)."
+        "(WorkerLoader binding — `LOADER: bindings.workerLoader()` " +
+        "in cloudflare.config.ts)."
     );
   }
 
@@ -345,8 +345,8 @@ export function truncatePausedExecutionOutput(output: unknown): unknown {
  *
  * Setup checklist:
  *
- * - `"worker_loaders": [{ "binding": "LOADER" }]` in wrangler.jsonc
- * - `"browser": { "binding": "BROWSER" }` in wrangler.jsonc (for `cdp.*`)
+ * - `LOADER: bindings.workerLoader()` in cloudflare.config.ts
+ * - `BROWSER: bindings.browser()` in cloudflare.config.ts (for `cdp.*`)
  * - export the runtime class from your worker entry:
  *   `export { CodemodeRuntime } from "@cloudflare/codemode"`
  *   (the `@cloudflare/codemode/vite` plugin does this automatically)

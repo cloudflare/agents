@@ -3,7 +3,7 @@
  *
  * Reproduces the customer's "completed tool calls re-run / rollback past several
  * steps" report. A single long turn runs many `recordStep` tool steps; each
- * execution appends a ledger row. We SIGKILL + restart wrangler repeatedly while
+ * execution appends a ledger row. We SIGKILL + restart the server repeatedly while
  * the turn is in flight (far faster than a real ~33s deploy, matching a chaos
  * environment), then measure:
  *
@@ -16,23 +16,18 @@
  * steps — a framework reconstruction gap.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import fs from "node:fs";
+import path from "node:path";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-// Disable happy-eyeballs dual-stack racing (see chat-recovery.test.ts).
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18796
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18796;
-const AGENT_URL = `http://127.0.0.1:${PORT}`;
 const AGENT_SLUG = "think-tool-rollback-e2-e-agent";
 const AGENT_NAME = "tool-rollback-e2e";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-tool-rollback-state");
+
 const TOTAL_STEPS = 30;
 
 type LedgerStatus = {
@@ -45,83 +40,8 @@ type LedgerStatus = {
   hasFiberRows: boolean;
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-  child.stdout?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (d: Buffer) => {
-    const line = d.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 60, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
-
 function sendChatMessage(text: string): Promise<void> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const timeout = setTimeout(() => {
@@ -164,7 +84,7 @@ async function callAgent(
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${AGENT_NAME}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const id = crypto.randomUUID();
@@ -203,33 +123,12 @@ async function readLedger(): Promise<LedgerStatus | null> {
 }
 
 describe("tool rollback under rapid churn", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("recovers a long tool loop across repeated evictions without deep rollback", async () => {
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await sendChatMessage("seed everything in order");
 
@@ -237,7 +136,7 @@ describe("tool rollback under rapid churn", () => {
     for (let i = 0; i < 4; i++) {
       await sleep(2500);
       console.log(`[tool-rollback] churn cycle ${i + 1}`);
-      wrangler = await restartWrangler(wrangler);
+      await server.restart();
     }
 
     // Settle: let recovery drive the loop to completion.

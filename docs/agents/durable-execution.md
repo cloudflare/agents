@@ -489,11 +489,11 @@ On recovery, the scan iterates all orphaned rows and calls `onFiberRecovered` fo
 
 ## Testing locally
 
-In `wrangler dev`, fiber recovery works identically to production. SQLite and alarm state persist to disk between restarts.
+In `cf dev` (or `vite dev`), fiber recovery works identically to production. SQLite and alarm state persist to disk between restarts.
 
 1. Start your agent and trigger a fiber (`runFiber`)
-2. Kill the wrangler process (Ctrl-C or SIGKILL)
-3. Restart wrangler
+2. Kill the dev server process (Ctrl-C or SIGKILL)
+3. Restart the dev server
 4. Recovery fires automatically — via `onStart()` if a request arrives, or via the persisted alarm if no clients connect
 
 The E2E test in `packages/agents/src/e2e-tests/` validates this: it starts wrangler, spawns a fiber, kills the process with SIGKILL, restarts with the same persist directory, and verifies the fiber recovers automatically.

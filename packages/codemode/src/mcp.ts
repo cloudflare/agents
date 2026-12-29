@@ -12,17 +12,14 @@ import {
   generateTypesFromJsonSchema,
   type JsonSchemaToolDescriptors
 } from "./json-schema-types";
-import { normalizeCode } from "./normalize";
+import { normalizeCode, withoutWrapperToken } from "./normalize";
 import { sanitizeToolName } from "./utils";
 import type { Executor } from "./executor";
-import { truncateResult } from "./truncate";
+import { MAX_MODEL_OUTPUT_CHARS, truncateResult } from "./truncate";
 
 import type { JSONSchema7 } from "json-schema";
 
 // -- Shared utilities --
-
-/** Character budget for a tool response (~6,000 tokens). */
-const MAX_RESPONSE_CHARS = 24_000;
 
 /**
  * Model-facing text for a sandbox or executor result. Strings are clipped to
@@ -31,10 +28,10 @@ const MAX_RESPONSE_CHARS = 24_000;
  * pretty-printed when that still fits, compact otherwise.
  */
 function responseText(content: unknown): string {
-  const shaped = truncateResult(content, { maxChars: MAX_RESPONSE_CHARS });
+  const shaped = truncateResult(content, { maxChars: MAX_MODEL_OUTPUT_CHARS });
   if (typeof shaped === "string") return shaped;
   const pretty = JSON.stringify(shaped, null, 2) ?? "undefined";
-  return pretty.length <= MAX_RESPONSE_CHARS
+  return pretty.length <= MAX_MODEL_OUTPUT_CHARS
     ? pretty
     : (JSON.stringify(shaped) ?? "undefined");
 }
@@ -482,7 +479,10 @@ async () => {
         if (result.error !== undefined) {
           return {
             content: [
-              { type: "text" as const, text: `Error: ${result.error}` }
+              {
+                type: "text" as const,
+                text: `Error: ${withoutWrapperToken(result.error, code)}`
+              }
             ],
             isError: true
           };
@@ -541,7 +541,10 @@ async () => {
         if (result.error !== undefined) {
           return {
             content: [
-              { type: "text" as const, text: `Error: ${result.error}` }
+              {
+                type: "text" as const,
+                text: `Error: ${withoutWrapperToken(result.error, code)}`
+              }
             ],
             isError: true
           };

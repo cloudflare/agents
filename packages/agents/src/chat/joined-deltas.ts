@@ -7,9 +7,9 @@ import type { UIMessageChunk } from "ai";
  * chunk it reads, so a reply fed to it a delta at a time costs the square
  * of its size. A caller that keeps only the last snapshot feeds it the
  * chunks through this: the message built is the same. A run is deltas of
- * one part and kind that carry the same fields beside their text (none,
- * or the same provider metadata, as a provider that marks every delta
- * sends); it ends at any other chunk and at a delta whose fields differ.
+ * one part and kind; it ends at any other chunk. Their provider metadata
+ * may differ: the run keeps the last one sent, as the reader does. A
+ * difference in any other field ends the run.
  *
  * @returns `push`, which returns the chunks to pass on for one more chunk
  *   (none while a run goes on), and `end`, the run still held.
@@ -24,8 +24,10 @@ export function deltaJoiner(): {
         /** The field that holds the delta's text. */
         field: "delta" | "inputTextDelta";
         deltas: string[];
-        /** What every delta of the run carries beside its text, as JSON. */
+        /** The fields every delta of the run has in common, as JSON. */
         rest: string;
+        /** The last provider metadata a delta of the run carried. */
+        providerMetadata?: unknown;
         /** The run's last delta: the reader keeps the later fields. */
         last: UIMessageChunk;
       }
@@ -36,6 +38,9 @@ export function deltaJoiner(): {
     // run's text.
     const joined = {
       ...run.last,
+      ...(run.providerMetadata != null && {
+        providerMetadata: run.providerMetadata
+      }),
       [run.field]: run.deltas.join("")
     };
     run = undefined;
@@ -50,10 +55,11 @@ export function deltaJoiner(): {
             ? "inputTextDelta"
             : undefined;
       if (field) {
-        const { [field]: delta, ...others } = chunk as unknown as Record<
-          string,
-          string
-        >;
+        const {
+          [field]: delta,
+          providerMetadata,
+          ...others
+        } = chunk as unknown as Record<string, string>;
         let rest: string | undefined;
         try {
           rest = JSON.stringify(others);
@@ -70,6 +76,7 @@ export function deltaJoiner(): {
           };
           run.deltas.push(delta);
           run.last = chunk;
+          run.providerMetadata = providerMetadata ?? run.providerMetadata;
           return before;
         }
       }

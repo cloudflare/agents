@@ -5,8 +5,8 @@
  * `.agents/skills/<name>/SKILL.md` key consumed by Think's native
  * `skills.r2(...)` source. Run after editing a skill:
  *
- *   npm run seed:r2            # remote bucket
- *   npm run seed:r2 -- --local # local (wrangler dev) bucket
+ *   pnpm run seed:r2         # remote bucket
+ *   pnpm run seed:r2 --local # local (cf dev) bucket
  */
 import { readdirSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -25,14 +25,16 @@ for (const name of readdirSync(skillsDir, { withFileTypes: true })) {
   const key = `.agents/skills/${name.name}/SKILL.md`;
   const args = [
     "exec",
-    "wrangler",
+    "cf",
     "r2",
-    "object",
+    "objects",
     "put",
-    `${bucket}/${key}`,
+    key,
+    "--bucket-name",
+    bucket,
     "--file",
     file,
-    local ? "--local" : "--remote"
+    ...(local ? ["--local"] : [])
   ];
   console.log(`↑ ${key}${local ? " (local)" : ""}`);
   execFileSync("pnpm", args, { cwd: root, stdio: "inherit" });

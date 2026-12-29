@@ -275,7 +275,7 @@ no-op when the runtime has no native tracing capability.
 
 ## AI SDK tracing
 
-For Wrangler configuration, integration examples, and dashboard verification, see [Trace your first agent turn](./getting-started-with-tracing.md).
+For the `cloudflare.config.ts` settings, integration examples, and dashboard verification, see [Trace your first agent turn](./getting-started-with-tracing.md).
 
 `agents/observability/ai` records GenAI spans for the Vercel AI SDK and sends
 them through the `otlp` binding. It projects the current
@@ -403,8 +403,9 @@ settings, not span attributes.
 
 To list traces in the Agents dashboard and the agent traces API, enable agent
 tracing for your account in [Observability settings](https://dash.cloudflare.com?to=/:account/observability/settings).
-Configure the OTLP binding in Wrangler and pass it to your integration as the
-exporter. You do not need a per-Worker Agents setting.
+Declare the OTLP binding with `bindings.otlp()` in `cloudflare.config.ts` and
+pass it to your integration as the exporter. You do not need a per-Worker
+Agents setting.
 
 ### What an `AIChatAgent` trace shows
 

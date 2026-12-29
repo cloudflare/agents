@@ -6,6 +6,7 @@
  * for custom CompactFunction implementations.
  */
 
+import { sliceWellFormed } from "../chat/tool-output-truncation";
 import type { SessionMessage } from "./types";
 import { estimateMessageTokens } from "./tokens";
 
@@ -202,9 +203,13 @@ export function buildSummaryPrompt(
           };
           const parts = [`[Tool: ${tp.toolName ?? "unknown"}]`];
           if (tp.input)
-            parts.push(`Input: ${JSON.stringify(tp.input).slice(0, 500)}`);
+            parts.push(
+              `Input: ${sliceWellFormed(JSON.stringify(tp.input), 500)}`
+            );
           if (tp.output)
-            parts.push(`Output: ${JSON.stringify(tp.output).slice(0, 500)}`);
+            parts.push(
+              `Output: ${sliceWellFormed(JSON.stringify(tp.output), 500)}`
+            );
           return parts.join("\n");
         })
         .join("\n");

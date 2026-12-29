@@ -1,4 +1,7 @@
 {
   "extends": "agents/tsconfig",
-  "include": ["src/**/*.ts", "src/**/*.tsx", "env.d.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", ".cloudflare/types"],
+  "compilerOptions": {
+    "module": "esnext"
+  }
 }

@@ -8,29 +8,14 @@
  * tests don't exercise the facet recovery path under multi-pass churn.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  type Harness,
-  callAgentByPath,
-  killProcess,
-  killProcessOnPort,
-  sleep,
-  startWrangler,
-  waitForPortFree,
-  waitForReady
-} from "./recovery-helpers";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { callAgentByPath } from "./recovery-helpers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18824;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-facet-multipass");
-const harness: Harness = {
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  port: PORT,
-  persistDir: PERSIST_DIR
-};
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18824
+});
 
 const PARENT_NAME = "facet-multipass-e2e";
 const PARENT_PATH = `/agents/facet-recovery-parent/${PARENT_NAME}`;
@@ -45,41 +30,20 @@ type ChildScanStatus = {
 };
 
 async function getChildStatus(): Promise<ChildScanStatus> {
-  return (await callAgentByPath(harness, PARENT_PATH, "getChildScanStatus", [
+  return (await callAgentByPath(server, PARENT_PATH, "getChildScanStatus", [
     CHILD_NAME
   ])) as ChildScanStatus;
 }
 
 describe("facet multi-pass recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("recovers every facet-child fiber across multiple parent-driven passes", async () => {
-    wrangler = startWrangler(harness);
-    await waitForReady(harness);
+    await server.start();
 
-    await callAgentByPath(harness, PARENT_PATH, "startChildManyFibers", [
+    await callAgentByPath(server, PARENT_PATH, "startChildManyFibers", [
       CHILD_NAME,
       FIBER_COUNT,
       30
@@ -92,11 +56,7 @@ describe("facet multi-pass recovery e2e", () => {
 
     // SIGKILL the whole isolate (parent + facet) and restart against the same
     // persist dir. The parent alarm re-drives the child's recovery.
-    await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree(harness);
-    wrangler = startWrangler(harness);
-    await waitForReady(harness);
+    await server.restart();
 
     let sawDeadlineYield = false;
     let fullyRecovered = false;

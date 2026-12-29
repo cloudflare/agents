@@ -15,8 +15,7 @@ cd examples/think-chat-sdk
 npm start
 ```
 
-Set these environment variables in `.dev.vars` for local development, or with
-`wrangler secret put` before deploying:
+Set these environment variables in `.dev.vars`:
 
 ```bash
 TELEGRAM_BOT_TOKEN=123456:telegram-bot-token
@@ -24,9 +23,19 @@ TELEGRAM_BOT_USERNAME=your_bot_username
 TELEGRAM_WEBHOOK_SECRET_TOKEN=change-me-to-a-long-random-string
 ```
 
-The Vite config starts a Cloudflare tunnel automatically. If you are testing
-locally, open the `trycloudflare.com` URL printed in the terminal, then use the
-dashboard button or this command to register the Telegram webhook:
+### Receive Telegram messages
+
+Telegram delivers messages to a public HTTPS URL, so it can't reach `localhost`.
+Either [deploy](#deploy) the example, or open a temporary tunnel to your dev
+server: press `t`, then Enter, in the terminal where `npm start` is running. It
+prints a `trycloudflare.com` URL.
+
+While the tunnel is open, anyone with its URL can use the dashboard and read
+your checkout's source files through the dev server. Close it when you are done,
+with `t` and Enter again.
+
+Open the tunnel or deployed URL and use the dashboard button, or run this
+command, to register the Telegram webhook:
 
 ```bash
 curl -X POST https://<your-worker-or-tunnel>/setup/telegram-webhook
@@ -36,6 +45,21 @@ Telegram will then send updates to:
 
 ```text
 https://<your-worker-or-tunnel>/messengers/telegram/webhook
+```
+
+## Deploy
+
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass your `.dev.vars` file, from `examples/think-chat-sdk`:
+
+```bash
+npx cf deploy --secrets-file .dev.vars
+```
+
+Later deploys only need `npm run deploy`. To change a secret afterwards:
+
+```bash
+npx cf workers secrets update <NAME> --worker think-chat-sdk-example
 ```
 
 ## Key Pattern

@@ -26,6 +26,23 @@ npm install
 npm run start
 ```
 
+## Deploy
+
+The first deploy of a new Worker is refused unless it supplies the three VAPID
+secrets, so pass your `.env` file:
+
+```bash
+npx cf deploy --secrets-file .env
+```
+
+Later deploys only need `npm run deploy`. To change a secret afterwards:
+
+```bash
+npx cf workers secrets update VAPID_PUBLIC_KEY --worker push-notifications
+npx cf workers secrets update VAPID_PRIVATE_KEY --worker push-notifications
+npx cf workers secrets update VAPID_SUBJECT --worker push-notifications
+```
+
 ## Key SDK features used
 
 - **`this.schedule(delaySeconds, callback, payload)`** — fires reminders at the right time, even after restarts

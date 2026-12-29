@@ -196,6 +196,35 @@ describe.each([
       });
     });
 
+    it("gives both calls the link when one step-up starts while the other checks its own", async () => {
+      const agent = await newAgent();
+      const id = await connectAuthorized(agent, server, { scope: READ_SCOPE });
+
+      // The first call has its link and waits to hear whether it can still be
+      // redeemed. The second starts the step-up meanwhile, on a newer link.
+      await agent.holdStateCheck();
+      const waiting = agent.callServerTool(id, "write");
+      await eventually(async () => (await agent.stateChecksWaiting()) > 0);
+      const second = await agent.callServerTool(id, "write");
+      expect(second).toMatchObject({ authorizationRequired: true });
+      if (second.ok || !second.authUrl) throw new Error("expected a link");
+      await agent.releaseStateCheck();
+
+      expect(await waiting).toMatchObject({
+        authorizationRequired: true,
+        authUrl: second.authUrl
+      });
+      expect(await agent.server(id)).toMatchObject({
+        state: "authenticating",
+        auth_url: second.authUrl
+      });
+      await followCallback(server.authorize(second.authUrl));
+      await agent.settle();
+      expect(await agent.callServerTool(id, "write")).toMatchObject({
+        ok: true
+      });
+    });
+
     it("restores a pending authorization link after a wake while it can still be used", async () => {
       const before = await newAgent();
       const id = await connectAuthorized(before, server, { scope: READ_SCOPE });

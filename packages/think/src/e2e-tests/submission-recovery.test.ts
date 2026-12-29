@@ -3,7 +3,7 @@
  *
  * `_recoverSubmissionsOnStart` runs as part of the DO start sequence and
  * reconciles `running` submissions abandoned by an eviction. This test drives
- * the three recovery transitions inside a real `wrangler dev` runtime:
+ * the three recovery transitions inside a real `cf dev` runtime:
  *  1. messages NOT applied → re-enqueued as `pending`
  *  2. messages applied, turn NOT recoverable → `error`
  *  3. messages applied, chat turn recoverable → left running, continuation
@@ -14,109 +14,24 @@
  * mid-stream SIGKILL.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18811
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18811;
-const AGENT_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "think-submission-recovery-e2-e-agent";
-const PERSIST_DIR = path.join(
-  __dirname,
-  ".wrangler-think-submission-e2e-state"
-);
 
 type SubmissionView = { status: string; error: string | null } | null;
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 30, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
 
 async function callAgent(
   agentName: string,
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${agentName}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${agentName}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -183,37 +98,16 @@ async function pollUntil<T>(
 }
 
 describe("Think submission recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("runs a submission whose messages were never applied again", async () => {
     const agent = "submission-not-applied";
     const submissionId = "sub-not-applied";
     const requestId = "req-not-applied";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     // Seed a `running` submission with messages_applied_at NULL and a message id
     // absent from history (the messages-not-applied path).
@@ -224,7 +118,7 @@ describe("Think submission recovery e2e", () => {
     ]);
 
     // Restart: `_recoverSubmissionsOnStart` re-runs on the next DO start.
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     // The inbox runs it again as its next attempt, so the new isolate
     // reports it running.
@@ -241,8 +135,7 @@ describe("Think submission recovery e2e", () => {
     const submissionId = "sub-applied-error";
     const requestId = "req-applied-error";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     // Seed a `running` submission with messages applied but no recoverable fiber
     // or scheduled continuation for its request id.
@@ -252,7 +145,7 @@ describe("Think submission recovery e2e", () => {
       true
     ]);
 
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     const view = await pollUntil(
       "submission status (error)",
@@ -292,8 +185,7 @@ describe("Think submission recovery e2e", () => {
           submissionId,
           facet
         ]) as Promise<CutoverView>;
-      wrangler = startWrangler();
-      await waitForReady();
+      await server.start();
       await callAgent(agent, "startSubmissionAtCutover", [
         submissionId,
         mode,
@@ -311,7 +203,7 @@ describe("Think submission recovery e2e", () => {
       expect(before.events).toEqual([]);
       expect(before.assistantMessages).toBe(mode === "abort" ? 1 : 0);
 
-      wrangler = await restartWrangler(wrangler);
+      await server.restart();
       const after = await pollUntil(
         "recorded outcome delivered after restart",
         inspect,
@@ -336,8 +228,7 @@ describe("Think submission recovery e2e", () => {
     const agent = "submission-recoverable";
     const submissionId = "sub-recoverable";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await callAgent(agent, "startSubmission", [
       submissionId,
@@ -368,7 +259,7 @@ describe("Think submission recovery e2e", () => {
     );
 
     // Kill mid-stream and restart with the same persist dir.
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     // Recovery leaves the submission running; the scheduled continuation re-runs
     // the turn and drives the submission to `completed`.

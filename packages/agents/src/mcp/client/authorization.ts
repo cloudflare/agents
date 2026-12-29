@@ -364,27 +364,36 @@ export class AuthorizationController {
     };
     if (!canTakeOver() || !isUnauthorized(error)) return undefined;
 
-    // Only a link set while this request ran counts; an unchanged one is
-    // left over from an earlier flow. A changed one may still belong to a
-    // flow another request started and the user already completed, so its
-    // state must also be redeemable.
     const provider = conn.options.transport.authProvider;
-    const authUrl = provider?.authUrl;
-    if (!provider || !authUrl || authUrl === authUrlBefore) return undefined;
-    const stateBefore = conn.connectionState;
-    if (!(await isLive(serverId, authUrl, provider))) return undefined;
-    // With a grant still stored, this asks for more than it holds (a scope
-    // step-up), and the session keeps working while the user decides. With
-    // none (the refresh was refused and the tokens dropped), nothing works
-    // until the user signs in again: wait for that, as a connect does.
-    const stepUp = await holdsGrant(provider);
-    // Nothing may have moved while the check ran.
-    if (
-      !canTakeOver() ||
-      conn.connectionState !== stateBefore ||
-      provider.authUrl !== authUrl
-    ) {
-      return undefined;
+    if (!provider) return undefined;
+    let stateBefore: MCPConnectionState;
+    let stepUp: boolean;
+    while (true) {
+      // Only a link set while this request ran counts; an unchanged one is
+      // left over from an earlier flow. A changed one may still belong to a
+      // flow another request started and the user already completed, so its
+      // state must also be redeemable.
+      const authUrl = provider.authUrl;
+      if (!authUrl || authUrl === authUrlBefore) return undefined;
+      stateBefore = conn.connectionState;
+      const live = await isLive(serverId, authUrl, provider);
+      // With a grant still stored, this asks for more than it holds (a scope
+      // step-up), and the session keeps working while the user decides. With
+      // none (the refresh was refused and the tokens dropped), nothing works
+      // until the user signs in again: wait for that, as a connect does.
+      stepUp = live && (await holdsGrant(provider));
+      if (!canTakeOver()) return undefined;
+      // Another request that needs the user too replaced the link or started
+      // waiting on it while the checks ran: check what is there now, so this
+      // request also answers with the link the server waits on.
+      if (
+        conn.connectionState !== stateBefore ||
+        provider.authUrl !== authUrl
+      ) {
+        continue;
+      }
+      if (!live) return undefined;
+      break;
     }
 
     const auth = this.enterAuthenticating(serverId, conn, { stepUp });

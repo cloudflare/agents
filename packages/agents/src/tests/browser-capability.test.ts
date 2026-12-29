@@ -535,6 +535,13 @@ describe("browserTool over a Browser", () => {
       const long = await run(`async () => { console.log("x".repeat(5000)); }`);
       expect((long as { logs?: string[] }).logs?.[0]).toHaveLength(2001);
 
+      // The cut doesn't leave half of a surrogate pair.
+      const emoji = await run(
+        `async () => { console.log("a" + "\\u{1F600}".repeat(1500)); }`
+      );
+      const emojiLine = (emoji as { logs?: string[] }).logs?.[0] ?? "";
+      expect(emojiLine).toBe("a" + "\u{1F600}".repeat(999) + "…");
+
       // A CDP failure is an error the code can catch.
       const caught = await run(`async () => {
         try {

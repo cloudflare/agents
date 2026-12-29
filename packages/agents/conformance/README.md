@@ -2,7 +2,7 @@
 
 Runs the exact-pinned MCP referee,
 `@modelcontextprotocol/conformance@0.2.0-alpha.12`, against Agents inside
-workerd via `wrangler dev`.
+workerd via `cf dev` (the Worker is in `fixtures/conformance`).
 
 `conformance/run-suite.mjs` delegates each scenario to the official CLI. It
 adds only the behavior the alpha referee does not provide reliably in suite
@@ -77,13 +77,13 @@ bash conformance/run.sh server-handler --scenario server-stateless
 ```
 
 The runner refuses occupied Worker and inspector ports and tears down the
-complete Wrangler/workerd process tree on exit.
+complete cf/Wrangler/workerd process tree on exit.
 
 ## Vendored server fixture
 
 The stateless server fixture is a workerd adaptation of the exact upstream SDK
 v2 conformance fixture. Its source commit and adaptation boundary are recorded
-in [`vendor/README.md`](./vendor/README.md). The SDK does not publish the fixture
+in [`vendor/README.md`](../fixtures/conformance/vendor/README.md). The SDK does not publish the fixture
 as an importable module, and its upstream entrypoint depends on Node and
 Express, so the local adaptation is required to exercise the server inside
 workerd.

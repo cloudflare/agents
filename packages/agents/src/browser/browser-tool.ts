@@ -21,7 +21,7 @@ export interface BrowserToolOptions {
    * Worker Loader binding the model's code runs in. Each run gets a fresh
    * Dynamic Worker with no network access.
    *
-   * Requires `"worker_loaders": [{ "binding": "LOADER" }]` in wrangler.jsonc.
+   * Requires `LOADER: bindings.workerLoader()` in cloudflare.config.ts.
    */
   loader: WorkerLoader;
 

@@ -10,7 +10,7 @@ import { Agent, callable, routeAgentRequest } from "agents";
  * supervisor can abort a misbehaving gadget, swap in a new code
  * version over the SAME storage, and delete a gadget's storage — none
  * of which a plain Durable Object namespace can offer, and none of
- * which is possible at all for code that has no wrangler binding.
+ * which is possible at all for code that has no config binding.
  *
  * For statically-known Agent child classes, the same supervision is
  * available through `this.dynamicAgents` (see `examples/agents-as-tools`).

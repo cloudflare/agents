@@ -512,15 +512,15 @@ export class NotificationAgent extends Agent<Env> {
 ## Security Best Practices
 
 1. **Always verify signatures** - Never trust unverified webhooks
-2. **Use environment secrets** - Store secrets with `wrangler secret put`, not in code
+2. **Use environment secrets** - Declare secrets with `bindings.secret()` and set them with `cf workers secrets update`, not in code
 3. **Respond quickly** - Return 200/202 within seconds to avoid retries
 4. **Validate payloads** - Check required fields before processing
 5. **Log rejections** - Track invalid signatures for security monitoring
 6. **Use HTTPS** - Webhook URLs should always use TLS
 
 ```typescript
-// Store secrets securely
-// wrangler secret put GITHUB_WEBHOOK_SECRET
+// Store secrets securely: GITHUB_WEBHOOK_SECRET: bindings.secret() in cloudflare.config.ts, then
+// cf workers secrets update GITHUB_WEBHOOK_SECRET --worker <WORKER_NAME>
 
 // Access in agent
 const secret = this.env.GITHUB_WEBHOOK_SECRET;

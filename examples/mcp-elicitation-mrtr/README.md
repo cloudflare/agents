@@ -1,6 +1,6 @@
 # Stateless Elicitation
 
-A Stateless MCP server demonstrating Stateless Elicitation through multi-round-trip requests (MRTR). The MCP endpoint is `/mcp` (for example, `http://localhost:8787/mcp` under `wrangler dev`).
+A Stateless MCP server demonstrating Stateless Elicitation through multi-round-trip requests (MRTR). The MCP endpoint is `/mcp` (for example, `http://localhost:8787/mcp` under `cf dev`).
 
 The `increase-counter` tool is write-once and stateless. One tool call progresses through two input rounds:
 
@@ -9,8 +9,6 @@ The `increase-counter` tool is write-once and stateless. One tool call progresse
 3. The client retries with the confirmation and latest `requestState`. The server verifies and reads that state before returning the ordinary final tool result.
 
 Each retry carries only that round's input responses. The signed `requestState` carries trusted intermediate data between fresh Worker requests. The tool does not suspend a Worker, store a pending Promise, or share a server instance between requests.
-
-For existing Legacy deployments that require pushed `elicitation/create`, Durable Object session state, and SSE replay, see the [`mcp-elicitation`](../mcp-elicitation/) **Legacy Elicitation** example.
 
 ## Run
 
@@ -22,8 +20,6 @@ pnpm install
 pnpm run dev
 ```
 
-Before deploying, store a production secret with `wrangler secret put MRTR_REQUEST_STATE_KEY`. Do not reuse the local example value.
-
 Connect a Stateless MCP client to `http://localhost:8787/mcp`, then call:
 
 ```json
@@ -31,6 +27,23 @@ Connect a Stateless MCP client to `http://localhost:8787/mcp`, then call:
   "name": "increase-counter",
   "arguments": { "current": 10 }
 }
+```
+
+## Deploy
+
+The deployed Worker needs its own signing secret; do not reuse the local example
+value. A new Worker does not exist yet to set a secret on, so supply it with the
+first deploy from a separate file:
+
+```sh
+printf 'MRTR_REQUEST_STATE_KEY=%s\n' "$(openssl rand -hex 32)" > .env.production.local
+npx cf deploy --secrets-file .env.production.local
+```
+
+To change the secret afterwards:
+
+```sh
+npx cf workers secrets update MRTR_REQUEST_STATE_KEY --worker mcp-elicitation-mrtr-demo
 ```
 
 ## Key pattern

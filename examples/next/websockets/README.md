@@ -87,9 +87,9 @@ pnpm run start
 Open the page with `?room=lobby&nick=alice`. Over HTTP:
 
 ```sh
-curl http://localhost:8787/agents/room-object/lobby/history
-curl 'http://localhost:8787/agents/room-object/lobby/members?nick=alice@websocket'
-curl -X POST http://localhost:8787/agents/room-object/lobby/say \
+curl http://localhost:5173/agents/room-object/lobby/history
+curl 'http://localhost:5173/agents/room-object/lobby/members?nick=alice@websocket'
+curl -X POST http://localhost:5173/agents/room-object/lobby/say \
   -H "content-type: application/json" -d '{"text": "deploy finished", "nick": "ci"}'
 ```
 

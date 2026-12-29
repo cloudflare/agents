@@ -584,14 +584,15 @@ function App() {
 
                 <div className="space-y-3 text-sm text-kumo-subtle">
                   <p>
-                    Configure <code>EMAIL_FROM</code> in `wrangler.jsonc` to a
-                    verified sender address. The example uses that same address
-                    as the routed mailbox.
+                    Configure <code>EMAIL_FROM</code> in `cloudflare.config.ts`
+                    to a verified sender address. The example uses that same
+                    address as the routed mailbox.
                   </p>
                   <p>
-                    Optional: add <code>EMAIL_SECRET</code> with `wrangler
-                    secret put EMAIL_SECRET` if you want `replyToEmail()` to
-                    sign follow-up replies.
+                    Set <code>EMAIL_SECRET</code> so `replyToEmail()` can sign
+                    follow-up replies. Deploy first with{" "}
+                    <code>cf deploy --secrets-file .env</code>, and change it
+                    later with <code>cf workers secrets update</code>.
                   </p>
                   <p>
                     When you deploy the Worker, route{" "}

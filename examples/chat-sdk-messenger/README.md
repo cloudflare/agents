@@ -45,18 +45,26 @@ TELEGRAM_WEBHOOK_SECRET_TOKEN=generate-a-random-secret
 TELEGRAM_BOT_USERNAME=your_bot_username
 ```
 
-Start the local Vite/Workers dev server. This starts a Quick Tunnel by default
-so Telegram can reach your local webhook:
+Start the local Vite/Workers dev server and open the URL it prints:
 
 ```bash
 npm start
 ```
 
-The Vite plugin will print a public `trycloudflare.com` hostname. Open that
-HTTPS hostname in your browser and click **Set webhook here** in the setup
-panel. The button is disabled on `http://localhost` because Telegram requires an
-HTTPS webhook URL. It checks Telegram's current webhook URL and only calls
-`setWebhook` when it needs to point at this tunnel.
+### Receive Telegram messages
+
+Telegram delivers messages to a public HTTPS URL, so it can't reach `localhost`.
+Either [deploy](#deploy) the example, or open a temporary tunnel to your dev
+server: press `t`, then Enter, in the terminal where `npm start` is running.
+
+While the tunnel is open, anyone with its URL can use the dashboard and read
+your checkout's source files through the dev server. Close it when you are done,
+with `t` and Enter again.
+
+Open the `trycloudflare.com` URL it prints in your browser and click **Set
+webhook here** in the setup panel. The button is disabled on `http://localhost`.
+It checks Telegram's current webhook URL and only calls `setWebhook` when it
+needs to point at this URL.
 
 You can still set the webhook manually with:
 
@@ -78,23 +86,24 @@ reply. In groups, mention the bot to subscribe the thread; after that, mention
 the bot again or send `/ask ...` for AI, `/menu` for demos, or `/reset` to clear
 that thread's AI history.
 
-This example also uses Workers AI. With the `remote` binding in
-`wrangler.jsonc`, local AI calls run against your Cloudflare account.
+This example also uses Workers AI. With the remote binding in
+`cloudflare.config.ts`, local AI calls run against your Cloudflare account.
 
 ## Deploy
 
-Store secrets:
+The first deploy of a new Worker is refused unless it supplies the secrets, so
+pass the `.env` file you filled in above:
 
 ```bash
-wrangler secret put TELEGRAM_BOT_TOKEN
-wrangler secret put TELEGRAM_WEBHOOK_SECRET_TOKEN
-wrangler secret put TELEGRAM_BOT_USERNAME
+npx cf deploy --secrets-file .env
 ```
 
-Deploy:
+Later deploys only need `npm run deploy`. To change a secret afterwards:
 
 ```bash
-npm run deploy
+npx cf workers secrets update TELEGRAM_BOT_TOKEN --worker chat-sdk-messenger
+npx cf workers secrets update TELEGRAM_WEBHOOK_SECRET_TOKEN --worker chat-sdk-messenger
+npx cf workers secrets update TELEGRAM_BOT_USERNAME --worker chat-sdk-messenger
 ```
 
 Open the deployed Worker root URL to inspect the admin dashboard, then click
@@ -395,8 +404,8 @@ ChatIngressAgent:tenant-b
 
 ## Caveats
 
-- Telegram webhook URLs must be public. Quick Tunnel URLs are ephemeral, so click
-  **Set webhook here** again whenever your tunnel URL changes.
+- Telegram webhook URLs must be public. A tunnel gets a new URL each time you
+  open it, so click **Set webhook here** again from the new one.
 - `TELEGRAM_WEBHOOK_SECRET_TOKEN` is required so Telegram signs webhook
   requests.
 - Telegram callback data is limited to 64 bytes. Keep button action IDs short.

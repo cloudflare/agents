@@ -14,21 +14,15 @@
  * deployed checks, not here: CI holds no provider key.
  */
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18799
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18799;
-const BASE_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "test-structured-agent";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-structured-state");
 
 type StructuredResult = {
   status: string;
@@ -46,60 +40,6 @@ const TOOL_PROMPT =
   '"banana". Then use the read tool to read /secret.txt and return its exact ' +
   "contents in the `word` field.";
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const args = [
-    "wrangler",
-    "dev",
-    "--config",
-    configPath,
-    "--port",
-    String(PORT),
-    "--persist-to",
-    PERSIST_DIR,
-    "--inspector-port",
-    "0"
-  ];
-
-  const child = spawn("npx", args, {
-    cwd: __dirname,
-    stdio: ["pipe", "pipe", "pipe"],
-    // A process-group leader, so killProcess() can take down wrangler and
-    // every workerd it spawns in one signal.
-    detached: true,
-    env: { ...process.env, NODE_ENV: "test" }
-  });
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${BASE_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // not ready yet
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Wrangler did not start within ${maxAttempts * delayMs}ms`);
-}
-
 /** Call a @callable method on the agent via WebSocket RPC. */
 async function callAgent(
   room: string,
@@ -107,7 +47,7 @@ async function callAgent(
   args: unknown[] = [],
   timeoutMs = 110_000
 ): Promise<unknown> {
-  const url = `${BASE_URL}/agents/${AGENT_SLUG}/${room}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${room}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -155,27 +95,12 @@ async function runStructuredPrompt(
 }
 
 describe("think e2e — step.prompt structured output (#1685)", () => {
-  let wrangler: ChildProcess | null = null;
-
   beforeAll(async () => {
-    killProcessOnPort(PORT);
-    wrangler = startWrangler();
-    await waitForReady();
-    console.log("[test] Wrangler is ready");
+    await server.clean();
+    await server.start();
   });
 
-  afterAll(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterAll(() => server.clean());
 
   it("step.prompt returns a schema-shaped object", async () => {
     const result = await runStructuredPrompt();

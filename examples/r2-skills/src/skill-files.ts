@@ -6,7 +6,7 @@
  * Agent Skills layout (https://agentskills.io/specification):
  * `<skill-name>/SKILL.md` plus optional `scripts/`, `references/`, and
  * `assets/` files. In production, upload skills with
- * `wrangler r2 object put` or your own pipeline instead.
+ * `cf r2 objects put` or your own pipeline instead.
  *
  * TODO: Replace this with Computer's loader for seeding skills once
  * `@cloudflare/computer` ships one.

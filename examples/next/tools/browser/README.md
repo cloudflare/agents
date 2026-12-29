@@ -40,7 +40,7 @@ pnpm run start
 
 You need Docker running: the workspace container builds from the
 `Dockerfile`. The `AI` and `BROWSER` bindings are remote and may incur
-usage. No API keys. If your Wrangler login has more than one account, set
+usage. No API keys. If your `cf` login has more than one account, set
 `CLOUDFLARE_ACCOUNT_ID`.
 
 Internal hostnames only work deployed. Locally the browser starts without

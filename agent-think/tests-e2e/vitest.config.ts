@@ -2,7 +2,7 @@ import path from "node:path";
 import { defineConfig } from "vitest/config";
 
 /**
- * E2E vitest config. Runs against a live `wrangler dev --local` process
+ * E2E vitest config. Runs against a live dev server
  * (started by `./setup.ts`), not inside the pool-workers Miniflare
  * runtime. Tests issue real HTTP requests over the network and drive a real
  * docker container + Workspace.

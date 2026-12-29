@@ -300,14 +300,12 @@ export function AdvancedMcpDemo() {
             </div>
             <div className="space-y-2">
               {[
-                ["RPC transport", "examples/mcp-rpc-transport"],
                 ["Stateless Elicitation", "examples/mcp-elicitation-mrtr"],
-                ["Legacy Elicitation", "examples/mcp-elicitation"],
                 ["OAuth server", "examples/mcp-worker-authenticated"],
                 ["Codemode MCP", "examples/codemode-mcp"],
                 ["OpenAPI MCP", "examples/codemode-mcp-openapi"],
                 ["x402 MCP", "examples/x402-mcp"],
-                ["WebMCP", "examples/webmcp"]
+                ["WebMCP", "examples/webmcp-react"]
               ].map(([label, path]) => (
                 <div
                   key={path}

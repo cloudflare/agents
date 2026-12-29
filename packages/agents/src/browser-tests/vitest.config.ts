@@ -6,7 +6,7 @@ export default defineConfig({
     name: "browser",
     // No retries: a failure is a bug in the product or the test.
     retry: 0,
-    // Stop after the first failure. This suite spawns a real `wrangler dev` +
+    // Stop after the first failure. This suite spawns a real `cf dev` +
     // local Browser Rendering simulator; if the environment degrades (e.g. a
     // corrupted Chrome download), bailing turns what was a silent run to the
     // CI job's 30-minute cancel into a fast, reported failure instead of

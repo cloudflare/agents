@@ -62,8 +62,8 @@ export class Sandbox extends withWorkspaceContainer(SandboxBase) {
     super(ctx, env);
     if (!ctx.container) {
       throw new Error(
-        "Sandbox DO is not container-enabled. Check wrangler.jsonc " +
-          "for a `containers` entry whose class_name is `Sandbox`."
+        "Sandbox DO is not container-enabled. Check that " +
+          "`Sandbox` has a `container` in cloudflare.config.ts."
       );
     }
     // Reconcile stale post-deploy containers eagerly, in

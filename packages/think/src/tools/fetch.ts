@@ -2,6 +2,7 @@ import type { JSONValue, ToolSet } from "ai";
 import { tool } from "ai";
 import { isPrivateOrLocalHost } from "agents/webfetch";
 import { z } from "zod";
+import { sliceWellFormed } from "../slice-well-formed";
 import { WorkspaceFiles, type ThinkWorkspace } from "../workspace-files";
 
 // ── Public types ──────────────────────────────────────────────────
@@ -970,7 +971,7 @@ function truncateText(
 ): { value: string; truncated: boolean } {
   if (value.length <= maxChars) return { value, truncated: false };
   return {
-    value: `${value.slice(0, maxChars)}\n... (truncated ${value.length - maxChars} chars)`,
+    value: `${sliceWellFormed(value, maxChars)}\n... (truncated ${value.length - maxChars} chars)`,
     truncated: true
   };
 }

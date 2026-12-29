@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 // network — so they're safe and quick here. Anything that would submit a Think
 // turn (which needs the "container" backend that miniflare can't boot) is left
 // to the e2e suite. SELF drives the real worker exactly as deployed, with the
-// real bindings from wrangler.jsonc.
+// real bindings from cloudflare.config.ts.
 describe("agent-think HTTP surface", () => {
   it("GET / serves the command-center SPA (assets layer)", async () => {
     // The root is the command center: `/` is not in run_worker_first, so the

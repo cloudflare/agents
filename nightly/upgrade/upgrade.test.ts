@@ -12,10 +12,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UIMessage } from "ai";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { deploy, remove, workerName } from "../shared/deploy";
+import { deploy, fixture, remove, workerName } from "../shared/deploy";
+import { installedTools } from "../shared/release";
 import { MT, Tab, ctl, rid, sleep, user, type Cls } from "../shared/probe";
 
-const DIR = import.meta.dirname;
+const DIR = fixture("upgrade");
 const NAME = workerName("upgrade");
 const KEY = crypto.randomUUID();
 const RELEASE = ["agents", "@cloudflare/ai-chat", "@cloudflare/think"];
@@ -133,7 +134,8 @@ function releaseBuild(): { dir: string; versions: Record<string, string> } {
         zod: "^4.0.0",
         // agents' skills runner imports this optional peer, so a Think app bundles it.
         "just-bash": "^3.0.0"
-      }
+      },
+      devDependencies: installedTools(DIR)
     })
   );
   execFileSync(
@@ -141,11 +143,9 @@ function releaseBuild(): { dir: string; versions: Record<string, string> } {
     ["install", "--no-audit", "--no-fund", "--loglevel=error"],
     { cwd: dir, stdio: "ignore" }
   );
-  copyFileSync(path.join(DIR, "worker.ts"), path.join(dir, "worker.ts"));
-  copyFileSync(
-    path.join(DIR, "wrangler.jsonc"),
-    path.join(dir, "wrangler.jsonc")
-  );
+  for (const f of ["worker.ts", "cloudflare.config.ts"]) {
+    copyFileSync(path.join(DIR, f), path.join(dir, f));
+  }
   return { dir, versions };
 }
 
@@ -157,11 +157,11 @@ beforeAll(async () => {
   releaseDir = release.dir;
   console.log("release", release.versions);
   const url = await deploy({
-    config: path.join(release.dir, "wrangler.jsonc"),
-    cwd: release.dir,
+    dir: release.dir,
     name: NAME,
     key: KEY,
     build: "release",
+    resetBusyObjects: true,
     sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
   });
   process.env.PROBE_URL = url;
@@ -193,29 +193,34 @@ beforeAll(async () => {
     );
     tab.close();
   }
-  // Five requests sent at once: the first runs, four wait in the release's
-  // queue, which it keeps in memory (F33). The release's model holds before
-  // the first reply's first chunk, so the deploy cuts that turn off with
-  // none of its reply stored: the state a turn's recovery answers from the
-  // latest question.
+  // Five requests sent at once: the first runs, four wait. The release's model
+  // holds before the first reply's first chunk, so the deploy cuts that turn
+  // off with none of its reply stored. A waiting question is stored in the
+  // chat only when its turn starts; until then the release names it in the
+  // list it sends other tabs.
   for (const cls of QUEUED) {
     await ctl(cls, "queued", "probePace", {
       tokens: 20,
       delayMs: 100,
       holdOn: "release"
     });
+    const watcher = await open(cls, "queued");
     const tab = await open(cls, "queued");
     for (const q of QUESTIONS) tab.request(rid("req"), [user(q)]);
+    await watcher.waitFor(
+      (f) => f.queuedMessageIds?.length === QUESTIONS.length - 1,
+      30_000,
+      `${cls}: four questions waiting behind the first`
+    );
     await until(
       cls,
       "queued",
-      (p) =>
-        runsOf(p, "call").length === 1 &&
-        p.messages.filter((m) => m.role === "user").length === QUESTIONS.length,
-      "five questions stored and the first turn calling the model",
+      (p) => runsOf(p, "call").length === 1,
+      "the first turn calling the model",
       30_000
     );
     tab.close();
+    watcher.close();
   }
   await ctl("think", "submits", "probePace", { tokens: 30, delayMs: 500 });
   for (const n of [1, 2, 3])
@@ -232,11 +237,11 @@ beforeAll(async () => {
 
   // This repository's build over it, mid-turn.
   await deploy({
-    config: path.join(DIR, "wrangler.jsonc"),
-    cwd: DIR,
+    dir: DIR,
     name: NAME,
     key: KEY,
     build: "main",
+    resetBusyObjects: true,
     sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
   });
 }, 900_000);
@@ -318,34 +323,34 @@ describe("an upgrade from the latest release, mid-turn", () => {
   }
 
   for (const cls of QUEUED) {
-    it(`${cls}: requests queued behind the turn the deploy cut off are answered (F33)`, async () => {
-      // Every question is kept, in the order it was sent, and the chat ends
-      // on a reply with no question after it. The release answers the latest
-      // question when it resets in this state, so one reply may answer the
-      // questions the release's in-memory queue held.
-      const answered = (p: Probe) =>
-        p.messages.filter((m) => m.role === "user").length ===
-          QUESTIONS.length &&
-        p.messages.at(-1)?.role === "assistant" &&
-        text(p.messages.at(-1) as UIMessage).includes("w1 ");
+    it(`${cls}: requests queued behind the turn the deploy cut off are each answered, in order`, async () => {
       await until(
         cls,
         "queued",
-        answered,
-        "a reply after every question",
+        (p) => roles(p) === "ua".repeat(QUESTIONS.length),
+        "a reply to every question",
         240_000
       );
       const p = await quiet(cls, "queued");
+      const breakdown = JSON.stringify(summary(p));
+      expect(roles(p), breakdown).toBe("ua".repeat(QUESTIONS.length));
       expect(
         p.messages.filter((m) => m.role === "user").map(text),
-        JSON.stringify(summary(p))
+        breakdown
       ).toEqual(QUESTIONS);
-      expect(answered(p), JSON.stringify(summary(p))).toBe(true);
-      // The new build answered: the release's queue did not survive it.
+      for (const reply of p.messages.filter((m) => m.role === "assistant")) {
+        expect(text(reply), breakdown).toContain("w20 ");
+      }
+      // The release only called the model for the first question; the new build
+      // answered them all.
+      const turns = runsOf(p, "turn").map((r) => r.id);
       expect(
-        runsOf(p, "call").map((r) => r.id),
-        JSON.stringify(summary(p))
-      ).toContain("main");
+        turns.filter((id) => id.startsWith("release|")),
+        breakdown
+      ).toEqual(["release|alpha"]);
+      expect(turns, breakdown).toEqual(
+        expect.arrayContaining(QUESTIONS.map((q) => `main|${q}`))
+      );
     });
   }
 

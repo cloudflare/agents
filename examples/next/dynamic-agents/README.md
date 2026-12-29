@@ -5,7 +5,7 @@ supervisor, with durable storage the supervisor controls.
 
 A `Supervisor` agent stores user-submitted JavaScript defining a
 Durable Object class (`Sandbox`). Each "gadget" runs as a **facet** of
-the supervisor: its own isolate, its own SQLite database, no wrangler
+the supervisor: its own isolate, its own SQLite database, no config
 binding anywhere — the class comes from Worker Loader at runtime.
 
 ```

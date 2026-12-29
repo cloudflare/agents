@@ -580,6 +580,6 @@ For migration only, the lifecycle can read an existing `__ps_name` record
 written by an older PartyServer release. It never writes that key. Deprecated
 name headers and bootstrap methods are not supported.
 
-If a name cannot be resolved, the error covers named addressing, updating local
-Wrangler/workerd and the compatibility date, unsupported raw IDs and oversized
+If a name cannot be resolved, the error covers named addressing, updating the
+local dev server (the Cloudflare Vite plugin or Wrangler) and the compatibility date, unsupported raw IDs and oversized
 names, and rescheduling alarms created before 2026-03-15.

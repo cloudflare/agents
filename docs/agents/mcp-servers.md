@@ -50,18 +50,23 @@ export default {
 
 The server is served at `/mcp` by default. `agents/mcp/server` uses `AsyncLocalStorage`, so enable `nodejs_compat`:
 
-```jsonc
-{
-  "name": "hello-mcp",
-  "main": "src/index.ts",
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"]
-}
+```typescript
+// cloudflare.config.ts
+import { defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    name: "hello-mcp",
+    entrypoint: "src/index.ts",
+    compatibilityDate: "2026-06-11",
+    compatibilityFlags: ["nodejs_compat"]
+  }
+});
 ```
 
 `createMcpHandler` takes a factory, not a server instance, so concurrent requests never share one `McpServer`. Create the handler once at module scope and call it for each request.
 
-Deploy the Worker and connect any MCP client to `https://<your-worker>.workers.dev/mcp`, or run `wrangler dev` and point the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) at `http://localhost:8787/mcp`.
+Deploy the Worker and connect any MCP client to `https://<your-worker>.workers.dev/mcp`, or run `cf dev` and point the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) at `http://localhost:8787/mcp`.
 
 ## Keep state in bindings
 
@@ -113,7 +118,7 @@ server.registerTool(
 );
 ```
 
-Bind `Notes` as a Durable Object in `wrangler.jsonc` and export the class from your Worker. `getMcpAuthContext()` is covered in [Authentication](#authentication).
+Bind `Notes` as a Durable Object in `cloudflare.config.ts` (an `exports.durableObject({ storage: "sqlite" })` entry and a `bindings.durableObject()` binding) and export the class from your Worker. `getMcpAuthContext()` is covered in [Authentication](#authentication).
 
 ## Handler options
 
@@ -202,7 +207,7 @@ export default new OAuthProvider({
 
 `getMcpAuthContext().props` returns the `props` you passed to `completeAuthorization()` in your auth flow. Tool callbacks also receive the standard SDK v2 `AuthInfo` at `context.http.authInfo`. `authInfo` is set only when the token has a client ID and `props` is a plain object. Tokens from `resolveExternalToken` have no client ID, so for those only `getMcpAuthContext().props` is available. Do not log or return `context.http.authInfo.token` or `authInfo.extra.props`.
 
-Set `MCP_RESOURCE` in `wrangler.jsonc` to the URL clients connect to: Workers OAuth Provider 1.x binds every token to it. The OAuth flow also needs a KV namespace bound as `OAUTH_KV`. For a complete server with a login page, see [`examples/mcp-worker-authenticated`](https://github.com/cloudflare/agents/tree/main/examples/mcp-worker-authenticated). For the consent page and signing in through a third-party provider, see [Securing MCP Servers](./securing-mcp-servers.md).
+Set `MCP_RESOURCE` with `bindings.text()` in `cloudflare.config.ts` to the URL clients connect to: Workers OAuth Provider 1.x binds every token to it. The OAuth flow also needs a KV namespace bound as `OAUTH_KV`. For a complete server with a login page, see [`examples/mcp-worker-authenticated`](https://github.com/cloudflare/agents/tree/main/examples/mcp-worker-authenticated). For the consent page and signing in through a third-party provider, see [Securing MCP Servers](./securing-mcp-servers.md).
 
 ## Elicitation
 
@@ -279,7 +284,7 @@ If the handler lifecycle does not fit, use the SDK's `WebStandardStreamableHTTPS
 `McpAgent` is deprecated, but existing servers keep working. It is built on MCP SDK v1, which is an optional peer dependency of `agents`, so your package manager no longer installs it for you. Add the exact version your Agents release expects before you upgrade:
 
 ```sh
-pnpm add agents @modelcontextprotocol/sdk@1.32.2 zod
+pnpm add agents @modelcontextprotocol/sdk@1.32.3 zod
 ```
 
 Keep importing `McpServer` from `@modelcontextprotocol/sdk/server/mcp.js` in an `McpAgent`. An SDK v2 server from `@modelcontextprotocol/server` cannot run inside `McpAgent`. The same applies to `WorkerTransport` and `createLegacyMcpHandler` from `agents/mcp`.

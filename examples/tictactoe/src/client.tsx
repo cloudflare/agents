@@ -31,7 +31,6 @@ function App() {
 
   const agent = useAgent<TicTacToeState>({
     agent: "tic-tac-toe",
-    prefix: "some/prefix",
     // Count each finished game as its final state arrives from the server
     onStateUpdate: (next) => {
       if (!isGameOver(next)) return;
@@ -59,9 +58,15 @@ function App() {
 
   const handleCellClick = useCallback(
     async (row: number, col: number) => {
-      if (state.board[row][col] !== null || state.winner) return;
+      if (
+        state.board[row][col] !== null ||
+        state.winner ||
+        state.currentPlayer !== "X"
+      ) {
+        return;
+      }
       try {
-        await agent.call("makeMove", [[row, col], state.currentPlayer]);
+        await agent.call("makeMove", [row, col]);
       } catch (error) {
         console.error("Error making move:", error);
       }

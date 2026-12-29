@@ -133,7 +133,7 @@ function App() {
   }
 
   const activeGameName = gameId ?? "__lobby__";
-  const host = window.HOST ?? "http://localhost:5174/";
+  const host = window.HOST ?? window.location.origin;
 
   const { stub } = useAgent<ServerState>({
     host,

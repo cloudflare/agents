@@ -41,7 +41,7 @@ pnpm run start
 ```
 
 The example uses the remote Workers AI binding and may incur Workers AI
-usage. It needs no API key. If your Wrangler login has access to more than
+usage. It needs no API key. If your `cf` login has access to more than
 one account, set `CLOUDFLARE_ACCOUNT_ID` when starting.
 
 Each session is its own Durable Object with its own workspace. pi fixes a
@@ -214,10 +214,10 @@ files, so cloning works while the module itself has no network.
 ## Package sources
 
 Pi comes from npm: `@earendil-works/pi-durable`, `pi-ai`, `pi-schema`,
-`chord` and `pi-telemetry` at `~1.11.0`. Pi is MIT licensed; see
+`chord` and `pi-telemetry` at `~1.12.0`. Pi is MIT licensed; see
 [`licenses/mit-earendil-pi.txt`](./licenses/mit-earendil-pi.txt).
 
-`@cloudflare/computer` comes from npm at `^0.10.0`, the version Think requires.
+`@cloudflare/computer` comes from npm at `^0.11.0`. Think accepts 0.10 and 0.11.
 It includes the `codemode:git` module that `exec` uses for git (added in 0.5
 as `ws:git`, renamed in 0.9).
 

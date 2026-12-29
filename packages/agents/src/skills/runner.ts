@@ -209,13 +209,16 @@ function mountedFiles(request: SkillScriptRequest): Record<
   return files;
 }
 
+/** Where a Bash skill script finds its own source: the value of its `$0`. */
+const BASH_SCRIPT_PATH = "/skill-script.sh";
+
 function bashFiles(
   request: SkillScriptRequest
 ): Record<string, string | Uint8Array> {
   const files: Record<string, string | Uint8Array> = {
     "/input.json": JSON.stringify(request.input),
     "/context.json": JSON.stringify(skillScriptContext(request)),
-    "/skill-script.sh": request.source,
+    [BASH_SCRIPT_PATH]: request.source,
     "/skill/SKILL.md": formatSkill(request.skill),
     [`/skill/${request.path}`]: request.source
   };
@@ -981,7 +984,17 @@ async function runBashScript(
       defenseInDepth: true,
       network: options.network ? {} : undefined
     });
-    const result = await bash.exec("bash /skill-script.sh", {
+    // Run the source directly, not as `bash <file>`. When its own `bash`
+    // command finishes, just-bash 3.6.5 replaces paths such as /workspace in
+    // stderr and then fails the run with "invalid stderr accounting".
+    // From 3.2.0 it also fails non-ASCII input that the script `read`s.
+    // Don't set `rawScript`: without it, just-bash trims what `bash <file>`
+    // trims from the start of lines, such as a byte order mark (BOM).
+    const result = await bash.exec(request.source, {
+      // Sets `$0`, so a script can read its own source. just-bash's own `bash`
+      // command sets it this way, but just-bash doesn't document it. If it
+      // stops working, `$0` falls back to "bash".
+      env: { "0": BASH_SCRIPT_PATH },
       signal: controller.signal,
       stdin: JSON.stringify(request.input)
     });

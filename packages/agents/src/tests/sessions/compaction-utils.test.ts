@@ -112,4 +112,30 @@ describe("buildSummaryPrompt", () => {
     expect(prompt).toContain('Output: {"customer":"ACME","amount":1200}');
     expect(prompt).not.toContain("[object Object]");
   });
+
+  it("doesn't split a surrogate pair when cutting tool input and output", () => {
+    const emoji = "\u{1F600}".repeat(400);
+    const prompt = buildSummaryPrompt(
+      [
+        {
+          id: "m1",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-lookup",
+              toolCallId: "tc-1",
+              toolName: "lookup",
+              state: "output-available",
+              input: emoji,
+              output: emoji
+            } as UIMessage["parts"][number]
+          ]
+        }
+      ],
+      null,
+      10_000
+    );
+    // encodeURIComponent throws on a lone surrogate.
+    expect(() => encodeURIComponent(prompt)).not.toThrow();
+  });
 });

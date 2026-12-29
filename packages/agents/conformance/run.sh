@@ -33,13 +33,15 @@ PERSIST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agents-mcp-conformance.XXXXXX")"
 # script, the package manager above it, or the CI step's shell. It reads no
 # input: a background group that reads the terminal would be suspended.
 set -m
-pnpm exec wrangler dev \
-  --config conformance/wrangler.jsonc \
-  --port "$PORT" \
-  --inspector-port "$INSPECTOR_PORT" \
-  --persist-to "$PERSIST_DIR" \
-  --ip 127.0.0.1 < /dev/null &
-WRANGLER_PID=$!
+(
+  cd fixtures/conformance
+  exec node_modules/.bin/cf dev -- \
+    --port "$PORT" \
+    --inspector-port "$INSPECTOR_PORT" \
+    --persist-to "$PERSIST_DIR" \
+    --ip 127.0.0.1
+) < /dev/null &
+SERVER_PID=$!
 set +m
 
 kill_process_tree() {
@@ -53,17 +55,17 @@ kill_process_tree() {
 cleanup() {
   # A failure in here must not replace the suite's own exit status.
   set +e
-  kill_process_tree "$WRANGLER_PID"
+  kill_process_tree "$SERVER_PID"
   # Whatever is left of the worker's group (a group that is already gone is
   # not an error).
-  kill -- "-$WRANGLER_PID" 2>/dev/null
+  kill -- "-$SERVER_PID" 2>/dev/null
   # Five seconds to leave, then it is killed: the wait below cannot hang.
   for _ in $(seq 1 50); do
-    kill -0 "$WRANGLER_PID" 2>/dev/null || break
+    kill -0 "$SERVER_PID" 2>/dev/null || break
     sleep 0.1
   done
-  kill -KILL -- "-$WRANGLER_PID" 2>/dev/null
-  wait "$WRANGLER_PID" 2>/dev/null
+  kill -KILL -- "-$SERVER_PID" 2>/dev/null
+  wait "$SERVER_PID" 2>/dev/null
   rm -rf "$PERSIST_DIR"
   return 0
 }

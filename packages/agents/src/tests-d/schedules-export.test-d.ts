@@ -7,10 +7,6 @@ import {
   scheduleSchema,
   type ParsedSchedule
 } from "../schedules/parser";
-import {
-  getSchedulePrompt as legacyGetSchedulePrompt,
-  type Schedule as LegacyParsedSchedule
-} from "../schedule";
 
 class ScheduledObject extends DurableObject {
   readonly scheduler = new Scheduler({
@@ -70,7 +66,3 @@ scheduleSchema.parse({
 }) satisfies ParsedSchedule;
 
 getSchedulePrompt({ date: new Date() }) satisfies string;
-legacyGetSchedulePrompt({ date: new Date() }) satisfies string;
-
-// Legacy `agents/schedule` Schedule stays assignable to ParsedSchedule.
-null as unknown as LegacyParsedSchedule satisfies ParsedSchedule;

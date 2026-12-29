@@ -1,8 +1,6 @@
-import { openai } from "@ai-sdk/openai";
 import { Agent, callable, routeAgentRequest } from "agents";
-
-import { generateObject } from "ai";
-import { z } from "zod";
+import { generateText, Output } from "ai";
+import { createWorkersAI } from "workers-ai-provider";
 
 type Player = "X" | "O";
 
@@ -29,67 +27,77 @@ export class TicTacToe extends Agent<Env, TicTacToeState> {
     winner: null
   };
 
+  // The human is always X and the agent is always O.
   @callable()
-  async makeMove(move: [number, number], player: Player) {
-    if (this.state.currentPlayer !== player) {
+  async makeMove(row: number, col: number) {
+    if (this.state.winner || this.openCells().length === 0) {
+      throw new Error("The game is over");
+    }
+    if (this.state.currentPlayer !== "X") {
       throw new Error("It's not your turn");
     }
-    const [row, col] = move;
-    if (this.state.board[row][col] !== null) {
-      throw new Error("Cell already played");
+    if (!this.openCells().includes(`${row},${col}`)) {
+      throw new Error("Not an open cell");
     }
-    const board: TicTacToeState["board"] = this.state.board.map((row) =>
-      row.map((cell) => cell)
-    ) as TicTacToeState["board"];
+    this.play(row, col);
+
+    if (this.state.winner || this.openCells().length === 0) return;
+
+    const board = JSON.stringify(this.state.board);
+    const cell = await this.chooseCell();
+    // The human may have started a new game while the model was thinking.
+    if (JSON.stringify(this.state.board) !== board) return;
+    const [aiRow, aiCol] = cell.split(",").map(Number);
+    this.play(aiRow, aiCol);
+  }
+
+  // Asks the model for O's move. Always returns an open cell: Output.choice
+  // rejects any other answer, and then we pick a random one.
+  private async chooseCell(): Promise<string> {
+    const options = this.openCells();
+    const workersai = createWorkersAI({ binding: this.env.AI });
+    try {
+      const { output } = await generateText({
+        model: workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"),
+        output: Output.choice({ options }),
+        prompt: `You are playing Tic-tac-toe as O against X. Here's the current board, as rows of cells:
+
+${JSON.stringify(this.state.board)}
+
+Empty cells are null. Cells are named "row,col", counting from 0.
+Three in a row horizontally, vertically or diagonally wins.
+
+Pick the first of these that applies:
+1. Win in one move
+2. Block X from winning in one move
+3. Create a fork (two ways to win)
+4. Block X from creating a fork
+5. Take the center, then a corner, then an edge
+
+Open cells: ${options.join(" ")}`
+      });
+      return output;
+    } catch (error) {
+      console.error("No usable move from the model, playing at random:", error);
+      return options[Math.floor(Math.random() * options.length)];
+    }
+  }
+
+  private openCells(): string[] {
+    return this.state.board.flatMap((cells, row) =>
+      cells.flatMap((cell, col) => (cell === null ? [`${row},${col}`] : []))
+    );
+  }
+
+  private play(row: number, col: number) {
+    const player = this.state.currentPlayer;
+    const board = structuredClone(this.state.board);
     board[row][col] = player;
     this.setState({
-      ...this.state,
       board,
       currentPlayer: player === "X" ? "O" : "X",
       winner: this.checkWinner(board)
     });
-
-    if (this.state.winner) {
-      return;
-    }
-    // also return if the board is full
-    if (this.state.board.every((row) => row.every((cell) => cell !== null))) {
-      return;
-    }
-
-    // now use AI to make a move
-    const { object } = await generateObject({
-      model: openai("gpt-4o"),
-      prompt: `You are playing Tic-tac-toe as player ${player === "X" ? "O" : "X"}. Here's the current board state:
-
-${JSON.stringify(board, null, 2)}
-
-Game rules and context:
-- You are playing against ${player}
-- Empty cells are null, X's are "X", O's are "O"
-- Board positions are [row, col] from 0-2
-- You need to respond with a single move as [row, col]
-- Winning patterns: 3 in a row horizontally, vertically, or diagonally
-
-Strategic priorities (in order):
-1. If you can win in one move, take it
-2. If opponent can win in one move, block it
-3. If center is open, take it
-4. If you can create a fork (two potential winning moves), do it
-5. If opponent can create a fork next turn, block it
-6. Take a corner if available
-7. Take any edge
-
-Analyze the board carefully and make the optimal move following these priorities.
-Return only the [row, col] coordinates for your chosen move.`,
-      schema: z.object({
-        move: z.array(z.number())
-      })
-    });
-    await this.makeMove(
-      object.move as [number, number],
-      player === "X" ? "O" : "X"
-    );
   }
 
   checkWinner(board: TicTacToeState["board"]): Player | null {
@@ -160,7 +168,7 @@ Return only the [row, col] coordinates for your chosen move.`,
 export default {
   async fetch(request: Request, env: Env) {
     return (
-      (await routeAgentRequest(request, env, { prefix: "some/prefix" })) ||
+      (await routeAgentRequest(request, env)) ||
       new Response("Not found", { status: 404 })
     );
   }

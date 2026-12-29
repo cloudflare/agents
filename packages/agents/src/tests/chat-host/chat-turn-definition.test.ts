@@ -197,6 +197,68 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("builds a reply without copying it once per delta even when every delta carries distinct providerMetadata", async () => {
+    const copies = async (deltas: number) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      return runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        await instance.sessions.session("s1").appendMessage({
+          id: "u1",
+          role: "user",
+          parts: [{ type: "text", text: "Hi" }]
+        } as never);
+        instance.reply = [
+          { type: "start", messageId: "a1" },
+          { type: "text-start", id: "t1" },
+          ...Array.from(
+            { length: deltas },
+            (_unused, i) =>
+              ({
+                type: "text-delta" as const,
+                id: "t1",
+                delta: `w${i} `,
+                providerMetadata: { test: { seq: i } }
+              }) as UIMessageChunk
+          ),
+          { type: "text-end", id: "t1" },
+          { type: "finish" }
+        ];
+        const clone = globalThis.structuredClone;
+        let count = 0;
+        globalThis.structuredClone = ((value: unknown, options?: never) => {
+          count++;
+          return clone(value, options);
+        }) as typeof structuredClone;
+        try {
+          await runTurn(instance, {
+            trigger: "submit-message",
+            questionId: "u1"
+          });
+        } finally {
+          globalThis.structuredClone = clone;
+        }
+        const history = await instance.sessions.session("s1").getHistory();
+        const textPart = (
+          history[1].parts as Array<{
+            type: string;
+            text?: string;
+            providerMetadata?: { test?: { seq?: number } };
+          }>
+        ).find((part) => part.type === "text");
+        expect(textPart?.text).toBe(
+          Array.from({ length: deltas }, (_unused, i) => `w${i} `).join("")
+        );
+        expect(textPart?.providerMetadata).toEqual({
+          test: { seq: deltas - 1 }
+        });
+        return count;
+      });
+    };
+    const few = await copies(4);
+    const many = await copies(400);
+    expect(many).toBe(few);
+  });
+
   it("runs a step of the call once across attempts", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

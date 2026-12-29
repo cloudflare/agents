@@ -5,14 +5,14 @@ import { defineConfig, devices } from "@playwright/test";
  *
  * Default mode: boots `vite dev` on port 5173 in the background, points
  * Playwright at it, and runs against a real Workers AI binding (`ai`
- * binding has `remote: true` in `wrangler.jsonc`, so even the dev
+ * binding has `dev: { remote: true }` in `cloudflare.config.ts`, so even the dev
  * server hits the real model). Tests are slow but high-fidelity:
  * actual WS frames, actual DO routing, actual LLM tool selection.
  *
  * No CI integration is wired — the user's stated workflow is to run
  * this locally. To run on CI we'd need:
  *   - `playwright install --with-deps chromium`
- *   - A Workers AI auth shape (env var or `wrangler login` + the
+ *   - A Workers AI auth shape (env var or `cf auth login` + the
  *     account being addressable from CI)
  *   - No retries: real LLMs are non-deterministic, so the prompts are
  *     biased to pick specific tools and the assertions check what the
@@ -67,12 +67,12 @@ export default defineConfig({
     screenshot: "only-on-failure",
     video: "retain-on-failure"
   },
-  // Auto-boot `vite dev` before tests. `agents-as-tools`'s `npm start`
-  // resolves to `vite dev`, which the @cloudflare/vite-plugin upgrades
-  // into a workerd-running dev server with the real `ai` binding
-  // (`remote: true` in wrangler.jsonc).
+  // Auto-boot the dev server before tests. `agents-as-tools`'s `npm start`
+  // is `cf dev`, which runs Vite with @cloudflare/vite-plugin: a
+  // workerd-running dev server with the real `ai` binding
+  // (`dev: { remote: true }` in cloudflare.config.ts).
   webServer: {
-    command: "rm -rf .wrangler/state .wrangler/tmp && npm start",
+    command: "rm -rf .cloudflare/state && npm start",
     url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

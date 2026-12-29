@@ -1,0 +1,10 @@
+{
+  "name": "@cloudflare/agents-fixture-nightly-upgrade",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "devDependencies": {
+    "cf": "1.3.0",
+    "wrangler": "^4.176.2"
+  }
+}

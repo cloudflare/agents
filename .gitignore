@@ -138,7 +138,8 @@ packages/*/docs
 .yarn/install-state.gz
 .pnp.*
 
-# cloudflare/wrangler
+# cloudflare (cf build output, generated types, local state) and wrangler
+.cloudflare
 .wrangler
 .wrangler-*
 .dev.vars

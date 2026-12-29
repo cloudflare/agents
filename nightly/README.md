@@ -2,7 +2,7 @@
 
 Long end-to-end suites that run against real deployments. The nightly workflow runs them; each one also runs locally with one command. They are not part of `pnpm test`.
 
-Each suite deploys its own Worker under a unique name, drives it, and deletes it at the end. Wrangler needs an account (`CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` or `wrangler login`). Build the packages first (`pnpm run build` at the root).
+Each suite deploys its own Worker (in `fixtures/`) under a unique name, drives it, and deletes it at the end. `cf` needs an account (`CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` or `cf auth login`). Build the packages first (`pnpm run build` at the root).
 
 ## faults
 
@@ -43,6 +43,7 @@ Deploys the probe Worker built on the latest release of `agents`, `@cloudflare/a
 - a finished chat keeps every message and takes a new turn;
 - the reply the deploy cut off is recovered by the new build and ends once;
 - an approval asked for before the upgrade still runs its tool, once;
+- questions queued behind a turn the deploy cut off are each answered, in order;
 - three queued Think submissions each complete once, in order;
 - a running fiber is recovered once, from its last checkpoint;
 - a schedule the release set fires once.

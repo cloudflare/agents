@@ -1764,10 +1764,6 @@
     "RunAgentToolOptions",
     "RunAgentToolResult"
   ],
-  "agents/ai-chat-agent": [],
-  "agents/ai-chat-v5-migration": [],
-  "agents/ai-react": [],
-  "agents/ai-types": [],
   "agents/browser": [
     "ACTIVE_PAGE_SESSION",
     "Browser",
@@ -2577,12 +2573,6 @@
     "WebChannelClient.subscribe",
     "WebChannelClientOptions",
     "WebChannelClientState"
-  ],
-  "agents/experimental/webmcp": [
-    "registerWebMcp",
-    "WebMcpHandle",
-    "WebMcpLogger",
-    "WebMcpOptions"
   ],
   "agents/harness/container": [
     "claudeCode",
@@ -3720,13 +3710,6 @@
     "RoutedAgents.setMetadata",
     "RoutedAgentsOptions",
     "RoutingRetryOptions"
-  ],
-  "agents/schedule": [
-    "getSchedulePrompt",
-    "Schedule",
-    "scheduleSchema",
-    "unstable_getSchedulePrompt",
-    "unstable_scheduleSchema"
   ],
   "agents/schedules": [
     "Schedule",

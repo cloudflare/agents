@@ -1,12 +1,14 @@
 import { defineConfig } from "@playwright/test";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cfDevWebServer } from "../../../scripts/e2e/cf-dev";
 
 /**
  * Deterministic ai-chat e2e suite — the gating, always-green signal.
  *
- * These specs drive only mock agents (no Workers AI), so they run against the
- * AI-free `wrangler.mock.jsonc` worker, which boots offline and instantly. The
+ * These specs drive only mock agents (no Workers AI), so they run against
+ * `fixtures/playwright` without its `AI` binding, which boots offline and
+ * instantly. The
  * Workers-AI specs (llm/client-tools/on-stream-end) live in
  * `playwright.llm.config.ts`, which keeps the real remote `ai` binding. Keeping
  * the two apart means a slow/flaky Workers-AI edge connection can never sink the
@@ -15,7 +17,7 @@ import { fileURLToPath } from "node:url";
  */
 const PORT = 8799;
 const e2eDir = dirname(fileURLToPath(import.meta.url));
-const configPath = join(e2eDir, "wrangler.mock.jsonc");
+const fixtureDir = join(e2eDir, "../fixtures/playwright");
 
 export default defineConfig({
   testDir: e2eDir,
@@ -33,20 +35,14 @@ export default defineConfig({
   globalTimeout: 10 * 60_000,
   // No retries: a failure is a bug in the product or the test.
   retries: 0,
-  workers: 1, // Sequential — single wrangler dev instance
+  workers: 1, // Sequential — single dev server
   reporter: process.env.CI ? [["github"], ["list"]] : [["list"]],
   use: {
-    baseURL: `http://localhost:${PORT}`
+    baseURL: `http://127.0.0.1:${PORT}`
   },
   webServer: {
-    // Kill stale processes on the port before starting wrangler.
-    // This must be part of the command (not globalSetup) because
-    // Playwright starts the webServer before running globalSetup.
-    command: `lsof -ti tcp:${PORT} | xargs kill -9 2>/dev/null; npx wrangler dev --config ${configPath} --port ${PORT} --inspector-port 0`,
-    // Wait for the worker to actually serve, not just for the port to open.
-    url: `http://localhost:${PORT}/__health`,
-    reuseExistingServer: !process.env.CI,
-    // Surface wrangler boot logs in CI so a startup failure is diagnosable.
+    ...cfDevWebServer({ fixtureDir, port: PORT }),
+    // Surface boot logs in CI so a startup failure is diagnosable.
     stdout: "pipe",
     stderr: "pipe",
     timeout: 30_000

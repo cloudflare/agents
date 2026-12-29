@@ -293,4 +293,3 @@ Think's design — skills, extensions, tree-structured sessions, compaction, and
 - [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md) — the shared recovery work
 - [rfc-user-chat-durable-objects.md](./rfc-user-chat-durable-objects.md) (accepted) — multi-chat topology
 - [loopback.md](./loopback.md) — extension host bridge
-- [workspace.md](./workspace.md) — the deprecated Shell Workspace that Think used before `@cloudflare/computer`, kept for data migration

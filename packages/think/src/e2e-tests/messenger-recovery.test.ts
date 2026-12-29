@@ -13,106 +13,23 @@
  * adapter that records into agent SQL.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18812
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18812;
-const AGENT_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "think-messenger-recovery-e2-e-agent";
 const INTERRUPTED_TEXT = "Reply interrupted, please retry.";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-think-messenger-e2e-state");
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready
-    }
-    await sleep(delayMs);
-  }
-  throw new Error("Wrangler did not start in time");
-}
-
-async function waitForPortFree(maxAttempts = 30, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Port ${PORT} did not free in time`);
-}
-
-async function restartWrangler(child: ChildProcess): Promise<ChildProcess> {
-  await killProcess(child);
-  await waitForPortFree();
-  const next = startWrangler();
-  await waitForReady();
-  return next;
-}
 
 async function callAgent(
   agentName: string,
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}/agents/${AGENT_SLUG}/${agentName}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${agentName}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -193,39 +110,18 @@ async function startAndInterruptReply(
 }
 
 describe("Think messenger reply recovery e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("posts an interrupted apology when a mid-stream reply fiber is recovered", async () => {
     const agent = "messenger-apologize";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await startAndInterruptReply(agent, "apologize");
 
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     const posts = await pollUntil(
       "messenger posts (apologize)",
@@ -248,12 +144,11 @@ describe("Think messenger reply recovery e2e", () => {
   it("recovers an accepted-stage fiber in answer mode and re-drives the reply delivery", async () => {
     const agent = "messenger-answer";
 
-    wrangler = startWrangler();
-    await waitForReady();
+    await server.start();
 
     await startAndInterruptReply(agent, "answer");
 
-    wrangler = await restartWrangler(wrangler);
+    await server.restart();
 
     // Answer mode re-runs the reply: recovery resumes the model turn and drives
     // delivery to the thread, posting to the (in-memory) adapter.

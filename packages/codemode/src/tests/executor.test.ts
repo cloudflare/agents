@@ -11,6 +11,7 @@ import {
   ToolDispatcher,
   type ResolvedProvider
 } from "../executor";
+import { createCodeTool } from "../tool";
 
 type ToolFns = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
@@ -98,6 +99,39 @@ describe("ToolDispatcher", () => {
 });
 
 describe("DynamicWorkerExecutor", () => {
+  it("should return error and logs when the thrown value cannot be stringified", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const bodies = [
+      "throw Object.create(null)",
+      'throw { toString() { throw new Error("no string"); } }',
+      'const e = new Error("m"); Object.defineProperty(e, "message", { get() { throw new Error("no message"); } }); throw e'
+    ];
+    for (const body of bodies) {
+      const result = await executor.execute(
+        `async () => { console.log("seen"); ${body}; }`,
+        [codemodeProvider({})]
+      );
+      expect(result.error).toBe("Unserializable error thrown");
+      expect(result.logs).toEqual(["seen"]);
+    }
+  });
+
+  it("should return a string error and logs when an error's message is not a string", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const cases = [
+      ["42", "Error: 42"],
+      ['Symbol("s")', "Unserializable error thrown"]
+    ];
+    for (const [message, error] of cases) {
+      const result = await executor.execute(
+        `async () => { console.log("seen"); const e = new Error("m"); e.message = ${message}; throw e; }`,
+        [codemodeProvider({})]
+      );
+      expect(result.error).toBe(error);
+      expect(result.logs).toEqual(["seen"]);
+    }
+  });
+
   it("should report an error thrown with an empty message", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
     const failed = await executor.execute(
@@ -576,6 +610,120 @@ describe("DynamicWorkerExecutor", () => {
     );
 
     expect(result.error).toContain("timed out");
+  });
+});
+
+describe("code that does not compile", () => {
+  /** A loader whose Worker fails with `failure` when it is called. */
+  function failingLoader(failure: Error): WorkerLoader {
+    return {
+      load: () => ({
+        getEntrypoint: () => ({
+          evaluate: async () => {
+            throw failure;
+          }
+        })
+      })
+    } as unknown as WorkerLoader;
+  }
+
+  // Code that stops too early. The runtime names the `}` or `)` we put after
+  // it, which its author never wrote.
+  const truncated = [
+    "async () => {\n  return 1;",
+    "async () => { const value =",
+    "const x =",
+    "const x = // the rest is missing",
+    "return 1 +",
+    "return [1, 2",
+    "```js\nconst x =\n```"
+  ];
+
+  it.each([
+    ...truncated.map((code) => [code, "Unexpected end of input"]),
+    // Here the author did write the brace.
+    ["async () => {\n  const x =\n}", "Unexpected token '}'"],
+    ["async () => { const x = ; }", "Unexpected token ';'"],
+    ["async () => { return 1; }}", "Unexpected token '}'"],
+    ["const a = 1;\nconst b = ;\nreturn a;", "Unexpected token ';'"],
+    ["Math.max(1, 2", "missing ) after argument list"]
+  ])("returns the syntax error in %j", async (code, error) => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    expect(await executor.execute(code, [])).toEqual({
+      result: undefined,
+      error
+    });
+  });
+
+  it("returns a syntax error the loader reports as a SyntaxError", async () => {
+    const executor = new DynamicWorkerExecutor({
+      loader: failingLoader(new SyntaxError("Unexpected token ';'"))
+    });
+    expect(await executor.execute("async () => { const x = ; }", [])).toEqual({
+      result: undefined,
+      error: "Unexpected token ';'"
+    });
+  });
+
+  // The code tool wraps the code before the executor sees it.
+  it.each([
+    ...truncated.map((code) => [code, "Unexpected end of input"]),
+    ["async () => {\n  const x =\n}", "Unexpected token '}'"],
+    ["async () => { return 1; }}", "Unexpected token '}'"]
+  ])("gives the model the syntax error in %j", async (code, error) => {
+    const codeTool = createCodeTool({
+      tools: {},
+      executor: new DynamicWorkerExecutor({ loader: env.LOADER })
+    });
+    await expect(
+      codeTool.execute?.(
+        { code },
+        {} as unknown as Parameters<NonNullable<typeof codeTool.execute>>[1]
+      )
+    ).rejects.toThrow(`Code execution failed: ${error}`);
+  });
+
+  it("still rejects when the Worker fails for another reason", async () => {
+    const failure = new Error("Network connection lost.");
+    const executor = new DynamicWorkerExecutor({
+      loader: failingLoader(failure)
+    });
+    await expect(executor.execute("async () => 1", [])).rejects.toBe(failure);
+    await expect(executor.execute("async () => {", [])).rejects.toBe(failure);
+  });
+
+  it("still rejects when a module the host passed does not compile", async () => {
+    const executor = new DynamicWorkerExecutor({
+      loader: env.LOADER,
+      modules: { "helpers.js": "export const = 1;" }
+    });
+    await expect(executor.execute("async () => 1", [])).rejects.toThrow(
+      "helpers.js"
+    );
+    // The runtime reports the module even when the code is broken too.
+    await expect(executor.execute("const x = ;", [])).rejects.toThrow(
+      "helpers.js"
+    );
+  });
+
+  it.each([
+    ["a bare return", "return 42"],
+    ["an arrow function", "async () => 42"],
+    ["statements", "const a = 40;\nconst b = 2;\na + b"],
+    [
+      "a using declaration",
+      "async () => { using x = { [Symbol.dispose]() {} }; return 42; }"
+    ],
+    // acorn refuses `import.defer`, V8 compiles it.
+    [
+      "syntax acorn does not know",
+      'if (false) await import.defer("x.js");\nreturn 42;'
+    ]
+  ])("runs %s", async (_name, code) => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const { result, error } = await executor.execute(code, []);
+    expect(error).toBeUndefined();
+    expect(result).toBe(42);
   });
 });
 

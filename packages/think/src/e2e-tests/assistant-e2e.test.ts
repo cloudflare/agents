@@ -1,30 +1,20 @@
 /**
  * E2E tests for @cloudflare/think AssistantAgent.
  *
- * Spins up wrangler dev with a real worker that uses Workers AI,
+ * Spins up `cf dev` with a real worker that uses Workers AI,
  * connects via WebSocket, and exercises session management,
  * streaming chat, and workspace tool usage with a real LLM.
  */
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
-import { killProcess, killProcessOnPort } from "./wrangler-process";
-import { setDefaultAutoSelectFamily } from "node:net";
-import "./harden-net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer } from "../../../../scripts/e2e/cf-dev";
 
-// Disable happy-eyeballs dual-stack racing. When a probe `fetch`/WebSocket
-// connects to a server that is mid-SIGKILL/restart, the abandoned racing socket
-// can throw a connect-time `setTypeOfService` EINVAL that surfaces as an
-// unhandled error and fails an otherwise-green chaos run.
-setDefaultAutoSelectFamily(false);
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18798
+});
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18798;
-const BASE_URL = `http://localhost:${PORT}`;
 const AGENT_SLUG = "test-assistant";
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-state");
 
 // Wire protocol constants (must match agent.ts)
 const MSG_CHAT_MESSAGES = "cf_agent_chat_messages";
@@ -32,62 +22,6 @@ const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
 
 // ── Helpers ───────────────────────────────────────────────────────────
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 60, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${BASE_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready yet
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Wrangler did not start within ${maxAttempts * delayMs}ms`);
-}
 
 /**
  * Call a @callable method on the agent via WebSocket RPC.
@@ -97,7 +31,7 @@ async function callAgent(
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${BASE_URL}/agents/${AGENT_SLUG}/${room}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${room}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -147,7 +81,7 @@ async function callAgent(
  * Open a persistent WebSocket to the agent.
  */
 function openWS(room: string): Promise<WebSocket> {
-  const url = `${BASE_URL}/agents/${AGENT_SLUG}/${room}`;
+  const url = `${server.url}/agents/${AGENT_SLUG}/${room}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const timeout = setTimeout(() => {
@@ -294,27 +228,12 @@ function drainInitialMessages(
 // ── Tests ─────────────────────────────────────────────────────────────
 
 describe("think e2e — real LLM", () => {
-  let wrangler: ChildProcess | null = null;
-
   beforeAll(async () => {
-    killProcessOnPort(PORT);
-    wrangler = startWrangler();
-    await waitForReady();
-    console.log("[test] Wrangler is ready");
+    await server.clean();
+    await server.start();
   });
 
-  afterAll(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterAll(() => server.clean());
 
   it("streams a real LLM response", async () => {
     const room = `e2e-stream-${Date.now()}`;

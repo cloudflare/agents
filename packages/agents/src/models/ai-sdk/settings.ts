@@ -73,7 +73,8 @@ export interface VendorKeyOptions {
  * Workers-AI-only knobs (`reasoningEffort`, `chatTemplateKwargs`) are ignored
  * with a warning.
  */
-export type GatewayModelOptions = ModelOptions & VendorKeyOptions;
+export type GatewayModelOptions = Omit<ModelOptions, "workersAI"> &
+  VendorKeyOptions;
 
 /**
  * The options `ai.routed()` takes: the gateway options, `headers`,
@@ -87,7 +88,7 @@ export type GatewayModelOptions = ModelOptions & VendorKeyOptions;
  */
 export type RoutedModelOptions = Omit<
   ModelOptions,
-  "fallback" | "reasoningEffort" | "chatTemplateKwargs"
+  "fallback" | "reasoningEffort" | "chatTemplateKwargs" | "workersAI"
 > &
   VendorKeyOptions;
 

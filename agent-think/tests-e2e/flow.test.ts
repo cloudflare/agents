@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BASE_URL, wranglerOutput } from "./harness";
+import { BASE_URL, devServerOutput } from "./harness";
 
 interface DebugMessage {
   role: string;
@@ -89,7 +89,7 @@ async function waitForThread(
     throw new Error(
       `Timed out waiting for ${session}=${status}; current=${JSON.stringify(current)}\n` +
         `transcript=${JSON.stringify(transcript, null, 2)}\n` +
-        `wrangler=${wranglerOutput().slice(-20_000)}`,
+        `devServer=${devServerOutput().slice(-20_000)}`,
       { cause: error }
     );
   }
@@ -205,10 +205,10 @@ describe("E2E: production graph with inference adapter", () => {
     await dispatch("TEST: hold container turn", issueNumber);
     await waitForThread(session, "done");
     expect(transcriptText(await messages(session))).toContain("lifecycle-ok");
-    expect(wranglerOutput()).not.toContain(
+    expect(devServerOutput()).not.toContain(
       "WritableStream RPC stub was disposed without calling close()"
     );
-    expect(wranglerOutput()).not.toContain(
+    expect(devServerOutput()).not.toContain(
       "An RPC stub was not disposed properly"
     );
   }, 180_000);
@@ -236,7 +236,7 @@ describe("E2E: production graph with inference adapter", () => {
       throw new Error(
         `Timed out observing recovery window; current=${JSON.stringify(duringRecovery)}\n` +
           `transcript=${JSON.stringify(await messages(session), null, 2)}\n` +
-          `wrangler=${wranglerOutput().slice(-20_000)}`,
+          `devServer=${devServerOutput().slice(-20_000)}`,
         { cause: error }
       );
     }

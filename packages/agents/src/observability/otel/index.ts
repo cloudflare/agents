@@ -21,7 +21,7 @@ let bridge: OpenTelemetryBridge | undefined;
  * Workers spans. They nest with the Agents SDK's spans and the automatic
  * fetch, KV, D1 and Durable Object spans, and export through
  * `observability.traces.destinations`. Enable `observability.traces` in your
- * Wrangler configuration for anything to be recorded.
+ * cloudflare.config.ts for anything to be recorded.
  *
  * Safe to call more than once. When OpenTelemetry is already fully registered,
  * by your own SDK setup or natively by the Workers runtime, this leaves it in

@@ -538,3 +538,150 @@ describe("createCodeTool", () => {
     expect(counter).toBe(2);
   });
 });
+
+describe("createCodeTool output cap", () => {
+  it("truncates oversized logs and keeps the result", async () => {
+    const { executor } = createMockExecutor({
+      result: "RETURNED",
+      logs: ["A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const out = (await t.execute!(
+      { code: "async () => 1" },
+      {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+    )) as { result: unknown; logs: string[] };
+    expect(out.result).toBe("RETURNED");
+    expect(JSON.stringify(out).length).toBeLessThan(25_000);
+    expect(JSON.stringify(out)).toContain("--- TRUNCATED ---");
+  });
+
+  it("truncates console output in the failure message", async () => {
+    const { executor } = createMockExecutor({
+      result: undefined,
+      error: "boom",
+      logs: ["A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const err = await Promise.resolve(
+      t.execute!(
+        { code: "async () => 1" },
+        {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+      )
+    ).catch((e: Error) => e);
+    expect((err as Error).message.length).toBeLessThan(25_000);
+    expect((err as Error).message).toContain("--- TRUNCATED ---");
+  });
+
+  it("truncates a huge error and keeps the console output", async () => {
+    const { executor } = createMockExecutor({
+      result: undefined,
+      error: "E".repeat(200_000),
+      logs: ["seen", "A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const err = await Promise.resolve(
+      t.execute?.(
+        { code: "async () => 1" },
+        {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+      )
+    ).catch((e: Error) => e);
+    const { message } = err as Error;
+    expect(message.length).toBeLessThan(25_000);
+    expect(message).toMatch(/^Code execution failed: E+\n\n--- TRUNCATED ---/);
+    expect(message).toContain("Console output:\nseen\nA");
+  });
+
+  async function failureMessage(error: string, logs: string[]) {
+    const { executor } = createMockExecutor({ result: undefined, error, logs });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const err = await Promise.resolve(
+      t.execute?.(
+        { code: "async () => 1" },
+        {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+      )
+    ).catch((e: Error) => e);
+    return (err as Error).message;
+  }
+
+  it("keeps a failure message that already fits the budget whole", async () => {
+    const error = "E".repeat(12_001);
+    const logs = ["A".repeat(11_900)];
+    const message = await failureMessage(error, logs);
+    expect(message).toBe(
+      `Code execution failed: ${error}\n\nConsole output:\n${logs[0]}`
+    );
+    expect(message.length).toBeLessThanOrEqual(24_000);
+  });
+
+  it("keeps a truncated failure message within the budget", async () => {
+    const message = await failureMessage("E".repeat(200_000), [
+      "A".repeat(200_000)
+    ]);
+    expect(message.length).toBeLessThanOrEqual(24_000);
+    expect(message).toMatch(/^Code execution failed: E+\n\n--- TRUNCATED ---/);
+    expect(message).toContain("Console output:\nA");
+    expect(message.match(/--- TRUNCATED ---/g)).toHaveLength(2);
+  });
+});
+
+describe("createCodeTool output cap with no return value", () => {
+  it("keeps the result key when logs are truncated", async () => {
+    const { executor } = createMockExecutor({
+      result: undefined,
+      logs: ["A".repeat(200_000)]
+    });
+    const t = createCodeTool({
+      tools: {
+        x: {
+          description: "x",
+          inputSchema: z.object({}),
+          execute: async () => 1
+        }
+      },
+      executor
+    });
+    const out = (await t.execute!(
+      { code: "async () => {}" },
+      {} as unknown as Parameters<NonNullable<typeof t.execute>>[1]
+    )) as { result: unknown; logs: string[] };
+    expect(out).toHaveProperty("result");
+    expect(out.result).toBeUndefined();
+    expect(JSON.stringify(out)).toContain("--- TRUNCATED ---");
+  });
+});

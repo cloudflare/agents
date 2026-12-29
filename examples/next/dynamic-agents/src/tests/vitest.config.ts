@@ -11,9 +11,7 @@ export default defineConfig({
     stripNodeModulesSourceMapReferences(),
     agents(),
     cloudflareTest({
-      wrangler: {
-        configPath: path.join(testsDir, "wrangler.jsonc")
-      }
+      config: path.join(testsDir, "cloudflare.config.ts")
     })
   ],
   test: {

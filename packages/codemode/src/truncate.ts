@@ -20,6 +20,11 @@ const CHARS_PER_TOKEN = 4;
 const DEFAULT_MAX_TOKENS = 6000;
 const TRUNCATION_MARKER = "--- TRUNCATED ---";
 /**
+ * Character budget for what code mode returns to a model (~6,000 tokens):
+ * `codeMcpServer`'s responses and the code tools' `{ result, logs }`.
+ */
+export const MAX_MODEL_OUTPUT_CHARS = DEFAULT_MAX_TOKENS * CHARS_PER_TOKEN;
+/**
  * The least a string or container is worth keeping at (see `floorSize`). A
  * value that would get fewer serialized characters than this is dropped in
  * favour of its siblings rather than reduced to a bare marker.

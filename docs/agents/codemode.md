@@ -101,16 +101,25 @@ The code runs in an isolated Worker sandbox, tool calls are dispatched back to t
 
 ## Configuration
 
-### Wrangler bindings
+### Bindings
 
-Add a `worker_loaders` binding to your `wrangler.jsonc`. This is the only binding required:
+Add a Worker Loader binding to your `cloudflare.config.ts`. This is the only binding required:
 
-```jsonc
-// wrangler.jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "compatibility_flags": ["nodejs_compat"]
-}
+```typescript
+// cloudflare.config.ts
+const worker = defineWorker({
+  // ...
+  compatibilityFlags: ["nodejs_compat"]
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      LOADER: bindings.workerLoader()
+    }
+  }
+});
 ```
 
 ### Vite configuration
@@ -145,7 +154,7 @@ export default defineConfig({
 3. The code is normalized via AST parsing (acorn) and sent to the executor
 4. `DynamicWorkerExecutor` spins up an isolated Worker via `WorkerLoader`
 5. Inside the sandbox, a `Proxy` intercepts `codemode.*` calls and routes them back to the host via Workers RPC (`ToolDispatcher extends RpcTarget`)
-6. Console output (`console.log`, `console.warn`, `console.error`) is captured and returned in the result
+6. Console output (`console.log`, `console.warn`, `console.error`) is captured and returned in the result. The returned result and logs are capped at about 6,000 tokens (24,000 characters), with a `--- TRUNCATED ---` marker where content was cut. When the code throws, the error message and console output share the same cap
 
 ### Network isolation
 

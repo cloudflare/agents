@@ -1,2 +1,3 @@
 generated/
 wasm-kernel/target/
+.cloudflare

@@ -1,8 +1,8 @@
 /**
  * E2E tests: fiber recovery after real process eviction.
  *
- * These tests start wrangler dev, spawn fibers, kill the process
- * (SIGKILL — mimicking real DO eviction), restart wrangler, and
+ * These tests start `cf dev`, spawn fibers, kill the process
+ * (SIGKILL — mimicking real DO eviction), restart it, and
  * verify fibers recover from their last checkpoint.
  *
  * Since workerd persists alarm state to disk (cloudflare/workerd#6104),
@@ -13,168 +13,13 @@
  * within ~2s of restart instead of the default 30s.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { spawn, execSync, type ChildProcess } from "node:child_process";
-import { setDefaultAutoSelectFamily, Socket } from "node:net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
 
-// Disable happy-eyeballs dual-stack racing. When a probe `fetch`/WebSocket
-// connects to a server that is mid-SIGKILL/restart, the abandoned racing socket
-// can throw a connect-time `setTypeOfService` EINVAL that surfaces as an
-// unhandled error and fails an otherwise-green chaos run.
-setDefaultAutoSelectFamily(false);
-
-// Write-time variant: undici's `writeH1` calls `socket.setTypeOfService(...)` on
-// every request when the socket exposes it. Against a server being torn down the
-// `setsockopt(IP_TOS)` syscall returns EINVAL, thrown *synchronously* inside
-// undici — no `fetch`/WebSocket call site can catch it, so it surfaces as an
-// unhandled exception and fails an otherwise-green run. We never use IP
-// type-of-service, so make the optional setter best-effort.
-{
-  const proto = Socket.prototype as unknown as {
-    setTypeOfService?: (tos: number) => unknown;
-  };
-  const original = proto.setTypeOfService;
-  if (typeof original === "function") {
-    proto.setTypeOfService = function (this: unknown, tos: number) {
-      try {
-        return original.call(this, tos);
-      } catch {
-        return this;
-      }
-    };
-  }
-}
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18799;
-const AGENT_URL = `http://localhost:${PORT}`;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-e2e-state");
-
-// ── Helpers ───────────────────────────────────────────────────────────
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function killProcessOnPort(port: number): void {
-  try {
-    const output = execSync(
-      `lsof -tiTCP:${port} -sTCP:LISTEN 2>/dev/null || true`
-    )
-      .toString()
-      .trim();
-    if (output) {
-      const pids = output.split("\n").filter(Boolean);
-      for (const pid of pids) {
-        try {
-          process.kill(Number(pid), "SIGKILL");
-          console.log(`[setup] Killed stale process ${pid} on port ${port}`);
-        } catch {
-          // Process may have already exited
-        }
-      }
-    }
-  } catch {
-    // lsof not available or other error
-  }
-}
-
-function startWrangler(): ChildProcess {
-  const configPath = path.join(__dirname, "wrangler.jsonc");
-  const child = spawn(
-    "npx",
-    [
-      "wrangler",
-      "dev",
-      "--config",
-      configPath,
-      "--port",
-      String(PORT),
-      "--persist-to",
-      PERSIST_DIR,
-      "--inspector-port",
-      "0"
-    ],
-    {
-      cwd: __dirname,
-      stdio: ["pipe", "pipe", "pipe"],
-      // A process-group leader, so killProcess() can take down wrangler and
-      // every workerd it spawns in one signal.
-      detached: true,
-      env: { ...process.env, NODE_ENV: "test" }
-    }
-  );
-
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler] ${line}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
-    if (line) console.log(`[wrangler:err] ${line}`);
-  });
-
-  return child;
-}
-
-async function waitForReady(maxAttempts = 30, delayMs = 1000): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-      if (res.status > 0) return;
-    } catch {
-      // Not ready yet
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(`Wrangler did not start within ${maxAttempts * delayMs}ms`);
-}
-
-async function waitForPortFree(maxAttempts = 30, delayMs = 500): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const res = await fetch(`${AGENT_URL}/`);
-      await res.body?.cancel();
-    } catch {
-      return;
-    }
-    await sleep(delayMs);
-  }
-  throw new Error(
-    `Port ${PORT} did not free within ${maxAttempts * delayMs}ms`
-  );
-}
-
-function killProcess(child: ChildProcess): Promise<void> {
-  return new Promise((resolve) => {
-    if (!child.pid) {
-      resolve();
-      return;
-    }
-    const fallback = setTimeout(resolve, 3000);
-    child.on("exit", () => {
-      clearTimeout(fallback);
-      resolve();
-    });
-    // The child is a process-group leader (spawned detached): one signal
-    // takes down npm exec, wrangler, esbuild, and every workerd. Walking the
-    // tree with pgrep and killing children first leaves a window in which
-    // wrangler respawns workerd; that orphan keeps the port and the restart
-    // fails with "Address already in use".
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      try {
-        process.kill(child.pid, "SIGKILL");
-      } catch {
-        // Already dead.
-      }
-    }
-  });
-}
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18799
+});
 
 // ── Tests ─────────────────────────────────────────────────────────────
 
@@ -188,7 +33,7 @@ async function callAgentByPath(
   method: string,
   args: unknown[] = []
 ): Promise<unknown> {
-  const url = `${AGENT_URL}${path}`;
+  const url = `${server.url}${path}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -254,47 +99,9 @@ async function callSubAgentFiberParent(
 }
 
 describe("runFiber eviction e2e (no mixin)", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  async function startAndWait(): Promise<ChildProcess> {
-    const proc = startWrangler();
-    await waitForReady();
-    return proc;
-  }
-
-  async function killAndRestart(): Promise<ChildProcess> {
-    console.log("[test] Killing wrangler (SIGKILL)...");
-    if (wrangler) await killProcess(wrangler);
-    wrangler = null;
-    await waitForPortFree();
-    console.log("[test] Restarting wrangler...");
-    const proc = startWrangler();
-    await waitForReady();
-    console.log("[test] Wrangler restarted");
-    return proc;
-  }
+  afterEach(() => server.clean());
 
   async function waitForManagedFiberStatus(
     idempotencyKey: string,
@@ -385,7 +192,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
   }
 
   it("should recover a runFiber after process kill via persisted alarm", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     // Start a slow fiber (10 steps, 1s each)
     await callRunFiberAgent("startSlowFiber", [8]);
@@ -405,7 +212,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
     expect(statusBefore!.completedSteps.length).toBeLessThan(8);
 
     // Kill the server
-    wrangler = await killAndRestart();
+    await server.restart();
 
     // Wait for the alarm to fire and recovery to complete
     // With keepAliveIntervalMs: 2s, alarm fires within ~2s
@@ -445,7 +252,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
   });
 
   it("should recover a sub-agent runFiber after process kill via the parent alarm", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     await callSubAgentFiberParent("startChildSlowFiber", [
       SUB_AGENT_FIBER_CHILD_NAME,
@@ -465,7 +272,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
     expect(statusBefore!.completedSteps.length).toBeGreaterThan(0);
     expect(statusBefore!.completedSteps.length).toBeLessThan(8);
 
-    wrangler = await killAndRestart();
+    await server.restart();
 
     let recovered = false;
     for (let i = 0; i < 30; i++) {
@@ -507,7 +314,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
   });
 
   it("should mark a managed fiber interrupted after process kill", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     const accepted = (await callRunFiberAgent("startManagedSlowFiber", [
       8,
@@ -528,7 +335,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
     expect(before.snapshot?.completedSteps?.length).toBeGreaterThan(0);
     expect(before.snapshot?.completedSteps?.length).toBeLessThan(8);
 
-    wrangler = await killAndRestart();
+    await server.restart();
 
     const status = await waitForManagedFiberStatus(
       MANAGED_INTERRUPT_KEY,
@@ -546,7 +353,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
   });
 
   it("should apply managed fiber recovery results after process kill", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     const accepted = (await callRunFiberAgent("startManagedSlowFiber", [
       8,
@@ -566,7 +373,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
     expect(before.snapshot?.completedSteps?.length).toBeGreaterThan(0);
     expect(before.snapshot?.completedSteps?.length).toBeLessThan(8);
 
-    wrangler = await killAndRestart();
+    await server.restart();
 
     const status = await waitForManagedFiberStatus(
       MANAGED_COMPLETE_KEY,
@@ -587,7 +394,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
   });
 
   it("should resolve duplicate waitForCompletion after process restart", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     await callRunFiberAgent("startManagedSlowFiber", [
       8,
@@ -595,7 +402,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
       "complete"
     ]);
     await sleep(3500);
-    wrangler = await killAndRestart();
+    await server.restart();
 
     const retry = (await callRunFiberAgent("retryManagedSlowFiberAndWait", [
       8,
@@ -622,7 +429,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
   });
 
   it("should recover a sub-agent managed fiber after process kill via the parent alarm", async () => {
-    wrangler = await startAndWait();
+    await server.start();
 
     const accepted = (await callSubAgentFiberParent(
       "startChildManagedSlowFiber",
@@ -644,7 +451,7 @@ describe("runFiber eviction e2e (no mixin)", () => {
     expect(before.fiber?.snapshot?.completedSteps?.length).toBeGreaterThan(0);
     expect(before.fiber?.snapshot?.completedSteps?.length).toBeLessThan(8);
 
-    wrangler = await killAndRestart();
+    await server.restart();
 
     const status = await waitForChildManagedFiberStatus(
       SUB_AGENT_FIBER_CHILD_NAME,

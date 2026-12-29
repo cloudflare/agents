@@ -21,6 +21,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Dependencies and browsers are installed fresh on every run.
+cache-mode: none
+
 jobs:
   # Suites on local workerd (`wrangler dev`, SIGKILL) and Playwright against a
   # mock Worker: no model, no deployment.
@@ -45,7 +48,6 @@ jobs:
             # A wall-clock guard below the job's cap, so a stall fails with logs.
             run: timeout --kill-after=30s 20m pnpm run test:browser
             playwright: true
-            chrome: true
           - name: agents e2e (Tasks, Streams, fibers under SIGKILL)
             dir: packages/agents
             run: pnpm run test:e2e
@@ -72,15 +74,6 @@ jobs:
       - name: Playwright browsers
         if: matrix.playwright
         run: pnpm exec playwright install --with-deps chromium
-      # Wrangler's own Chrome for the local Browser Rendering simulator, kept
-      # out of the timed run. Keyed on the lockfile (a Wrangler bump can
-      # change the pinned build).
-      - name: Cache Wrangler Chrome
-        if: matrix.chrome
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/.wrangler/chrome
-          key: ${{ runner.os }}-wrangler-chrome-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Run
         working-directory: ${{ matrix.dir }}
         env:
@@ -202,7 +195,9 @@ jobs:
           RUN_DEPLOYED_E2E: ${{ matrix.env_deployed && '1' || '' }}
         run: ${{ matrix.run }}
       # The suites delete their Workers; this catches the ones a failed or
-      # cancelled step left behind.
+      # cancelled step left behind. The list can still name a Worker the suite
+      # has just deleted, so a failed delete is only logged; one that is really
+      # left is deleted by a later nightly.
       - name: Delete this job's Workers
         if: always()
         env:
@@ -216,7 +211,7 @@ jobs:
             while read -r name; do
               echo "deleting $name"
               curl -fsS -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-                "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true" > /dev/null
+                "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true" > /dev/null || echo "::warning::could not delete $name"
             done
 
   # One issue tracks a failing nightly: opened (or commented on) for each red

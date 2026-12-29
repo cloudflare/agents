@@ -606,7 +606,7 @@ export abstract class McpAgent<
         // Ensure we have a binding of some sort
         if (bindingValue == null || typeof bindingValue !== "object") {
           throw new Error(
-            `Could not find McpAgent binding for ${binding}. Did you update your wrangler configuration?`
+            `Could not find McpAgent binding for ${binding}. Did you add it to your cloudflare.config.ts?`
           );
         }
 

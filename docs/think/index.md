@@ -143,6 +143,12 @@ chats.
 
 ### Client
 
+React clients also need `react` and `@ai-sdk/react`:
+
+```sh
+npm install @ai-sdk/react react
+```
+
 ```tsx
 import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/think/react";
@@ -180,22 +186,34 @@ function Chat() {
 }
 ```
 
-### Wrangler configuration
+### cloudflare.config.ts
 
-Export each top-level Think class from the Worker entry and configure its
-Durable Object binding and migration explicitly.
+Export each top-level Think class from the Worker entry and declare its
+SQLite-backed Durable Object export and binding explicitly.
 
-```jsonc
-{
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "class_name": "MyAgent", "name": "MyAgent" }]
-  },
-  "migrations": [{ "new_sqlite_classes": ["MyAgent"], "tag": "v1" }],
-  "main": "src/server.ts"
-}
+```typescript
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-think-agent",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AI: bindings.ai({ dev: { remote: true } }),
+      MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+    }
+  }
+});
 ```
 
 ## Think vs AIChatAgent
@@ -567,10 +585,14 @@ bundled scripts through `run_skill_script`. It is experimental; prefer keeping
 skills in a Workspace and running scripts with `exec`. It needs a Worker Loader
 binding:
 
-```jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }]
-}
+```typescript
+// cloudflare.config.ts
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: { LOADER: bindings.workerLoader() }
+  }
+});
 ```
 
 ```typescript

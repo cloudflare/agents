@@ -6,9 +6,9 @@ import {
 } from "../index.ts";
 
 // Capability test fixtures (harness Durable Objects).
-// react-tests/setup.ts also boots this worker under wrangler's unstable_dev,
-// outside the vitest pool, so nothing it imports may import cloudflare:test:
-// a test driver that needs it goes in ./shared/, not ./capabilities/.
+// fixtures/react also serves some of these classes under `cf dev`, outside the
+// vitest pool, so nothing they import may import cloudflare:test: a test driver
+// that needs it goes in ./shared/, not ./capabilities/.
 export { CapabilityHarnessObject } from "./capabilities/harness.ts";
 import type { CapabilityHarnessObject } from "./capabilities/harness.ts";
 export {
@@ -108,7 +108,7 @@ export { InternalHostRouter } from "../browser/internal-hosts";
 import type { TestBrowserAgent } from "./agents/browser.ts";
 
 // Re-export all test agents so existing imports (e.g. `import { type Env } from "./worker"`)
-// and wrangler bindings continue to work.
+// and the bindings in cloudflare.config.ts continue to work.
 export {
   TestCodemodeMcpAgent,
   TestMcpAgent,
@@ -195,7 +195,7 @@ import type { TestRunFiberAgent } from "./agents/run-fiber";
 
 export type { TestState } from "./agents";
 
-// Re-export test workflows for wrangler
+// Re-export test workflows for cloudflare.config.ts
 export {
   TestProcessingWorkflow,
   SimpleTestWorkflow,
@@ -390,15 +390,6 @@ import {
   TestMcpAgent as McpAgentImpl
 } from "./agents";
 
-/** The history `/get-messages` returns, for a chat socket at the site root. */
-const SITE_ROOT_MESSAGES = [
-  {
-    id: "site-root-message",
-    role: "user",
-    parts: [{ type: "text", text: "hello from the site root" }]
-  }
-];
-
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -496,27 +487,6 @@ export default {
       const simulatedUserId = "auth-user";
       const agent = await getAgentByName(env.TestStateAgent, simulatedUserId);
       return agent.fetch(request);
-    }
-
-    // The site root, for clients whose basePath is "/". A WebSocket goes to
-    // the "site-root" TestStateAgent; any other request gets its path back.
-    if (url.pathname === "/") {
-      if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
-        const agent = await getAgentByName(env.TestStateAgent, "site-root");
-        return agent.fetch(request);
-      }
-      return Response.json(
-        { pathname: url.pathname },
-        { headers: { "Access-Control-Allow-Origin": "*" } }
-      );
-    }
-
-    // The chat history for a socket at the site root: useAgentChat's default
-    // loader adds /get-messages to the socket's path.
-    if (url.pathname === "/get-messages") {
-      return Response.json(SITE_ROOT_MESSAGES, {
-        headers: { "Access-Control-Allow-Origin": "*" }
-      });
     }
 
     return (

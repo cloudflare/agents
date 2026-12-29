@@ -126,8 +126,11 @@ function SetupCard({ setup }: { setup: SetupInfo | null }) {
         </code>
         {!isHttpsOrigin && (
           <Text size="xs" variant="secondary">
-            Telegram requires HTTPS. When running locally, use the Vite
-            Cloudflare tunnel URL printed in the terminal.
+            Telegram requires HTTPS, so register from the deployed Worker or
+            from a tunnel: press `t` then Enter in the terminal where `npm
+            start` is running, and open the URL it prints. While it is open,
+            anyone with the URL can use this dashboard and read your checkout's
+            source files.
           </Text>
         )}
         <Button onClick={setupWebhook} disabled={busy || !isHttpsOrigin}>

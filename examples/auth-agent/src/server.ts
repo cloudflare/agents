@@ -2,7 +2,7 @@
  * Worker entry point — routes requests to:
  * 1. /auth/*  → GitHub OAuth login, callback, logout, current user
  * 2. /chat    → user-scoped agent route resolved server-side
- * 3. /*       → Vite SPA (via wrangler assets config)
+ * 3. /*       → Vite SPA (via the assets config in cloudflare.config.ts)
  */
 
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";

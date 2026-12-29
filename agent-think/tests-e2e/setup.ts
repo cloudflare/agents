@@ -1,12 +1,12 @@
 /**
- * Vitest global setup/teardown: boot wrangler once for the whole E2E run.
+ * Vitest global setup/teardown: boot the dev server once for the whole E2E run.
  */
-import { startWrangler, stopWrangler } from "./harness";
+import { startDevServer, stopDevServer } from "./harness";
 
 export async function setup() {
-  await startWrangler();
+  await startDevServer();
 }
 
 export async function teardown() {
-  await stopWrangler();
+  await stopDevServer();
 }

@@ -1,16 +1,22 @@
+import { cloudflare } from "@cloudflare/vite-plugin";
 import react from "@vitejs/plugin-react";
+import agents from "agents/vite";
 import { defineConfig } from "vite";
 
-// Builds ONLY the read-only thread UI (a small React SPA) into
-// `dist/client`, which wrangler serves as static assets (see the
-// `assets` binding in wrangler.jsonc). The worker itself — the
-// AgentThink RPC entrypoint, the ThinkAgent DO, the container
-// backend — is built by wrangler from `src/index.ts`, not Vite, so
-// the container image build is unaffected.
+// Builds the read-only thread UI (a small React SPA), served as the Worker's
+// static assets, and the Worker itself (see cloudflare.config.ts). A build also
+// builds the container image, so it needs Docker.
 export default defineConfig({
-  plugins: [react()],
-  build: {
-    outDir: "dist/client",
-    emptyOutDir: true
-  }
+  plugins: [
+    agents(),
+    react(),
+    cloudflare({
+      // Keep local dev off the production account. The AI binding would
+      // otherwise open a remote session there, under this Worker's name, on
+      // every start, and nothing uses it.
+      remoteBindings: false,
+      // The runtime types come from @cloudflare/workers-types.
+      types: { includeRuntime: false }
+    })
+  ]
 });

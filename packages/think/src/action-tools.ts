@@ -20,6 +20,7 @@ import {
   type CompiledActionMetadata,
   type NormalizedActionAuthorization
 } from "./actions";
+import { sliceWellFormed } from "./slice-well-formed";
 import type { Think } from "./think";
 
 /**
@@ -162,7 +163,7 @@ export function safeStringifyActionOutput(output: unknown): {
 export function prepareActionOutputForModel(output: unknown): unknown {
   if (typeof output === "string") {
     if (output.length <= ACTION_OUTPUT_MAX_CHARS) return output;
-    return `${output.slice(0, ACTION_OUTPUT_MAX_CHARS)}\n\n[truncated ${output.length - ACTION_OUTPUT_MAX_CHARS} chars]`;
+    return `${sliceWellFormed(output, ACTION_OUTPUT_MAX_CHARS)}\n\n[truncated ${output.length - ACTION_OUTPUT_MAX_CHARS} chars]`;
   }
 
   const serialized = safeStringifyActionOutput(output);
@@ -181,7 +182,7 @@ export function prepareActionOutputForModel(output: unknown): unknown {
   return {
     truncated: true,
     chars: serialized.value.length,
-    preview: `${serialized.value.slice(0, ACTION_OUTPUT_MAX_CHARS)}\n\n[truncated ${serialized.value.length - ACTION_OUTPUT_MAX_CHARS} chars]`
+    preview: `${sliceWellFormed(serialized.value, ACTION_OUTPUT_MAX_CHARS)}\n\n[truncated ${serialized.value.length - ACTION_OUTPUT_MAX_CHARS} chars]`
   };
 }
 

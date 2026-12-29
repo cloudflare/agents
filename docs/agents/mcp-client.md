@@ -272,7 +272,7 @@ MCP server URLs are checked before connecting, to prevent Server-Side Request Fo
 
 Loopback URLs are allowed for local development: `localhost`, names ending in `.localhost`, `127.0.0.0/8` and `[::1]`.
 
-The check reads the URL only and does not resolve DNS. Deployed Workers cannot reach private networks; the check matters most under `wrangler dev` and in other runtimes.
+The check reads the URL only and does not resolve DNS. Deployed Workers cannot reach private networks; the check matters most under `cf dev` and in other runtimes.
 
 ### Return Value
 

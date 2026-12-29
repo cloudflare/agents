@@ -25,13 +25,12 @@ Human-in-the-loop (HITL) patterns allow agents to pause execution and wait for h
 
 Agents SDK supports multiple human-in-the-loop patterns. Choose based on your use case:
 
-| Use Case               | Pattern               | Best For                                           | Example                                                                                                        |
-| ---------------------- | --------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Long-running workflows | Workflow Approval     | Multi-step processes, durable approval gates       | [examples/workflows/](https://github.com/cloudflare/agents/tree/main/examples/workflows)                       |
-| AIChatAgent tools      | `needsApproval`       | Chat-based tool calls with `@cloudflare/ai-chat`   | [guides/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop)           |
-| OpenAI Agents SDK      | `needsApproval`       | Using OpenAI's agent SDK with conditional approval | [openai-sdk/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/openai-sdk/human-in-the-loop)   |
-| Client-side tools      | `onToolCall`          | Tools that need browser APIs or user interaction   | Pattern below                                                                                                  |
-| Stateless servers      | Stateless Elicitation | Current MCP tools requesting structured input      | [examples/mcp-elicitation-mrtr/](https://github.com/cloudflare/agents/tree/main/examples/mcp-elicitation-mrtr) |
+| Use Case               | Pattern               | Best For                                         | Example                                                                                                        |
+| ---------------------- | --------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| Long-running workflows | Workflow Approval     | Multi-step processes, durable approval gates     | [examples/workflows/](https://github.com/cloudflare/agents/tree/main/examples/workflows)                       |
+| AIChatAgent tools      | `needsApproval`       | Chat-based tool calls with `@cloudflare/ai-chat` | [examples/ai-chat/](https://github.com/cloudflare/agents/tree/main/examples/ai-chat)                           |
+| Client-side tools      | `onToolCall`          | Tools that need browser APIs or user interaction | Pattern below                                                                                                  |
+| Stateless servers      | Stateless Elicitation | Current MCP tools requesting structured input    | [examples/mcp-elicitation-mrtr/](https://github.com/cloudflare/agents/tree/main/examples/mcp-elicitation-mrtr) |
 
 ### Decision Guide
 
@@ -367,7 +366,7 @@ This sends a `tool_result` to the LLM with your custom error text, so it can res
 
 `addToolOutput` with `state: "output-error"` does **not** auto-continue — it gives you full control over what happens next. If you want the LLM to respond to the error, call `sendMessage()` afterward.
 
-See the complete example: [guides/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop)
+See the complete example: [examples/ai-chat/](https://github.com/cloudflare/agents/tree/main/examples/ai-chat)
 
 ### Surviving restarts while waiting for a human
 
@@ -431,46 +430,6 @@ const { messages, sendMessage } = useAgentChat({
 ```
 
 The server receives the tool output via `CF_AGENT_TOOL_RESULT` and can auto-continue the conversation when `stopWhen` allows another step, letting the LLM respond to the location data in the same turn.
-
-### OpenAI Agents SDK Pattern
-
-When using the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/), use the `needsApproval` function for conditional approval:
-
-```typescript
-import { Agent as CloudflareAgent } from "agents";
-import { Agent as OpenAIAgent, tool, run } from "@openai/agents";
-import { z } from "zod";
-
-export class WeatherAgent extends CloudflareAgent<Env> {
-  async processQuery(query: string) {
-    const weatherTool = tool({
-      name: "get_weather",
-      description: "Get weather for a location",
-      parameters: z.object({ location: z.string() }),
-
-      // Conditional approval - only for certain locations
-      needsApproval: async (_context, { location }) => {
-        return location === "San Francisco"; // Require approval for SF
-      },
-
-      execute: async ({ location }) => {
-        const conditions = ["sunny", "cloudy", "rainy"];
-        return conditions[Math.floor(Math.random() * conditions.length)];
-      }
-    });
-
-    const openaiAgent = new OpenAIAgent({
-      name: "Weather assistant",
-      instructions: "Help the user check the weather.",
-      tools: [weatherTool]
-    });
-
-    return run(openaiAgent, query);
-  }
-}
-```
-
-See the complete example: [openai-sdk/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/openai-sdk/human-in-the-loop)
 
 ### MCP Elicitation
 
@@ -649,8 +608,7 @@ async submitForApproval(request: ApprovalRequest): Promise<string> {
 | Pattern               | Location                                                                                                       | Description                                        |
 | --------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | Workflow approval     | [examples/workflows/](https://github.com/cloudflare/agents/tree/main/examples/workflows)                       | Multi-step task processing with approval gate      |
-| AIChatAgent tools     | [guides/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop)           | Chat tool approval with needsApproval + onToolCall |
-| OpenAI Agents SDK     | [openai-sdk/human-in-the-loop/](https://github.com/cloudflare/agents/tree/main/openai-sdk/human-in-the-loop)   | Conditional tool approval with modal               |
+| AIChatAgent tools     | [examples/ai-chat/](https://github.com/cloudflare/agents/tree/main/examples/ai-chat)                           | Chat tool approval with needsApproval + onToolCall |
 | Stateless Elicitation | [examples/mcp-elicitation-mrtr/](https://github.com/cloudflare/agents/tree/main/examples/mcp-elicitation-mrtr) | Stateless multi-round input                        |
 
 For detailed API documentation, see:

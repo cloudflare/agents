@@ -260,8 +260,8 @@ export default {
 
 The example intentionally does not fall back to `routeAgentRequest()`. That
 would let a client address `/agents/assistant-directory/<login>` or a chat by id
-without passing the authenticated `/chat*` gate. `wrangler.jsonc` routes only
-`/auth/*`, `/chat`, and `/chat/*` to the Worker with `run_worker_first`.
+without passing the authenticated `/chat*` gate. `cloudflare.config.ts` routes only
+`/auth/*`, `/chat`, and `/chat/*` to the Worker with `assets.runWorkerFirst`.
 
 The directory then gates which chats can be reached. `onBeforeSubAgent` runs
 before a child is woken, so an unknown or deleted chat id gets a 404:

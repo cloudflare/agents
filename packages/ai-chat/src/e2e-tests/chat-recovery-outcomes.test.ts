@@ -11,23 +11,14 @@
  * real content to persist or drop).
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
-import {
-  createWranglerHarness,
-  killProcess,
-  killProcessOnPort,
-  pollUntil,
-  rpcCall,
-  sendChatMessage,
-  sleep
-} from "./harness";
+import { cfDevServer, sleep } from "../../../../scripts/e2e/cf-dev";
+import { pollUntil, rpcCall, sendChatMessage } from "./harness";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 18800;
-const PERSIST_DIR = path.join(__dirname, ".wrangler-chat-outcomes-state");
+const server = cfDevServer({
+  fixtureDir: path.resolve(import.meta.dirname, "../../fixtures/e2e"),
+  port: 18800
+});
 
 type RecoveryStatus = {
   recoveryCount: number;
@@ -36,67 +27,31 @@ type RecoveryStatus = {
   assistantMessages: number;
 };
 
-const harness = createWranglerHarness({
-  port: PORT,
-  persistDir: PERSIST_DIR,
-  configPath: path.join(__dirname, "wrangler.jsonc"),
-  cwd: __dirname,
-  label: "outcomes"
-});
-
 function agentUrl(slug: string, name: string): string {
-  return `${harness.url}/agents/${slug}/${name}`;
+  return `${server.url}/agents/${slug}/${name}`;
 }
 
 /** Interrupt a turn after it has flushed a non-empty partial, then restart. */
-async function interruptAfterPartial(
-  url: string,
-  wrangler: ChildProcess
-): Promise<ChildProcess> {
+async function interruptAfterPartial(url: string): Promise<void> {
   await sendChatMessage(url, "tell me something long");
   // 6s: the 500ms/chunk mock streams past the 10-chunk flush threshold, so the
   // partial is recoverable (non-empty) when killed.
   await sleep(6000);
   expect((await rpcCall(url, "hasFiberRows")) as boolean).toBe(true);
 
-  await killProcess(wrangler);
-  await harness.waitForPortFree();
-  const next = harness.start();
-  await harness.waitForReady();
-  return next;
+  await server.restart();
 }
 
 describe("chat recovery outcome options e2e", () => {
-  let wrangler: ChildProcess | null = null;
+  beforeEach(() => server.clean());
 
-  beforeEach(() => {
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
-
-  afterEach(async () => {
-    if (wrangler) {
-      await killProcess(wrangler);
-      wrangler = null;
-    }
-    killProcessOnPort(PORT);
-    try {
-      fs.rmSync(PERSIST_DIR, { recursive: true, force: true });
-    } catch {
-      // OK
-    }
-  });
+  afterEach(() => server.clean());
 
   it("persists the partial but does not re-run the turn when onChatRecovery returns { continue: false }", async () => {
     const url = agentUrl("chat-no-continue-agent", "outcome-no-continue");
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.start();
 
-    wrangler = await interruptAfterPartial(url, wrangler);
+    await interruptAfterPartial(url);
 
     const status = await pollUntil(
       "no-continue recovery",
@@ -132,10 +87,9 @@ describe("chat recovery outcome options e2e", () => {
       "chat-no-persist-no-continue-agent",
       "outcome-no-persist"
     );
-    wrangler = harness.start();
-    await harness.waitForReady();
+    await server.start();
 
-    wrangler = await interruptAfterPartial(url, wrangler);
+    await interruptAfterPartial(url);
 
     const status = await pollUntil(
       "no-persist recovery",
