@@ -1,10 +1,7 @@
 import { createWorkersAI } from "workers-ai-provider";
-import { routeAgentRequest, callable } from "agents";
-import { createBrowserTools } from "agents/browser/ai";
-
-// The browser tool runs on a durable codemode runtime that lives in a facet
-// of the agent — the facet class must be exported from the worker entry.
-export { CodemodeRuntime } from "@cloudflare/codemode";
+import { routeAgentRequest, callable, type AgentContext } from "agents";
+import { Browser, browserRun } from "agents/browser";
+import { browserTool } from "agents/browser/ai-sdk";
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
 import {
   streamText,
@@ -19,6 +16,7 @@ import { z } from "zod";
  * AI Chat Agent showcasing @cloudflare/ai-chat features:
  * - streamText with toUIMessageStreamResponse (simplest pattern)
  * - Server-side tools with execute
+ * - A browser that stays open between turns (browserTool)
  * - Client-side tools (no execute, handled via onToolCall)
  * - Tool approval with needsApproval
  * - Message pruning for long conversations
@@ -36,6 +34,15 @@ export class ChatAgent extends AIChatAgent {
 
   // Wait for MCP connections to restore after hibernation before processing messages
   waitForMcpConnections = true;
+
+  // One browser per agent. It stays open between turns, so the next message
+  // continues with the same tabs and cookies.
+  browser = new Browser({ provider: browserRun(this.env.BROWSER) });
+
+  constructor(ctx: AgentContext, env: Env) {
+    super(ctx, env);
+    this.lifecycle.use(this.browser);
+  }
 
   onStart() {
     // Configure OAuth popup behavior for MCP servers that require authentication
@@ -76,24 +83,15 @@ export class ChatAgent extends AIChatAgent {
 
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const mcpTools = this.mcp.getAITools();
-    // Kitesurf is scoped to one CDP WebSocket, so this example exposes only
-    // the one-shot browser_execute tool. Browser Run's binding-backed Quick
-    // Action RPC does not currently expose a Kitesurf engine selector.
-    const browserTools = createBrowserTools({
-      ctx: this.ctx,
-      browser: this.env.BROWSER,
-      loader: this.env.LOADER,
-      session: { browser: "kitesurf" },
-      quickActions: false
-    });
     const workersai = createWorkersAI({ binding: this.env.AI });
 
     const tools = {
       // MCP tools from connected servers
       ...mcpTools,
 
-      // One-shot Kitesurf CDP browser_execute tool
-      ...browserTools,
+      // Drives the browser with code the model writes, which runs in Dynamic
+      // Workers from env.LOADER
+      browser: browserTool({ browser: this.browser, loader: this.env.LOADER }),
 
       // Server-side tool: executes automatically
       getWeather: tool({
@@ -162,10 +160,8 @@ export class ChatAgent extends AIChatAgent {
       }),
       instructions:
         "You are a helpful assistant. You can check the weather, get the user's timezone, " +
-        "run calculations, and browse the web with Kitesurf. " +
-        "Use browser_execute for browsing requests and follow the cdp connector's documented " +
-        "method shapes and Kitesurf lifecycle guidance. Complete each browser task in one " +
-        "execution; do not pause it for approval. " +
+        "run calculations, and browse the web with the browser tool. " +
+        "Your browser stays open between messages, so continue from the page it's on. " +
         "For calculations with large numbers (over 1000), you need user approval first.",
       // Prune old tool calls and reasoning to save tokens on long conversations.
       // Passing `tools` lets each tool's `toModelOutput` shrink persisted

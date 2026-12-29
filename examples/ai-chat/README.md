@@ -7,7 +7,7 @@ A complete chat application built with `@cloudflare/ai-chat` showcasing the reco
 **Server (`src/server.ts`):**
 
 - `toUIMessageStreamResponse()` -- the simplest streaming pattern
-- One-shot Kitesurf browser automation via the CDP-backed `browser_execute` tool from `agents/browser/ai`
+- [`browserTool`](../../docs/agents/browse-the-web.md#persistent-browser) from `agents/browser/ai-sdk` -- one Chromium browser that stays open between turns, so tabs, cookies and logins carry over
 - Server-side tools with `execute` (weather lookup)
 - Client-side tools without `execute` (browser timezone)
 - Tool approval with `needsApproval` (calculation with amount threshold)
@@ -32,17 +32,18 @@ npm start
 
 Uses Workers AI (no API key needed) with `@cf/deepseek-ai/deepseek-v4.1-flash-1017`.
 
-The Browser Run binding is configured with `remote: true`, so Kitesurf runs remotely while the rest of the Worker runs locally. No separate browser process is required.
+The Browser Run binding is configured with `remote: true`, so the browser runs remotely while the rest of the Worker runs locally. No separate browser process is required.
 
 ## Try it
 
-- "Open https://example.com and tell me the page title" -- navigates and evaluates the page through Kitesurf CDP
-- "Visit https://developers.cloudflare.com/agents/ and summarize the page" -- reads a page in one Kitesurf execution
-- "Take a screenshot of https://example.com" -- captures the page through Kitesurf and renders the image inline.
-- "Visit https://example.com, list its links, and take a screenshot" -- exercises multi-step automation over one Kitesurf connection
+- "Open https://example.com and tell me the page title" -- opens the page and reads its title
+- Then "Follow the link on that page and tell me where it goes" -- continues in the same browser, on the page left open by the last turn
+- "Visit https://developers.cloudflare.com/agents/ and summarize the page" -- opens a page and reads its text
+- "Take a screenshot of https://example.com" -- captures the page and renders the image inline
+- "Visit https://example.com, list its links, and take a screenshot" -- several steps in one request
 - "What's the weather in London?" -- server-side tool, executes automatically
 - "What timezone am I in?" -- client-side tool, browser provides the result
-- "Calculate 150 \* 3, amount is $450" -- requires approval before executing
+- "What is 5000 + 3000?" -- asks for approval first, because a number is over 1000
 - Have a long conversation -- old tool calls are pruned from LLM context automatically
 
-This example uses Kitesurf as a one-shot browser and disables Quick Actions, which cannot currently select the Kitesurf engine.
+An idle browser closes after 10 minutes, and the next request starts a new one. Pass `keepAliveMs` (up to 20 minutes) to `browserRun()` to keep it longer.
