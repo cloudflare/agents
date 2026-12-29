@@ -21,6 +21,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Dependencies and browsers are installed fresh on every run.
+cache-mode: none
+
 jobs:
   # Suites on local workerd (`wrangler dev`, SIGKILL) and Playwright against a
   # mock Worker: no model, no deployment.
