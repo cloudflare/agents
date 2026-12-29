@@ -195,7 +195,9 @@ jobs:
           RUN_DEPLOYED_E2E: ${{ matrix.env_deployed && '1' || '' }}
         run: ${{ matrix.run }}
       # The suites delete their Workers; this catches the ones a failed or
-      # cancelled step left behind.
+      # cancelled step left behind. The list can still name a Worker the suite
+      # has just deleted, so a failed delete is only logged; one that is really
+      # left is deleted by a later nightly.
       - name: Delete this job's Workers
         if: always()
         env:
@@ -209,7 +211,7 @@ jobs:
             while read -r name; do
               echo "deleting $name"
               curl -fsS -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-                "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true" > /dev/null
+                "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true" > /dev/null || echo "::warning::could not delete $name"
             done
 
   # One issue tracks a failing nightly: opened (or commented on) for each red

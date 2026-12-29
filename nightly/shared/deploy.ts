@@ -2,6 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 /** The folder of a fixture Worker (`nightly/fixtures/<name>`). */
 export const fixture = (name: string) =>
@@ -47,7 +48,31 @@ function cf(args: string[], dir: string, env: Record<string, string> = {}) {
  * that carry `key`, and `/ready` answers `ready:<build>`. The version id
  * this deploy made is printed once that build answers.
  */
-export async function deploy(opts: {
+export async function deploy(opts: DeployOptions): Promise<string> {
+  try {
+    return await deployOnce(opts);
+  } catch (error) {
+    annotateFailedDeploy(opts.name, error);
+    throw error;
+  }
+}
+
+/**
+ * Put a failed deploy in the job's annotations. Most suites deploy in
+ * vitest's global setup, and vitest annotates failed tests only, so the reason
+ * would be in the job log alone. Gardener's `nightly-fix` task reads
+ * annotations and cannot read logs.
+ */
+function annotateFailedDeploy(name: string, error: unknown) {
+  if (!process.env.GITHUB_ACTIONS) return;
+  const message = stripVTControlCharacters(String(error))
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A");
+  process.stdout.write(`::error title=Deploying ${name} failed::${message}\n`);
+}
+
+type DeployOptions = {
   dir: string;
   name: string;
   key: string;
@@ -64,7 +89,9 @@ export async function deploy(opts: {
    * requests to its objects.
    */
   sockets?: string[];
-}): Promise<string> {
+};
+
+async function deployOnce(opts: DeployOptions): Promise<string> {
   const out = await retried(opts.name, () =>
     cf(
       [

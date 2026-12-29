@@ -11,7 +11,11 @@ export default defineConfig({
     // No retries: a failure is a bug in the product or the driver.
     retry: 0,
     // Every test's name, with its seed, also on a green run.
-    reporters: ["verbose"],
+    // Naming a reporter turns off vitest's own `github-actions` one, which
+    // puts failed tests in the job's annotations.
+    reporters: process.env.GITHUB_ACTIONS
+      ? ["verbose", "github-actions"]
+      : ["verbose"],
     // Every room runs at once (the night's four and the pinned ones): the
     // fuzz time, then up to 150 s to settle and a minute for the late tab
     // and the checks.
