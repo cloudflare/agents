@@ -1,0 +1,41 @@
+name: Bug report
+description: Tell us about something that isn't working the way it should
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you building, and how did this come up?
+      description: >-
+        A rough, high-level idea is all we need. It helps us see the problem from your side. Working
+        on something internal or confidential? No names or details needed: "a customer support agent
+        for an internal tool" is plenty.
+      placeholder: >-
+        A customer support agent for an internal tool. Approvals stopped working after we upgraded
+        last week.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Tell us what you saw, with any error text. You can paste screenshots here too.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Steps or a small code snippet, if you have them.
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+  - type: input
+    id: version
+    attributes:
+      label: Which version are you using?
+      placeholder: agents 0.38.1
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else?
