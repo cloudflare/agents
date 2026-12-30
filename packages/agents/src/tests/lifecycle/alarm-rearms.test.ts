@@ -1,8 +1,12 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
-import { nextLiveWake } from "../../lifecycle/live-wake";
-import type { LongRunRoot } from "../agents/long-run";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  isLiveWake,
+  liveWakePhase,
+  nextLiveWake
+} from "../../lifecycle/live-wake";
+import { LongRunRoot } from "../agents/long-run";
 import { withScriptedLifecycle } from "../helpers/scripted-lifecycle";
 import {
   AlarmMeter,
@@ -151,4 +155,84 @@ describe("a Task run that stays running for two minutes", () => {
     },
     30_000
   );
+});
+
+/** Start a fiber on a root of its own, and give it back with its meter. */
+async function withHeldFiber(
+  options: { keepAliveIntervalMs?: number },
+  test: (held: {
+    root: LongRunRoot;
+    meter: AlarmMeter;
+    storage: DurableObjectStorage;
+    phase: number;
+  }) => Promise<void>
+): Promise<void> {
+  LongRunRoot.options = options;
+  const name = crypto.randomUUID();
+  const stub = env.LongRunRoot.getByName(name);
+  await runInDurableObject(stub, async (root: LongRunRoot, { storage }) => {
+    const meter = new AlarmMeter(storage, () => root.alarm());
+    const phase = liveWakePhase(`LongRunRoot:${name}`);
+    try {
+      // Midway between two live wakes: how the claim's end and the live wakes
+      // fall together depends on it.
+      meter.skip(nextLiveWake(phase, Date.now()) + 4_500 - Date.now());
+      await root.startHeldFiber();
+      await test({ root, meter, storage, phase });
+    } finally {
+      root.endRun();
+      meter.restoreClock();
+    }
+  });
+}
+
+describe("a fiber that stays running for two minutes", () => {
+  afterEach(() => {
+    LongRunRoot.options = {};
+  });
+
+  // `keepAliveIntervalMs` is how long a fiber's claim lasts. One no longer
+  // than the live wake interval is the fiber's only wake, at the rate asked
+  // for; a longer one adds nothing to the live wakes.
+  it.each([
+    { keepAliveIntervalMs: 30_000, most: 7 },
+    { keepAliveIntervalMs: 12_000, most: 7 },
+    { keepAliveIntervalMs: 9_500, most: 7 },
+    { keepAliveIntervalMs: 9_000, most: 7 },
+    { keepAliveIntervalMs: 6_000, most: 10 },
+    { keepAliveIntervalMs: 5_000, most: 12 }
+  ])(
+    "wakes its object at most $most times a minute with keepAliveIntervalMs $keepAliveIntervalMs",
+    async ({ keepAliveIntervalMs, most }) => {
+      await withHeldFiber({ keepAliveIntervalMs }, async ({ meter }) => {
+        const { wakes, gaps } = await measureTwoMinutes(
+          `fiber, keepAliveIntervalMs ${keepAliveIntervalMs}`,
+          meter,
+          [],
+          async () => {}
+        );
+        expect(wakes).toBeLessThanOrEqual(most);
+        // Never later than its claim, or than a live wake.
+        const longest = Math.min(keepAliveIntervalMs, 9_000);
+        expect(Math.max(...gaps)).toBeLessThan(longest + 200);
+      });
+    }
+  );
+
+  it("keeps its wake on the grid whenever in its claim it is joined", async () => {
+    await withHeldFiber({}, async ({ root, meter, storage, phase }) => {
+      const wakes = new Set<boolean>();
+      // At each second of four claims, joining it sets the wake anew.
+      for (let second = 0; second < 120; second++) {
+        await meter.pass(1_000);
+        await root.rejoinHeldFiber();
+        for (const { time } of storage.sql.exec<{ time: number }>(
+          "SELECT time FROM cf_agents_jobs WHERE id LIKE 'task:%'"
+        )) {
+          wakes.add(isLiveWake(phase, time));
+        }
+      }
+      expect([...wakes]).toEqual([true]);
+    });
+  });
 });
