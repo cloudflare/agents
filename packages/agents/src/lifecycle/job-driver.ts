@@ -962,9 +962,12 @@ export class JobDriver {
     }
   }
 
+  /** Live wakes are left out: any number of running runs share one time. */
   #warnBacklog(due: ReadonlyArray<JobStorageRow>): void {
     const counts = new Map<string, number>();
+    const phase = this.#options.liveWakePhase();
     for (const row of due) {
+      if (isLiveWake(phase, row.time)) continue;
       counts.set(row.capability, (counts.get(row.capability) ?? 0) + 1);
     }
     for (const [owner, count] of counts) {

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isLiveWake,
   liveWakePhase,
@@ -234,5 +234,54 @@ describe("a fiber that stays running for two minutes", () => {
       }
       expect([...wakes]).toEqual([true]);
     });
+  });
+});
+
+describe("the backlog warning", () => {
+  /** How often `run` made the driver warn about a backlog of due jobs. */
+  async function backlogWarnings(run: () => Promise<void>): Promise<number> {
+    const warn = vi.spyOn(console, "warn");
+    try {
+      await run();
+      return warn.mock.calls.filter(([message]) =>
+        String(message).includes("in a single alarm cycle")
+      ).length;
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it("is not given for 10 runs woken together", async () => {
+    const stub = env.LongRunRoot.getByName(crypto.randomUUID());
+    const warnings = await backlogWarnings(() =>
+      runInDurableObject(stub, async (root: LongRunRoot, state) => {
+        const meter = new AlarmMeter(state.storage, () => root.alarm());
+        try {
+          for (let i = 0; i < 10; i++) await root.startRun(`run-${i}`);
+          await meter.pass(20_000);
+          expect(meter.wakes.at(-1)?.due).toHaveLength(10);
+        } finally {
+          root.endRun();
+          meter.restoreClock();
+        }
+      })
+    );
+    expect(warnings).toBe(0);
+  });
+
+  it("is given for 10 ordinary jobs due together", async () => {
+    const warnings = await backlogWarnings(() =>
+      withScriptedLifecycle(
+        () => {},
+        async ({ jobs, meter, phase }) => {
+          const live = nextLiveWake(phase, Date.now() + 1_000);
+          for (let i = 0; i < 10; i++) {
+            await jobs.push({ id: `job-${i}`, fn: "tick", time: live + 1 });
+          }
+          await meter.pass(live + 1 - Date.now());
+        }
+      )
+    );
+    expect(warnings).toBe(1);
   });
 });
