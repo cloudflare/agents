@@ -308,6 +308,15 @@ export class Browser extends LifecycleCapability {
   readonly #key: string;
   readonly #adapter: BrowserProviderAdapter;
   #store?: ListableBrowserSessionStore;
+  /**
+   * How many times {@link close} was called. A `resolve()` or `connect()`
+   * notes it when it starts and fails once it has changed: close() ends every
+   * use that began before it. In memory, because a call never outlives this
+   * object: after a restart, the old object's storage writes fail.
+   */
+  #closeCount = 0;
+  /** Launches in progress, for close() to wait for when it finds no record. */
+  readonly #launches = new Set<Promise<LaunchedBrowser | undefined>>();
 
   constructor(options: BrowserOptions) {
     const name = options.name ?? DEFAULT_BROWSER_NAME;
@@ -324,19 +333,39 @@ export class Browser extends LifecycleCapability {
   /**
    * Reattach to the browser when it is still alive, otherwise create a fresh
    * one. See {@link ResolvedBrowser.restarted} for the mortality signal.
+   * Rejects when {@link close} is called before it resolves.
    */
   async resolve(): Promise<ResolvedBrowser> {
+    const closeCount = this.#closeCount;
+    const resolved = await this.#resolveUnlessClosed(closeCount);
+    // close() can land during its last await, after its own checks.
+    this.#throwIfClosedSince(closeCount);
+    return resolved;
+  }
+
+  /** {@link resolve}, for a call that began when `closeCount` was current. */
+  async #resolveUnlessClosed(closeCount: number): Promise<ResolvedBrowser> {
     const { name } = this;
     const key = this.#key;
 
     // Dead-browser recovery consumes two attempts (retire, then create).
     for (let attempt = 0; attempt < 4; attempt++) {
       const existing = await this.#readStored();
+      this.#throwIfClosedSince(closeCount);
 
       if (existing === undefined) {
         // No browser on record: create one. The commit reports whether the
         // name was ever used before (see #createAndCommit).
-        const { session, restarted } = await this.#createAndCommit();
+        const launch = this.#createAndCommit(closeCount);
+        this.#launches.add(launch);
+        let launched: LaunchedBrowser | undefined;
+        try {
+          launched = await launch;
+        } finally {
+          this.#launches.delete(launch);
+        }
+        if (!launched) throw this.#closedDuringCallError();
+        const { session, restarted } = launched;
         return { name, restarted, ...resolvedFields(session) };
       }
 
@@ -381,7 +410,8 @@ export class Browser extends LifecycleCapability {
    *
    * If the browser expires between the liveness probe and the WebSocket
    * upgrade, the record is retired and the browser resolved once more, so
-   * the caller gets a fresh browser instead of an error.
+   * the caller gets a fresh browser instead of an error. When {@link close}
+   * is what ended it, the call rejects instead.
    */
   async connect(
     options: BrowserConnectOptions = {}
@@ -393,7 +423,8 @@ export class Browser extends LifecycleCapability {
     // Every session gets the host connection, because dialog answering is
     // always on. An off switch for it would go here.
     const withObserver = options.hostConnection === true;
-    let resolved = await this.resolve();
+    const closeCount = this.#closeCount;
+    let resolved = await this.#resolveUnlessClosed(closeCount);
     let cdp: CdpConnection;
     // Both start now: the model's socket, then the observer's beside it.
     let opening = this.#open(resolved);
@@ -402,20 +433,26 @@ export class Browser extends LifecycleCapability {
       cdp = await opening;
     } catch (error) {
       dropObserver(observer);
+      // Replace a browser that died on its own, not one close() ended.
+      this.#throwIfClosedSince(closeCount);
       if (!(error instanceof BrowserSessionGoneError)) throw error;
       await this.#retireIfCurrent(resolved.sessionId);
-      resolved = await this.resolve();
+      resolved = await this.#resolveUnlessClosed(closeCount);
       opening = this.#open(resolved);
       observer = withObserver ? this.#openObserver(resolved) : undefined;
       try {
         cdp = await opening;
       } catch (retryError) {
         dropObserver(observer);
+        this.#throwIfClosedSince(closeCount);
         throw retryError;
       }
     }
     try {
+      // The socket can open before close() reaches the provider.
+      this.#throwIfClosedSince(closeCount);
       const entered = await this.#enterScope(scope, resolved.sessionId);
+      this.#throwIfClosedSince(closeCount);
       const { hostObserver: hook } = this.#options;
       return {
         ...this.#connection(resolved, scope, cdp, entered),
@@ -516,21 +553,36 @@ export class Browser extends LifecycleCapability {
    * `restarted: true`) and close its provider session. Returns `false` when
    * there was nothing to close.
    *
+   * It ends every use of the browser that began before it. Open connections
+   * drop, and a `resolve()` or `connect()` still starting or connecting to
+   * the browser rejects. A browser that was still launching is closed once
+   * it has started and never recorded; with no other browser to close, this
+   * waits for that, so don't call it inside `blockConcurrencyWhile()`, which
+   * would keep the launch from finishing. Calls made after `close()` start a
+   * new browser.
+   *
    * The provider close is best-effort: the retired record is the durable
    * outcome, and a browser whose close failed is unreachable through this
    * store, so the provider reclaims it once idle (Browser Run: after
    * `keepAliveMs`, at most 20 minutes).
    */
   async close(): Promise<boolean> {
+    // Both before the first await, so calls made after this one aren't ended.
+    this.#closeCount++;
+    const launches = [...this.#launches];
     let stored: StoredBrowserSession | undefined;
     const lock = await this.#sessionStore.acquireLock(this.#key);
     try {
-      const current = await this.#sessionStore.get(this.#key);
-      if (!current) return false;
-      stored = current;
-      await this.#retire(current);
+      stored = await this.#sessionStore.get(this.#key);
+      if (stored) await this.#retire(stored);
     } finally {
       await lock.release();
+    }
+    if (!stored) {
+      // Each launch closes its own browser (see #createAndCommit). Outside
+      // the lock, which they need. One that failed left nothing to close.
+      const settled = await Promise.allSettled(launches);
+      return settled.some(({ status }) => status === "fulfilled");
     }
     try {
       await this.#adapter.close(stored.sessionId);
@@ -755,6 +807,17 @@ export class Browser extends LifecycleCapability {
     return internalHostTargetsPrefix(this.name) + host;
   }
 
+  /** Fail a call that began before {@link close} was last called. */
+  #throwIfClosedSince(closeCount: number): void {
+    if (this.#closeCount !== closeCount) throw this.#closedDuringCallError();
+  }
+
+  #closedDuringCallError(): Error {
+    return new Error(
+      `Browser "${this.name}" was closed while it was starting or connecting. Call again to start a new browser.`
+    );
+  }
+
   async #closeQuietly(sessionId: string): Promise<void> {
     try {
       await this.#adapter.close(sessionId);
@@ -934,11 +997,16 @@ export class Browser extends LifecycleCapability {
    * resolver always sees either the record or the marker.
    */
   async #retire(current: StoredBrowserSession): Promise<void> {
+    await this.#markRetired(current);
+    await this.#sessionStore.delete(this.#key);
+  }
+
+  /** Write the retired marker for `session`. Callers hold the key lock. */
+  async #markRetired(session: StoredBrowserSession): Promise<void> {
     await this.#sessionStore.set(retiredBrowserSessionKey(this.name), {
-      ...current,
+      ...session,
       closedAt: Date.now()
     });
-    await this.#sessionStore.delete(this.#key);
   }
 
   /**
@@ -952,11 +1020,14 @@ export class Browser extends LifecycleCapability {
    * existed, and only first-ever use of the name is not a restart. Markers
    * are permanent, so reading at commit time also catches a browser that
    * was created and closed while this create was in flight.
+   *
+   * Resolves with `undefined` when {@link close} was called since
+   * `closeCount`: the new browser is closed and only its retired marker is
+   * written, so the next resolve reports `restarted: true`.
    */
-  async #createAndCommit(): Promise<{
-    session: StoredBrowserSession;
-    restarted: boolean;
-  }> {
+  async #createAndCommit(
+    closeCount: number
+  ): Promise<LaunchedBrowser | undefined> {
     const info = await this.#adapter.create({
       owner: this.#internalHostOwner()
     });
@@ -971,19 +1042,30 @@ export class Browser extends LifecycleCapability {
 
     let winner: StoredBrowserSession | undefined;
     let restarted: boolean;
+    let closed: boolean;
     const lock = await this.#sessionStore.acquireLock(this.#key);
     try {
       restarted =
         (await this.#sessionStore.get(retiredBrowserSessionKey(this.name))) !==
         undefined;
       const current = await this.#sessionStore.get(this.#key);
-      if (current === undefined) {
+      // Checked right before the write: a close() called after this waits
+      // for the lock and finds the record.
+      closed = this.#closeCount !== closeCount;
+      if (closed) {
+        await this.#markRetired(stored);
+      } else if (current === undefined) {
         await this.#sessionStore.set(this.#key, stored);
       } else {
         winner = current;
       }
     } finally {
       await lock.release();
+    }
+
+    if (closed) {
+      await this.#closeQuietly(stored.sessionId);
+      return undefined;
     }
 
     if (winner) {
@@ -1008,6 +1090,12 @@ export class Browser extends LifecycleCapability {
       await lock.release();
     }
   }
+}
+
+/** What a launch committed: its own browser, or the one that beat it. */
+interface LaunchedBrowser {
+  session: StoredBrowserSession;
+  restarted: boolean;
 }
 
 /** Disconnect an observer connection nobody will take. */

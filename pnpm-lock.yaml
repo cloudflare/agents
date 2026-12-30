@@ -4250,8 +4250,8 @@ importers:
         specifier: ^0.2.3
         version: 0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.1.2)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
       capnweb:
-        specifier: ^0.12.0
-        version: 0.12.0
+        specifier: ^0.12.0 || ^0.13.0
+        version: 0.13.1
       cron-schedule:
         specifier: ^6.0.0
         version: 6.0.0
@@ -4554,7 +4554,7 @@ importers:
   packages/hono-agents:
     devDependencies:
       agents:
-        specifier: ^0.38.0
+        specifier: ^0.39.0
         version: link:../agents
       hono:
         specifier: ^4.13.26
@@ -9619,6 +9619,9 @@ packages:
 
   capnweb@0.12.0:
     resolution: {integrity: sha512-jgZ/LMtMVTi+RVlooIslH78Gg23XbDTdvcLghWx3oz17D6u5GuJARt+uhZk/wcTo+f81eeabfnow4d3zLBj+JQ==}
+
+  capnweb@0.13.1:
+    resolution: {integrity: sha512-JEE/MYKv41blYv5MGGzKiT3DT4qz00AQ+NsmPSdVFVSKuy2/ggUI4aDGJO+jEvAXNXuZURoxo7hCfx+VKbM32g==}
 
   capnweb@0.8.0:
     resolution: {integrity: sha512-BK/TuXUiyfLSKsmjojn70yN7oYG/JJzoURZ3tckjg5Zj2KcygPm0A5jyOlswK7SYB4f0Gh9tt+RZ132b80iLfA==}
@@ -20426,6 +20429,8 @@ snapshots:
   caniuse-lite@1.0.30001810: {}
 
   capnweb@0.12.0: {}
+
+  capnweb@0.13.1: {}
 
   capnweb@0.8.0: {}
 

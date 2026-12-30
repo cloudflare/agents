@@ -65,7 +65,7 @@ Respond with ONLY valid JSON, no markdown fences:
   @callable()
   async generateNarration(text: string): Promise<string> {
     const client = createClient(this.env.ELEVENLABS_API_KEY);
-    const audio = await client.textToSpeech.convert("JBFqnCBsd6RMkjVDRZzb", {
+    const audio = await client.textToSpeech.convert("6WwXjDDEMyNmFG95zycZ", {
       text,
       modelId: "eleven_multilingual_v2",
       outputFormat: "mp3_44100_128"

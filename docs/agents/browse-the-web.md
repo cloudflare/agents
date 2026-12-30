@@ -177,7 +177,7 @@ research = new Browser({
 
 Call `this.browser.liveView()` to get [Live View](https://developers.cloudflare.com/browser-run/features/live-view/) links into the browser's open tabs, so a person can watch or take over, for example to log in. The links are credentials that can only be opened for about five minutes: give them to a trusted person, never to the model. The agent can end its turn and pick up once the person is done.
 
-Call `this.browser.close()` to shut the browser down. The next call starts a new one.
+Call `this.browser.close()` to shut the browser down. It ends every use of the browser that began before it: open connections drop, and a call that was still starting or connecting to the browser fails with an error. The next call starts a new one.
 
 ### Driving the browser from your own code
 

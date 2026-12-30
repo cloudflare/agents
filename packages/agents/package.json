@@ -12,7 +12,7 @@
   "bin": {
     "agents": "./dist/cli.js"
   },
-  "version": "0.38.1",
+  "version": "0.39.0",
   "sideEffects": [
     "./dist/cli.js"
   ],
@@ -31,7 +31,7 @@
     "@cfworker/json-schema": "^4.1.1",
     "@opentelemetry/api": "^1.9.0",
     "@rolldown/plugin-babel": "^0.2.3",
-    "capnweb": "^0.12.0",
+    "capnweb": "^0.12.0 || ^0.13.0",
     "cron-schedule": "^6.0.0",
     "devtools-protocol": "0.0.1752859",
     "mimetext": "^3.0.28",
