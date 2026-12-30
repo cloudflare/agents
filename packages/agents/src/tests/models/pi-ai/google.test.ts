@@ -169,7 +169,8 @@ const CATALOG_GEMINI_IDS = [
   "google/gemini-4-argon",
   "google/gemini-4-carbon",
   "google/gemini-4-hydrogen",
-  "google/gemini-4-neon"
+  "google/gemini-4-neon",
+  "google/gemini-helium"
 ];
 
 describe("pi-ai: Gemini ids from pi-ai's Google registry", () => {
@@ -196,6 +197,26 @@ describe("pi-ai: Gemini ids from pi-ai's Google registry", () => {
       .map((entry) => entry.id)
       .filter((id) => id.startsWith("google/"));
     expect(ids.sort()).toEqual(CATALOG_GEMINI_IDS);
+  });
+
+  it("runs a Gemini id that names no version, such as google/gemini-helium", async () => {
+    const binding = fakeBinding(() => jsonResponse(geminiText()));
+    const ai = createAI({ binding: asAi(binding) });
+    const model = ai("google/gemini-helium");
+    const entry = googleModel("gemini-helium");
+    expect(model).toMatchObject({
+      api: "google-generative-ai",
+      compat: entry.compat,
+      id: "google/gemini-helium",
+      provider: "cloudflare"
+    });
+    expect(model.thinkingLevelMap).toEqual(entry.thinkingLevelMap);
+    await collectEvents(ai.stream(model, userContext("hi")));
+    expect(binding.calls[0]?.model).toBe("google/gemini-helium");
+    // Rolling aliases and Gemini Robotics stay out of the catalog.
+    expect(() => ai("google/gemini-pro-latest")).toThrow(TypeError);
+    expect(() => ai("google/gemini-robotics-er-2")).toThrow(TypeError);
+    expect(() => ai("google/gemini-robotics-er-2-preview")).toThrow(TypeError);
   });
 
   it("runs a preview under the catalog's spelling, and refuses Google's", async () => {

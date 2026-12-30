@@ -258,15 +258,20 @@ function gatewayCatalogId(slug: string, id: string): string {
 /**
  * The id AI Gateway's catalog runs a pi-ai Google entry under, or `undefined`
  * for an entry the catalog does not serve. The catalog lists Gemini's numbered
- * models (`gemini-<version>-<name>`) and drops Google's `-preview` suffix:
+ * models (`gemini-<version>-<name>`) and the ones whose id is one word with no
+ * version (`gemini-helium`), and drops Google's `-preview` suffix:
  * `google/gemini-3.1-pro` is Google's `gemini-3.1-pro-preview`. Google's
- * rolling aliases (`gemini-flash-latest`), Gemma, Deep Research and variants
- * of a preview (`gemini-3.1-pro-preview-customtools`) are not in it. Checked
- * against the live catalog for every entry in pi-ai 1.8.0: this gives exactly
- * the 15 Gemini ids it serves.
+ * rolling aliases (`gemini-flash-latest`), Gemini Robotics, Gemma, Deep
+ * Research and variants of a preview (`gemini-3.1-pro-preview-customtools`)
+ * are not in it. For pi-ai 1.12.0 this gives the 15 numbered Gemini ids and
+ * `google/gemini-helium`.
  */
+const GEMINI_CATALOG_ID = /^gemini-(?:\d|[a-z]+(?:-preview)?$)/;
+
 function googleCatalogId(id: string): string | undefined {
-  if (!/^gemini-\d/.test(id) || id.includes("-preview-")) return undefined;
+  if (!GEMINI_CATALOG_ID.test(id) || id.includes("-preview-")) {
+    return undefined;
+  }
   return id.replace(/-preview$/, "");
 }
 
