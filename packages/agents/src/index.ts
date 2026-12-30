@@ -165,6 +165,7 @@ import {
 } from "./mcp/client/agent-servers";
 import { Scheduler, setSchedulerCallbackResolver } from "./schedules/scheduler";
 import { KeepAlive } from "./lifecycle/keep-alive";
+import { liveWakePhaseOf, nextLiveWake } from "./lifecycle/live-wake";
 import { DeferredDestroy } from "./lifecycle/deferred-destroy";
 import { Queue, setQueueCallbackResolver } from "./queue/queue";
 import {
@@ -1190,6 +1191,7 @@ export class Agent<
       maxConcurrentAgentTools: () => this.maxConcurrentAgentTools,
       className: this.constructor.name,
       isFacet: () => this._isFacet,
+      nextLiveWake: (now) => nextLiveWake(liveWakePhaseOf(this.lifecycle), now),
       children: {
         resolve: (agentType, name) => this._cf_resolveSubAgent(agentType, name),
         has: (agentType, name) => this.hasSubAgent(agentType, name),
