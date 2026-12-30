@@ -1,11 +1,15 @@
 /**
  * Decisions over the Cloudflare run path: Clef (`@cf/cloudflare/clef`,
- * `@cf/cloudflare/clef-flash`) behind the AI SDK's `experimental_decide`.
+ * `@cf/cloudflare/clef-flash`, `@cf/cloudflare/clef-2`,
+ * `@cf/cloudflare/clef-omni`) behind the AI SDK's `experimental_decide`.
  *
- * Clef takes `{ model, state, questions, images? }` and answers
- * `{ answers, usage }`. Both variants run on the `@cf/cloudflare/clef` slug's
- * schema, and the body's `model` field (`"clef"` or `"clef-flash"`) names the
- * one that runs, so the body is built per leg from the leg's own id.
+ * Clef takes `{ model, state, questions, images?, audio?, videos? }` and
+ * answers `{ answers, usage }`. Every variant runs on the `@cf/cloudflare/clef`
+ * slug's schema, and the body's `model` field (`"clef"`, `"clef-flash"`,
+ * `"clef-2"`, `"clef-omni"`) names the one that runs, so the body is built per
+ * leg from the leg's own id. Each variant checks its own media limits (how
+ * many images, whether it takes audio or video) and answers a 422 naming what
+ * is wrong, so this provider does not repeat those limits.
  *
  * The AI SDK calls a yes/no question `boolean`; Clef calls it `noul` and
  * answers with P(yes) under the same name.
@@ -33,9 +37,6 @@ import {
   type ModalityRequest
 } from "./modality";
 
-/** Clef reads at most this many images per call. */
-const MAX_IMAGES = 4;
-
 /** The image types Clef reads. */
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
@@ -45,21 +46,33 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
  */
 const CLEF_ROUNDING = { probabilityDecimals: 4, scoreDecimals: 4 };
 
-/** Clef's `state` and `images`, read once and sent on every leg. */
+/** One inline media entry, as Clef reads it. */
+interface ClefMedia {
+  content_type: string;
+  base64: string;
+}
+
+/** Clef's `state` and media, read once and sent on every leg. */
 interface ClefState {
   state: JSONValue;
-  images: { content_type: string; base64: string }[];
+  images: ClefMedia[];
+  audio: ClefMedia[];
+  videos: ClefMedia[];
 }
 
 /**
- * Splits the AI SDK's state parts into Clef's `state` and `images`.
+ * Splits the AI SDK's state parts into Clef's `state`, `images`, `audio` and
+ * `videos`.
  *
  * Text and JSON parts become the state: a lone part as its own value, several
- * as an array of them, in order. Images go to `images`, which Clef places
- * before the state. Anything Clef cannot read is refused rather than dropped,
- * because a judgment made on part of the state is a different judgment. It
- * runs before the first leg: a state no leg can read is the caller's error,
- * not a reason to try the next model.
+ * as an array of them, in order. Images, audio and video go to their own
+ * fields, which Clef places before the state. Anything no Clef variant can
+ * read is refused rather than dropped, because a judgment made on part of the
+ * state is a different judgment. It runs before the first leg: a state no leg
+ * can read is the caller's error, not a reason to try the next model. How many
+ * images, clips or videos a variant takes, and whether it takes audio or video
+ * at all, is left to the model, which answers a 422 naming the limit; that
+ * lets a call fall back to a variant that takes what the first one refused.
  */
 export function splitState(
   state: DecisionModelV4CallOptions["state"]
@@ -72,7 +85,9 @@ export function splitState(
     );
   }
   const values: JSONValue[] = [];
-  const images: ClefState["images"] = [];
+  const images: ClefMedia[] = [];
+  const audio: ClefMedia[] = [];
+  const videos: ClefMedia[] = [];
   for (const part of state) {
     if (part.type === "text") {
       values.push(part.text);
@@ -82,19 +97,26 @@ export function splitState(
       values.push(part.value);
       continue;
     }
-    const isImage =
-      part.mediaType === "image" || part.mediaType.startsWith("image/");
-    if (!isImage) {
+    const kind = part.mediaType.split("/")[0];
+    if (kind !== "image" && kind !== "audio" && kind !== "video") {
       throw new TypeError(
-        `Clef reads text, JSON and images; a ${part.mediaType} file cannot be part of the state.`
+        `Clef reads text, JSON, images, audio and video; a ${part.mediaType} file cannot be part of the state.`
       );
     }
     if (part.data.type !== "data") {
       throw new TypeError(
-        "Clef takes images inline, not by URL or reference. Pass the bytes, or pass `experimental_download` so the AI SDK fetches them first."
+        "Clef takes media inline, not by URL or reference. Pass the bytes, or pass `experimental_download` so the AI SDK fetches them first."
       );
     }
     const base64 = toBase64(part.data.data);
+    if (kind === "audio") {
+      audio.push({ base64, content_type: part.mediaType });
+      continue;
+    }
+    if (kind === "video") {
+      videos.push({ base64, content_type: part.mediaType });
+      continue;
+    }
     // A bare `image` or `image/*` names no subtype, so the bytes decide it.
     const contentType =
       part.mediaType === "image" || part.mediaType === "image/*"
@@ -107,14 +129,11 @@ export function splitState(
     }
     images.push({ base64, content_type: contentType });
   }
-  if (images.length > MAX_IMAGES) {
-    throw new TypeError(
-      `Clef reads at most ${MAX_IMAGES} images per call; the state has ${images.length}.`
-    );
-  }
   return {
+    audio,
     images,
-    state: values.length === 1 ? values[0] : values
+    state: values.length === 1 ? values[0] : values,
+    videos
   };
 }
 
@@ -157,7 +176,7 @@ function toClefQuestion(
 export function buildDecisionRequest(
   modelId: string,
   options: DecisionModelV4CallOptions,
-  { state, images }: ClefState
+  { state, images, audio, videos }: ClefState
 ): ModalityRequest {
   const warnings: SharedV4Warning[] = [];
   if (options.maxOutputTokens !== undefined) {
@@ -178,6 +197,8 @@ export function buildDecisionRequest(
     state
   };
   if (images.length > 0) input.images = images;
+  if (audio.length > 0) input.audio = audio;
+  if (videos.length > 0) input.videos = videos;
   return { input, warnings };
 }
 
