@@ -510,6 +510,12 @@ export interface ParkedTab {
    * waiting on a continuation its answer started (it gets the live frames).
    */
   readonly asked?: true;
+  /**
+   * Its answer asked to continue a reply that still waits on another call
+   * of the batch: it waits for the continuation the batch's last answer
+   * starts, not to be told there is nothing to resume.
+   */
+  readonly continues?: true;
 }
 
 /**

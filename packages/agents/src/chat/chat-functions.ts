@@ -41,7 +41,8 @@ import {
   distrustHeld,
   heldTrustIn,
   type ChatDeps,
-  type ChatTurnInput
+  type ChatTurnInput,
+  type ParkedTab
 } from "./chat-host";
 import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import { frameText } from "./chat-frames";
@@ -682,6 +683,15 @@ export async function stopAllTurns(
       });
     }
   }
+  // A tab that waited on a batch's continuation waits for nothing now.
+  const parked = parkedIn(deps.streams, deps.session ?? "");
+  const waitedOnBatch = new Map<string, ParkedTab>();
+  for (const [id, tab] of parked) {
+    if (!tab.continues) continue;
+    waitedOnBatch.set(id, tab);
+    parked.delete(id);
+  }
+  releaseParked(waitedOnBatch, { type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE });
 }
 
 /**
@@ -1050,7 +1060,11 @@ export async function answerTool(
   const counts = answeringIn(deps);
   const key = deps.session ?? "";
   if (options.autoContinue && options.connection) {
-    parkedIn(deps.streams, key).set(options.connection.id, {
+    // A tab already waiting (it asked to resume, or an earlier answer of
+    // the batch parked it) keeps how it waits: its probe id with it.
+    const parked = parkedIn(deps.streams, key);
+    parked.set(options.connection.id, {
+      ...parked.get(options.connection.id),
       connection: options.connection
     });
   }
@@ -1071,6 +1085,8 @@ export async function answerTool(
       counts.delete(key);
       // A tab that waited on this answer, which started no turn, learns
       // there is nothing to resume; a turn it started answers it instead.
+      // A tab whose answer left its batch waiting on another call keeps
+      // waiting for the continuation the batch's last answer starts.
       const parked = parkedIn(deps.streams, key);
       if (
         parked.size > 0 &&
@@ -1081,10 +1097,30 @@ export async function answerTool(
           results: false
         }).length === 0
       ) {
-        releaseParked(parked, { type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE });
+        releaseParked(parkedToRelease(deps, parked), {
+          type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE
+        });
       }
     }
   }
+}
+
+/**
+ * Take from `parked` the tabs to tell there is nothing to resume: all but
+ * those waiting on a batch a continuation is still asked for.
+ */
+function parkedToRelease(
+  deps: ChatDeps,
+  parked: Map<string, ParkedTab>
+): Map<string, ParkedTab> {
+  const batchWaits = continueWanted(deps).size > 0;
+  const released = new Map<string, ParkedTab>();
+  for (const [id, tab] of parked) {
+    if (batchWaits && tab.continues) continue;
+    released.set(id, tab);
+    parked.delete(id);
+  }
+  return released;
 }
 
 async function applyAnswer(
@@ -1328,7 +1364,16 @@ async function applyAnswer(
     // One continuation per answered batch, however many answers race to
     // complete it; an earlier answer of the batch may have asked for it.
     const wanted = continueWanted(deps);
-    if (options.autoContinue && waitsOnAnswer(next)) wanted.add(next.id);
+    if (options.autoContinue && waitsOnAnswer(next)) {
+      wanted.add(next.id);
+      // Its tab waits for the continuation the batch's last answer starts.
+      const parked = parkedIn(deps.streams, deps.session ?? "");
+      const tabId = options.connection?.id;
+      const waiting = tabId === undefined ? undefined : parked.get(tabId);
+      if (tabId !== undefined && waiting) {
+        parked.set(tabId, { ...waiting, continues: true });
+      }
+    }
     if (!waitsOnAnswer(next) && (options.autoContinue || wanted.has(next.id))) {
       wanted.delete(next.id);
       await submitTurn(
@@ -1569,7 +1614,16 @@ export async function resumeChat(
     );
     return;
   }
-  if (waiting || (answeringIn(deps).get(deps.session ?? "") ?? 0) > 0) {
+  // A tab whose answer left its batch waiting on another call waits for
+  // the continuation the batch's last answer starts.
+  const continues =
+    parkedNow.get(connection.id)?.continues === true &&
+    continueWanted(deps).size > 0;
+  if (
+    waiting ||
+    continues ||
+    (answeringIn(deps).get(deps.session ?? "") ?? 0) > 0
+  ) {
     endOthers();
     const parked = parkedNow;
     // A tab whose socket closed while it waited is dropped here; the rest
@@ -1582,7 +1636,8 @@ export async function resumeChat(
     parked.set(connection.id, {
       connection,
       asked: true,
-      ...(probeId && { probeId })
+      ...(probeId && { probeId }),
+      ...(parked.get(connection.id)?.continues && { continues: true })
     });
     sendIfOpen(
       connection,

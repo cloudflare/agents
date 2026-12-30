@@ -1388,6 +1388,70 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a tab whose approval leaves another call of the step waiting keeps waiting, and is offered the continuation the last approval starts", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: []
+      } as never);
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: ["c1", "c2"].map((toolCallId) => ({
+          type: "tool-ask",
+          toolCallId,
+          state: "approval-requested",
+          input: {},
+          approval: { id: `approval-${toolCallId}` }
+        }))
+      } as never);
+      const sent: Array<Record<string, unknown>> = [];
+      const answering = recordingTab("tab-s", sent);
+      const approve = (toolCallId: string) =>
+        answerTool(
+          instance.deps,
+          instance.lane,
+          {
+            kind: "approval",
+            toolCallId,
+            approved: true,
+            approvalId: `approval-${toolCallId}`
+          },
+          { autoContinue: true, connection: answering }
+        );
+      // The first approval leaves c2 waiting: nothing continues yet, and
+      // the tab is not told there is nothing to resume.
+      expect(await approve("c1")).toBe(true);
+      expect(instance.calls).toHaveLength(0);
+      expect(sent).toEqual([]);
+      // Asking to resume meanwhile, it is told to keep waiting.
+      await resumeChat(instance.deps, instance.lane, answering, "p5");
+      expect(sent).toEqual([
+        { type: "cf_agent_stream_pending", probeId: "p5" }
+      ]);
+      // The second approval completes the step and starts the continuation,
+      // which the tab is offered.
+      const done = instance.nextResult();
+      expect(await approve("c2")).toBe(true);
+      const result = await done;
+      expect(
+        instance.calls.filter((c) => c.trigger === "tool-answer")
+      ).toHaveLength(1);
+      expect(sent.map((frame) => frame.type)).not.toContain(
+        "cf_agent_stream_resume_none"
+      );
+      expect(sent[1]).toEqual({
+        type: "cf_agent_stream_resuming",
+        id: result.requestId,
+        probeId: "p5"
+      });
+    });
+  });
+
   /**
    * r1's model streams `chunks`, then waits for the returned release before
    * it ends; later calls answer with the fixture's reply. `seen` records the
