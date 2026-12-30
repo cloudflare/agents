@@ -154,8 +154,8 @@ export type JobDriverOptions = {
    */
   readonly armFallback: (time: number) => Promise<void>;
   /**
-   * Recompute the physical alarm from queue state. Leaves an alarm that is
-   * set alone while {@link JobDriver.driveFallbackArmed}.
+   * Recompute the physical alarm from queue state. Leaves the alarm at
+   * {@link JobDriver.driveFallbackAt} alone.
    */
   readonly rearm: (deferral?: JobDeferral) => Promise<void>;
   /** Whether this pass is a facet's drive called by its root. */
@@ -257,6 +257,8 @@ export class JobDriver {
   #alarmsInFlight = 0;
   /** Drives running behind a drive fallback; tests overlap alarms. */
   #drivesWithFallback = 0;
+  /** The time of the last drive fallback set. */
+  #lastDriveFallbackAt: number | undefined;
   /**
    * Owners held back after a transient platform failure, with the time the
    * hold ends. In memory: an alarm for another owner inside the hold skips
@@ -300,15 +302,17 @@ export class JobDriver {
   }
 
   /**
-   * True while jobs are driven behind a drive fallback. An alarm that is set
-   * is left alone then: no platform alarm runs before this one ends, so a
-   * wake for a job changed meanwhile could not come sooner, the final re-arm
-   * sets it, and if the drive never gets there the fallback wakes the
-   * object. A direct call of `alarm()` can overlap a drive that outlasts its
-   * fallback; the fallback is gone then, and a re-arm sets the alarm again.
+   * The alarm that wakes the object if the drive now running never ends;
+   * undefined while no jobs are driven. A re-arm leaves this alarm alone: no
+   * platform alarm runs before this one ends, so a wake for a job changed
+   * meanwhile could not come sooner, and the final re-arm sets it. Any other
+   * alarm is not the drive's, and is re-armed as usual. That takes a direct
+   * call of `alarm()`, whose pass can overlap a drive that outlasted its
+   * fallback. Of two overlapping drives this is the later one's fallback: it
+   * replaced the other's.
    */
-  get driveFallbackArmed(): boolean {
-    return this.#drivesWithFallback > 0;
+  get driveFallbackAt(): number | undefined {
+    return this.#drivesWithFallback > 0 ? this.#lastDriveFallbackAt : undefined;
   }
 
   /**
@@ -579,10 +583,12 @@ export class JobDriver {
 
     // Drive fallback: a death mid-drive leaves this alarm to wake the object
     // and resume its queue. The final re-arm takes over from it.
+    const driven = due.filter((row) => !skip.has(row.capability));
+    const fallbackAt = this.#driveFallbackTime(driven, nowMs);
+    this.#lastDriveFallbackAt = fallbackAt;
     this.#drivesWithFallback++;
     try {
-      const driven = due.filter((row) => !skip.has(row.capability));
-      await this.#options.armFallback(this.#driveFallbackTime(driven, nowMs));
+      await this.#options.armFallback(fallbackAt);
       return await this.#driveEach(due, nowMs, skip);
     } finally {
       this.#drivesWithFallback--;

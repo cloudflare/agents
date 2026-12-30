@@ -334,6 +334,70 @@ describe("the alarm when a second pass overlaps a drive", () => {
     });
   });
 
+  it("follows a job pushed after the drive's fallback fired, even if the drive then throws", async () => {
+    const { script, running, finish } = slowJob(() => {
+      throw resetError();
+    });
+    await withScriptedLifecycle(script, async ({ jobs, meter }) => {
+      await jobs.push({ id: "slow", fn: "tick", time: Date.now() + 1_000 });
+      meter.skip(1_000);
+      const drive = expect(meter.fire()).rejects.toThrow("code was updated");
+      await running;
+      // This pass re-arms for "slow", a minute after it moved its wake.
+      meter.skip(5_000);
+      await meter.fire();
+
+      const pushedAt = meter.now;
+      await jobs.push({ id: "soon", fn: "tick", time: Date.now() + 1_000 });
+      finish();
+      await drive;
+
+      expectAbout(meter.alarmAt! - pushedAt, 1_000);
+    });
+  });
+
+  it("is the second drive's fallback when that drive began during a re-arm's read", async () => {
+    let letRead!: () => void;
+    const mayRead = new Promise<void>((resolve) => (letRead = resolve));
+    let rearmed: Promise<unknown> | undefined;
+    let during = Number.NaN;
+    const { script, running, finish } = slowJob(() => {});
+    await withScriptedLifecycle(
+      async (scripted, job) => {
+        if (job.id !== "second") return script(scripted, job);
+        letRead();
+        await rearmed;
+        during = scripted.meter.alarmAt!;
+      },
+      async ({ jobs, meter, storage }) => {
+        await jobs.push({ id: "slow", fn: "tick", time: Date.now() + 1_000 });
+        await jobs.push({ id: "second", fn: "tick", time: Date.now() + 6_000 });
+        meter.skip(1_000);
+        const drive = meter.fire();
+        await running;
+
+        // The first fallback has just fired when the re-arm reads the alarm.
+        meter.skip(5_000);
+        const getAlarm = storage.getAlarm;
+        const reading = new Promise<void>((resolve) => {
+          storage.getAlarm = async () => {
+            storage.getAlarm = getAlarm;
+            resolve();
+            await mayRead;
+            return null;
+          };
+        });
+        rearmed = jobs.push({ id: "c", fn: "tick", time: Date.now() + 90_000 });
+        await reading;
+        await meter.fire();
+        expectAbout(during - meter.wakes[1].at, 5_000);
+
+        finish();
+        await drive;
+      }
+    );
+  });
+
   it("is left alone by a second drive that ends first", async () => {
     const { script, running, finish } = slowJob(() => {});
     await withScriptedLifecycle(script, async ({ jobs, meter }) => {

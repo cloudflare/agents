@@ -1487,8 +1487,8 @@ export class Lifecycle<
   /**
    * Re-arm, optionally around a deferral: the held owners' jobs wake no
    * sooner than its end, every other job at its own time. While an alarm
-   * drives jobs and its fallback is set, this writes nothing: that alarm's
-   * final re-arm reads the queue as it then is.
+   * drives jobs and its fallback is the alarm set, this writes nothing: that
+   * alarm's final re-arm reads the queue as it then is.
    */
   async #rearm(
     deferral: JobDeferral | undefined = this.#jobDriver.currentDeferral()
@@ -1519,15 +1519,16 @@ export class Lifecycle<
       const alarm = this.#wakeTime(deferral);
       // Each setAlarm() is billed as a row written, and most queue
       // mutations leave the earliest wake where it was.
-      const driving = this.#jobDriver.driveFallbackArmed;
+      const before = this.#jobDriver.driveFallbackAt;
       const current = await this.#ctx.storage.getAlarm();
       // A drive's fallback stays. Checked last, right before the write: a
-      // drive that began during the read has just set it, whatever the read
-      // found. For one that was running already, no alarm means its fallback
-      // fired meanwhile, and the queue must not be left without a wake.
+      // drive that began during the read has just set its own, whatever the
+      // read found. A drive that was running already keeps it only while it
+      // is the alarm set: once it fired, the queue needs a wake of its own.
+      const fallback = this.#jobDriver.driveFallbackAt;
       if (
-        this.#jobDriver.driveFallbackArmed &&
-        (current !== null || !driving)
+        fallback !== undefined &&
+        (current === fallback || before !== fallback)
       ) {
         return;
       }
