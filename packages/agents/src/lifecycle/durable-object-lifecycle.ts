@@ -482,6 +482,8 @@ export class Lifecycle<
       queue: this.#jobQueue,
       storage: this.#ctx.storage,
       disabled: () => this.#alarmsDisabled,
+      started: () => this.isStarted(),
+      liveWakePhase: () => this.#liveWakePhase(),
       resolveDispatch: (owner) => this.#resolveJobDispatch(owner),
       maxMemoryLimitStrikes: () => options?.maxAlarmMemoryLimitStrikes,
       onMemoryLimit: async (context) => {
@@ -1484,7 +1486,9 @@ export class Lifecycle<
 
   /**
    * Re-arm, optionally around a deferral: the held owners' jobs wake no
-   * sooner than its end, every other job at its own time.
+   * sooner than its end, every other job at its own time. While an alarm
+   * drives jobs behind its fallback this writes nothing: that alarm's final
+   * re-arm reads the queue as it then is.
    */
   async #rearm(
     deferral: JobDeferral | undefined = this.#jobDriver.currentDeferral()
@@ -1510,12 +1514,16 @@ export class Lifecycle<
       return;
     }
 
+    if (this.#jobDriver.driveFallbackArmed) return;
     await this.#serializeAlarmWrite(async () => {
       if (this.#alarmsDisabled) return;
       const alarm = this.#wakeTime(deferral);
       // Each setAlarm() is billed as a row written, and most queue
       // mutations leave the earliest wake where it was.
       const current = await this.#ctx.storage.getAlarm();
+      // A drive that began while this waited has set its fallback, which
+      // the write would replace. Checked last, right before the write.
+      if (this.#jobDriver.driveFallbackArmed) return;
       if (alarm === null) {
         if (current !== null) await this.#ctx.storage.deleteAlarm();
       } else if (current !== alarm) {
@@ -1624,8 +1632,8 @@ export class Lifecycle<
   }
 
   /**
-   * Run one alarm invocation. The job driver owns the event loop — deadman
-   * pre-arm, due-job dispatch with retry and deferral policy, the alarm
+   * Run one alarm invocation. The job driver owns the event loop — fallback
+   * wakes, due-job dispatch with retry and deferral policy, the alarm
    * memory-limit circuit breaker (#1825) — and re-arms the physical alarm
    * from queue state. The host's `onAlarm()` runs after due jobs, inside
    * the host invocation boundary.

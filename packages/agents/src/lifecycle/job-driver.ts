@@ -2,7 +2,7 @@
  * Alarm event loop for the Lifecycle job queue.
  *
  * The driver owns everything that happens when the physical alarm fires:
- * the deadman pre-arm, driving due jobs in due order (single-flight skip and
+ * the fallback wakes, driving due jobs in due order (single-flight skip and
  * hung recovery, per-job retries, platform-failure deferral, terminal
  * failure hooks), the backlog warning, and the alarm memory-limit circuit
  * breaker (#1825). Lifecycle wires it to the host and capabilities through
@@ -19,6 +19,7 @@ import {
   tryN
 } from "../retries";
 import type { MemoryLimitContext } from "./capability-runner";
+import { isLiveWake, nextLiveWake } from "./live-wake";
 import {
   hungTimeoutMs,
   isHungRow,
@@ -48,17 +49,19 @@ const DEFAULT_JOB_RETRY = {
 const JOB_BACKLOG_WARNING_THRESHOLD = 10;
 
 /**
- * Deadman pre-arm delay: armed before the event loop drives due jobs so an
- * isolate death mid-drive still wakes this object to resume its queue.
+ * How far out the startup fallback is, at least, so that a startup that
+ * keeps failing is not retried in a tight loop. Also how long an owner is
+ * held back after a transient platform failure.
  */
 const DEADMAN_ALARM_DELAY_MS = 30_000;
 
 /**
- * The alarm armed before a drive: a reset of the object while its alarm is
- * driving jobs is not always retried by the platform, and then this alarm is
- * what wakes it. A drive that ends re-arms over it, and an alarm set while
- * one runs does not start a second drive, so a short one costs nothing
- * while the object lives.
+ * How soon the alarm armed before a drive fires, at the earliest. The
+ * platform does not retry an alarm whose isolate died once a later one is
+ * set, so for a reset in the middle of a drive this alarm is what wakes the
+ * object. An alarm set while one runs does not start a second drive. A
+ * drive of live wakes puts it at the next live wake instead, at most
+ * `LIVE_WAKE_MS` away (see `#driveFallbackTime`).
  */
 const DRIVE_FALLBACK_DELAY_MS = 5_000;
 
@@ -131,6 +134,10 @@ export type JobDriverOptions = {
   readonly storage: DurableObjectStorage;
   /** Live teardown flag: once true, stop touching storage mid-phase. */
   readonly disabled: () => boolean;
+  /** Whether startup has completed, so that it cannot fail any more. */
+  readonly started: () => boolean;
+  /** Where the live wakes of this object's tree lie (`live-wake.ts`). */
+  readonly liveWakePhase: () => number;
   /** Resolve a job owner to its dispatch hooks, `undefined` when missing. */
   readonly resolveDispatch: (owner: string) => Promise<JobDispatch | undefined>;
   /** Consecutive memory-limit strikes tolerated before sealing (#1825). */
@@ -140,13 +147,16 @@ export type JobDriverOptions = {
   /** Best-effort lifecycle telemetry. */
   readonly emit: (type: string, payload: unknown) => void;
   /**
-   * Arm a fallback wake directly (the startup fallback and the deadman). A
+   * Arm a fallback wake directly (the startup and drive fallbacks). A
    * root writes its alarm; a facet, which has no alarm, does nothing: its
    * root's wake job for it stays until the facet's reply re-arms it, so it
    * is the facet's fallback.
    */
   readonly armFallback: (time: number) => Promise<void>;
-  /** Recompute the physical alarm from queue state. */
+  /**
+   * Recompute the physical alarm from queue state. Does nothing while
+   * {@link JobDriver.driveFallbackArmed}.
+   */
   readonly rearm: (deferral?: JobDeferral) => Promise<void>;
   /** Whether this pass is a facet's drive called by its root. */
   readonly drivenByRoot: () => boolean;
@@ -245,6 +255,8 @@ export class JobDriver {
    */
   readonly #alarmScope = new AsyncLocalStorage<AlarmScope>();
   #alarmsInFlight = 0;
+  /** Drives running behind a drive fallback; tests overlap alarms. */
+  #drivesWithFallback = 0;
   /**
    * Owners held back after a transient platform failure, with the time the
    * hold ends. In memory: an alarm for another owner inside the hold skips
@@ -288,10 +300,20 @@ export class JobDriver {
   }
 
   /**
-   * Run one alarm invocation: arm a startup fallback wake, initialize the
-   * lifecycle, drive due jobs, run the host's alarm callback, and re-arm the
-   * physical alarm from queue state — all inside the alarm memory-limit
-   * circuit breaker (#1825). A memory-limit reset that propagates here is
+   * True while jobs are driven behind a drive fallback. The alarm is left
+   * alone then: no alarm runs before this one ends, so a wake for a job
+   * changed meanwhile could not come sooner, the final re-arm sets it, and
+   * if the drive never gets there the fallback wakes the object.
+   */
+  get driveFallbackArmed(): boolean {
+    return this.#drivesWithFallback > 0;
+  }
+
+  /**
+   * Run one alarm invocation: initialize the lifecycle (behind a startup
+   * fallback wake, unless it already started), drive due jobs, run the
+   * host's alarm callback, and re-arm the physical alarm from queue state —
+   * all inside the alarm memory-limit circuit breaker (#1825). A memory-limit reset that propagates here is
    * intercepted — every other error re-throws unchanged so platform
    * alarm-retry semantics hold — and broken from this outermost frame, where
    * the heavy turn has unwound and small writes can land. Initialization
@@ -314,7 +336,8 @@ export class JobDriver {
     this.#claimedThisPass = 0;
     try {
       try {
-        await this.armStartupFallback();
+        // A startup in flight can still fail, so only a finished one counts.
+        if (!this.#options.started()) await this.armStartupFallback();
         await initialize();
         deferred = await this.#driveDueJobs();
         await this.#alarmScope.run({ executing: undefined }, runHostAlarm);
@@ -479,15 +502,15 @@ export class JobDriver {
   }
 
   /**
-   * Arm a startup fallback alarm while the queue holds jobs. An alarm arms
-   * one before startup runs: the platform clears the alarm when it fires, so
-   * a startup that throws (or an isolate that dies mid-startup) would
-   * otherwise leave the queue with no wake but the platform's own few, short
-   * retries. Lifecycle arms one again after a failed startup that pushed or
+   * Arm a startup fallback alarm while the queue holds jobs. An alarm that
+   * has to start the object arms one before startup runs: the platform
+   * clears the alarm when it fires, so a startup that throws (or an isolate
+   * that dies mid-startup) would otherwise leave the queue with no wake but
+   * the platform's own few, short retries. Lifecycle arms one again after a failed startup that pushed or
    * re-timed jobs, whose deferred re-arm never ran. The fallback keeps the
    * object woken whether or not the platform's retries run: a failed startup
-   * is retried at the fallback time. A clean alarm's final re-arm, or any
-   * later queue mutation's, replaces it.
+   * is retried at the fallback time. The drive fallback, or the next
+   * re-arm, replaces it.
    *
    * The fallback is the queue's own next wake, but never sooner than the
    * deadman delay: an overdue job would otherwise make a failing startup
@@ -536,22 +559,52 @@ export class JobDriver {
   async #driveDueJobs(): Promise<DeferredDrive | undefined> {
     const nowMs = Date.now();
     const due = suspectsLast(this.#options.queue.due(nowMs));
-    if (due.length === 0) return undefined;
-    let deferred: DeferredDrive | undefined;
+    if (due.length === 0) {
+      // Nothing arms a drive fallback, and the platform cleared the alarm
+      // when it fired: set the next wake before the host's alarm callback
+      // runs, so a callback that fails does not leave the queue without one.
+      await this.#options.rearm(this.currentDeferral());
+      return undefined;
+    }
     this.#warnBacklog(due);
+    if (this.#options.disabled()) return undefined;
+
+    // Drive fallback: a death mid-drive leaves this alarm to wake the object
+    // and resume its queue. The final re-arm takes over from it.
+    this.#drivesWithFallback++;
+    try {
+      await this.#options.armFallback(this.#driveFallbackTime(due, nowMs));
+      return await this.#driveEach(due, nowMs);
+    } finally {
+      this.#drivesWithFallback--;
+    }
+  }
+
+  /**
+   * When to wake if this drive never ends: {@link DRIVE_FALLBACK_DELAY_MS}
+   * from now, or, when a live wake is among the due jobs, the next live wake
+   * if that is later. Work that is still running then comes back at that
+   * very time, so the final re-arm finds the alarm set and writes nothing.
+   */
+  #driveFallbackTime(due: readonly JobStorageRow[], nowMs: number): number {
+    const earliest = nowMs + DRIVE_FALLBACK_DELAY_MS;
+    const phase = this.#options.liveWakePhase();
+    return due.some((row) => isLiveWake(phase, row.time))
+      ? Math.max(earliest, nextLiveWake(phase, nowMs))
+      : earliest;
+  }
+
+  /** Drive each of `due` in order; see {@link JobDriver.#driveDueJobs}. */
+  async #driveEach(
+    due: readonly JobStorageRow[],
+    nowMs: number
+  ): Promise<DeferredDrive | undefined> {
+    let deferred: DeferredDrive | undefined;
     // Owners held for this whole scan: those held when it starts, and any a
     // failure holds during it. A hold that ends mid-scan must not let a
     // later job of that owner run ahead of the head it skipped; the re-arm
     // at the end starts a fresh scan from the head.
     const skip = new Set(this.currentDeferral()?.holds.map(([owner]) => owner));
-
-    // Deadman pre-arm: before driving any job, arm a fallback alarm so a
-    // death mid-drive that the platform cannot retry (or that swallows its
-    // error) still wakes this object to resume. The normal re-arm at the end
-    // of the alarm phase overwrites it.
-    if (!this.#options.disabled()) {
-      await this.#options.armFallback(nowMs + DRIVE_FALLBACK_DELAY_MS);
-    }
 
     for (const stale of due) {
       // Host teardown mid-phase: its storage is gone, stop touching it.
