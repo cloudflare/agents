@@ -361,6 +361,8 @@ The parent stops waiting in these cases:
 
 `interrupted` is not the run's outcome. A later `runAgentTool` with the same `runId` re-attaches and collects the result.
 
+A parent that has re-attached to a run (after its own reset, or through such a later call) no longer holds the child's stream. It asks the child for news about every 9 seconds, together with every other run it has re-attached to, so the child's output, its result and a `cancelAgentTool` of the run reach the parent's clients up to 9 seconds after they happen.
+
 `startAgentToolRun(input, { runId, signal })` on a child accepts an `AbortSignal`. Aborting it cancels the run, the same as `cancelAgentToolRun(runId, reason)`. An `AbortSignal` does not cross a Durable Object RPC call, so `signal` works for a caller in the same isolate. A parent that reaches the child over RPC cancels with `cancelAgentToolRun`.
 
 ## Report progress and milestones

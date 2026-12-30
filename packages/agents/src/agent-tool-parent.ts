@@ -1236,9 +1236,9 @@ export class AgentToolParent {
    * asks, rather than holding the child's tail, so that alarm is never held
    * open by the child. The budgets keep their meaning, and end a run at
    * their own time:
-   * `agentToolReattachNoProgressTimeoutMs` since the child last stored a
-   * chunk, `agentToolReattachMaxWindowMs` since the first check (the child
-   * is torn down then).
+   * `agentToolReattachNoProgressTimeoutMs` since a check last found
+   * something new from the child, `agentToolReattachMaxWindowMs` since the
+   * first check (the child is torn down then).
    */
   private async _pollReattachedAgentToolRun(
     adapter: AgentToolChildAdapter,
