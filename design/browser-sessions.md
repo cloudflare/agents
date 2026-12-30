@@ -28,7 +28,7 @@ const browser = new Browser({
 - **`connect({ scope })`** reattaches to the browser if it's still running and starts a new one if not. It returns a `CdpConnection`; closing that connection leaves the browser running. `resolve()` does the same without opening a connection.
 - **Scopes** say who is driving. Each scope remembers its own active tab (`activeTargetId`, `setActiveTarget`), so two conversations on one browser don't drive each other's page. Cookies, logins, and the tabs themselves are shared. Leaving `scope` out uses `"shared"`.
 - **`restarted: true`** means the browser this scope last worked in was lost (closed, idle too long, or crashed), and its tabs and logins are gone, whichever scope noticed first. A scope's first connection reports `false`.
-- **`close()`** shuts the browser down.
+- **`close()`** shuts the browser down. It ends every use of the browser that began before it, whether that use was connected, connecting, or still launching the browser. Open connections drop, and a `resolve()` or `connect()` still in progress rejects. Calls made after it start a new browser.
 - **`liveView()`** returns fresh Live View links to the browser's tabs, so a person can watch or take over. It returns `undefined` when there's no running browser.
 - **Lifecycle.** Install a `Browser` with `Lifecycle.use()` and it keeps its record in the Durable Object's storage. It never schedules alarms or jobs. Pass your own `store` to use it without Lifecycle.
 
@@ -68,7 +68,10 @@ On an `Agent`, call `this.lifecycle.use(this.browser)` in the constructor instea
 - When a browser is lost or closed, a `browser:retired:<name>` marker is left behind. That marker is how the next `connect()` knows to report `restarted: true`. Markers are never deleted.
 - CDP commands and Live View links count as activity and refresh the record at most once a minute. A refresh never brings back a browser that was closed or replaced.
 - If two callers start a browser at the same time, the first one wins and the other closes its extra browser. Storage locks never wait on Browser Run network calls.
-- If the browser dies between the liveness check and the WebSocket connection, `connect()` starts a new one instead of failing, and reports `restarted: true` to a scope that worked in the old one.
+- If the browser dies between the liveness check and the WebSocket connection, `connect()` starts a new one instead of failing, and reports `restarted: true` to a scope that worked in the old one. If `close()` is what ended the browser, `connect()` rejects instead.
+- `Browser` counts `close()` calls in memory. A `resolve()` or `connect()` notes the count when it starts and rejects if it has changed. A launch checks it under the storage lock, just before writing its record: if `close()` was called, it closes its browser and writes only the retired marker.
+- When `close()` finds no record but a launch is in progress, it waits for that launch outside the lock, so its result and the marker are right. A launch that fails left nothing to close. Called inside `blockConcurrencyWhile()`, that wait can't finish.
+- The count covers one `Browser` object. That's enough with the default store, since a restarted Durable Object's old launches can't write to storage. It doesn't cover several `Browser` objects sharing a custom `store`.
 
 ### The host observer
 

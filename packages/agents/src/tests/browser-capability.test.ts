@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { TestBrowserAgent } from "./agents/browser";
 import { browserTool } from "../browser/tools/ai-sdk";
 import {
@@ -691,6 +691,47 @@ describe("browserTool over a Browser", () => {
       const next = instance.browser.session({ scope: "a", lock: true });
       await next.lock({ signal: AbortSignal.timeout(1_000) });
       await next.close();
+    });
+  });
+
+  it("leaves no browser when a run is stopped and the browser closed while it launches", async () => {
+    await withCapabilityHarness(async ({ storage, install }) => {
+      const binding = createFakeBrowserBinding();
+      let finishLaunch!: () => void;
+      const launch = new Promise<void>((resolve) => {
+        finishLaunch = resolve;
+      });
+      let launching = false;
+      const { fetch } = binding.browser;
+      binding.browser.fetch = async (input, init) => {
+        if (init?.method === "POST" && !launching) {
+          launching = true;
+          await launch;
+        }
+        return fetch(input, init);
+      };
+      const { capability: browser } = install(
+        new Browser({ provider: browserRun(binding.browser) })
+      );
+      const tool = browserTool({ browser, loader: env.LOADER });
+
+      // What a chat's "Clear" does: stop the turn, then close the browser.
+      const turn = new AbortController();
+      const stopped = tool.execute({ code }, { abortSignal: turn.signal });
+      await vi.waitFor(() => expect(launching).toBe(true));
+      turn.abort();
+      const closing = browser.close();
+      finishLaunch();
+      expect(await closing).toBe(true);
+      expect((await stopped).status).toBe("error");
+      expect(await storage.get(durableKey("default"))).toBeUndefined();
+
+      // The next run isn't stuck behind the stopped one's scope lock.
+      expect((await tool.execute({ code }, {})).status).toBe("completed");
+      const stored = await storage.get<StoredBrowserSession>(
+        durableKey("default")
+      );
+      expect(stored?.sessionId).toBe("session-2");
     });
   });
 
