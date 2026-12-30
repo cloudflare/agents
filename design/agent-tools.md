@@ -23,9 +23,11 @@ inline in a job, or before `runAgentTool` returns.
 Released `cf_agent_tool_runs` rows are carried into Task runs on the first start
 and the table is dropped (a facet empties it instead); its reconcile backbone and schedule go with it. The child remains a
 normal sub-agent facet and owns the full chat transcript plus resumable stream
-chunks. Think children use `cf_agent_tool_child_runs` to map `runId` to the
-underlying Think request and stream ids; AIChatAgent children use
-`cf_ai_chat_agent_tool_runs` to map `runId` to their `saveMessages()` request.
+chunks. In both Think and AIChatAgent children the run is the child's chat turn, one
+Task run under `agent-tool:<runId>` (`agents/chat/agent-tool-turns.ts`), so it
+needs no table of its own. The child tables earlier releases mapped runs in
+(`cf_agent_tool_child_runs`, `cf_ai_chat_agent_tool_runs`) are only read to
+carry their rows forward.
 
 `runAgentTool(Cls, options)` is the foundational API. It inserts the parent row
 before waking the child, starts the child adapter idempotently by `runId`,
@@ -44,9 +46,11 @@ V1 supports Think children and AIChatAgent children. Live child chunks cross
 Durable Object RPC as byte-encoded newline-delimited records; the parent decodes
 them and broadcasts `agent-tool-event` frames. Cancellation is bridged by
 parent-side cancellation callbacks rather than serializing `AbortSignal` across
-Durable Object RPC. If a parent restarts while a run is non-terminal, V1 replays
-stored chunks and marks the parent row `interrupted`; live-tail reattach is
-deferred.
+Durable Object RPC. A restarted parent re-attaches to a child that is still
+running: it forwards the chunks the child stored since the last check and asks
+again, backing off up to 5 s. It gives up, marking the run `interrupted`, only
+past `agentToolReattachNoProgressTimeoutMs` or
+`agentToolReattachMaxWindowMs`.
 
 Think child completion is not tied to assistant text. Assistant text is only the
 default summary source for chat-like helper agents. Workflow-style Think

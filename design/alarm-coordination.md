@@ -130,7 +130,8 @@ start and handed over then. A schedule it still holds is made due at the
 root's next start, its own time kept, and handed over on that start's first
 alarm; the facet takes it at its own time, and a copy the facet already made
 of it since the upgrade is kept once, at the earlier time. All are dropped
-if the facet is gone, or deleted with it. On its first start after the upgrade, a root's Fibers moves
+if the facet is gone, or deleted with it. On its first start after the upgrade, a root's legacy fiber import
+(`importLegacyFibers`) moves
 any fiber wakes it mirrored for facets (old mirror jobs and the old
 `cf_agents_facet_runs` index) onto facet wakes and drops them; a facet
 starting after the upgrade arms its own fiber wake when it finds fibers
@@ -180,11 +181,11 @@ Tasks uses that hook to update the struck run's authoritative row — claim
 stripped, deadline pushed, state kept so the reclaim still sees an interrupted
 attempt — preventing startup reconciliation from undoing queue backoff. At its
 five-second job handoff it registers the still-running attempt with Lifecycle.
-AI Chat and Think register the post-handoff model dispatch when the callback
-runs under the alarm owner's dispatch — root Task runs and legacy root-owned
-Scheduler rows. Chat recovery attempts run in chat-turn Task runs
-(`__cf_internal_chat_turn`); the reserved `__cf_internal_chat_recovery`
-definition only finishes runs an earlier version enqueued. A facet's chat recovery runs as a Task run in the facet, under
+AI Chat and Think register nothing themselves: their turns are Task runs, so the
+Tasks registration covers the model dispatch. A chat turn's recovery attempts are further attempts of
+the turn's own Task run (`chatTurnDefinition`, `agents/chat/chat-host.ts`); the
+reserved `__cf_internal_chat_turn` and `__cf_internal_chat_recovery`
+definitions only finish runs an earlier version left. A facet's chat recovery runs as a Task run in the facet, under
 the facet's own alarm pass (driven by its root), so `trackAlarmWork` and the
 breaker apply there as at a root.
 
@@ -196,6 +197,7 @@ Keep-alive holds are the `KeepAlive` capability's single job. Deferred
 teardown (#1625) is the internal `DeferredDestroy` capability
 (`lifecycle/deferred-destroy.ts`): the durable destroy marker and one
 exclusive wake job, re-armed from the marker on every start. Agent pushes no
-host jobs. Fiber recovery is the `Fibers` capability's own
-job (see [fibers.md](./fibers.md)). The host `getNextAlarm()`
-contribution and Agent-owned breaker no longer exist.
+host jobs. A fiber is a one-step Task run, so its recovery needs no job of its
+own: it is the run's next attempt, woken by Tasks, which hands the last
+checkpoint to the host's recovery hook (see [fibers.md](./fibers.md)). The host
+`getNextAlarm()` contribution and Agent-owned breaker no longer exist.

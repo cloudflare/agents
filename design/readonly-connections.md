@@ -42,7 +42,7 @@ Readonly is enforced in four places:
 
 ### 1. Client-side `setState()` — in the message handler
 
-When a client sends a `CF_AGENT_STATE` message, the `onMessage` wrapper checks `isConnectionReadonly(connection)` before processing it. If readonly, the server sends back a `CF_AGENT_STATE_ERROR` message and does **not** call `_setStateInternal`.
+When a client sends a `CF_AGENT_STATE` message, the `onMessage` wrapper checks `isConnectionReadonly(connection)` before processing it. If readonly, the server sends back a `CF_AGENT_STATE_ERROR` message and does **not** write the state.
 
 This path handles: `agent.setState(newState)` from client code (React hook, PartySocket, etc.).
 
@@ -75,22 +75,22 @@ We considered four options for blocking mutations from readonly connections:
 
 We chose **D** because it matches the mental model: "readonly" means "cannot change state." A readonly connection can still call RPCs that _read_ data — it just can't write anything. The framework enforces this automatically without requiring any annotation on callable methods.
 
-### Why `setState()` and not `_setStateInternal()`?
+### Why the check is in `setState()` and not in the state write?
 
 There are two paths into state mutation:
 
-1. **Client-side** — arrives as a `CF_AGENT_STATE` message, already has its own readonly guard before calling `_setStateInternal(state, connection)`
-2. **Server-side** — `this.setState(state)` calls `_setStateInternal(state, "server")`
+1. **Client-side** — a `CF_AGENT_STATE` message goes through `WebSockets.applyStateFrame`, which refuses a readonly connection with `CF_AGENT_STATE_ERROR` before calling `State.set(state, connection)`
+2. **Server-side** — `this.setState(state)` checks the calling connection, then calls `this._state.set(state, "server")`
 
-Putting the check in `setState()` keeps each entry point responsible for its own access control:
+Each entry point is responsible for its own access control:
 
-- Client message handler → checks readonly → calls `_setStateInternal`
-- `setState()` → checks readonly via context → calls `_setStateInternal`
-- `_setStateInternal` → focuses on validation (`validateStateChange`), persistence, and broadcast
+- Client frame handler → checks readonly → calls `State.set`
+- `setState()` → checks readonly via context → calls `State.set`
+- `State.set` → focuses on validation (`validateStateChange`), persistence, and broadcast
 
 This also means `validateStateChange` (data validity) and the readonly check (access control) live at different levels. Access control comes first, before we even look at the data.
 
-The `state` getter also calls `_setStateInternal` for initialization (persisting `initialState` on first access). These are framework-level operations that must bypass the readonly check, which is another reason the check belongs in the public `setState()`, not in `_setStateInternal()`.
+The `State` capability also persists `initialState` on first access. That is a framework-level write that must bypass the readonly check, which is another reason the check belongs in the entry points and not in the state write.
 
 ### What about workflows?
 
@@ -108,12 +108,12 @@ The readonly flag storage went through three designs:
 
 ### How the wrapping works
 
-When the Agent first encounters a connection (in `onConnect` or `onMessage`), `_ensureConnectionWrapped(connection)` is called. This method:
+The wrapping belongs to the WebSockets capability. `ensureConnectionWrapped(connection)` in `packages/agents/src/websockets/connection-flags.ts` is called when a connection is first encountered. This function:
 
 1. **Detects** whether `state` is an accessor property (getter) or a data property via `Object.getOwnPropertyDescriptor`
 2. **Captures** raw state access — for accessor properties, it binds the original getter directly; for data properties, it snapshots the current value into a closure variable to avoid a circular reference after the override
-3. **Stores** the raw accessors in a `WeakMap<Connection, { getRaw, setRaw }>` (the `_rawStateAccessors` map)
-4. **Overrides** `connection.state` (getter) to strip `_cf_readonly` from the returned value
+3. **Stores** the raw accessors in a module-level `WeakMap` (`rawStateAccessors`)
+4. **Overrides** `connection.state` (getter) to strip `_cf_readonly`, and the other internal keys, from the returned value
 5. **Overrides** `connection.setState` to preserve `_cf_readonly` when user code sets new state
 
 The accessor vs. data property distinction matters because the lifecycle defines `state` as a getter (via `Object.defineProperties`), but virtual facet connections may expose `state` as a plain data property. Without this, the fallback `() => connection.state` would call our overridden getter after the property is replaced, creating an infinite loop.
@@ -123,7 +123,7 @@ After wrapping:
 - `connection.state` returns everything **except** `_cf_readonly`
 - `connection.setState({ myData: "foo" })` stores `{ _cf_readonly: <current>, myData: "foo" }` in the raw attachment
 - `connection.setState((prev) => ({ ...prev, count: 1 }))` receives `prev` without `_cf_readonly`, but the flag is merged back in
-- `setConnectionReadonly` / `isConnectionReadonly` use `_rawStateAccessors` to read/write the flag directly
+- `setConnectionReadonly` / `isConnectionReadonly` use `rawStateAccessors` to read/write the flag directly
 
 ### Lifecycle connection requirement
 
@@ -133,7 +133,7 @@ The lifecycle connection wrapper marks both the `state` and `setState` descripto
 
 ### Why `_cf_readonly` and not `_readonly`?
 
-The `_cf_` prefix namespaces the key to avoid collisions. Without it, a user storing `{ _readonly: false }` in their connection state would accidentally disable the feature. The prefix makes accidental collision vanishingly unlikely. The key name is defined once as the module-level constant `CF_READONLY_KEY` so it stays consistent across `_ensureConnectionWrapped`, `setConnectionReadonly`, and `isConnectionReadonly`.
+The `_cf_` prefix namespaces the key to avoid collisions. Without it, a user storing `{ _readonly: false }` in their connection state would accidentally disable the feature. The prefix makes accidental collision vanishingly unlikely. The key name is defined once as the module-level constant `CF_READONLY_KEY` so it stays consistent across `ensureConnectionWrapped`, `setConnectionReadonly`, and `isConnectionReadonly`.
 
 ### Why not a completely separate namespace (e.g. `{ _cf: { ... }, _user: { ... } }`)?
 
@@ -145,7 +145,7 @@ The single-key approach (`_cf_readonly` alongside user keys) is simpler, handles
 
 Connections returned by `getConnections()` are the same JavaScript objects that were wrapped in `onConnect`/`onMessage` (the lifecycle connection wrapper returns an already-wrapped socket unchanged). So our `Object.defineProperty` overrides persist.
 
-After hibernation, the Durable Object creates new wrapper objects for rehydrated WebSockets. The first `onMessage` call re-wraps them via `_ensureConnectionWrapped`.
+After hibernation, the Durable Object creates new wrapper objects for rehydrated WebSockets. The first `onMessage` call re-wraps them via `ensureConnectionWrapped`.
 
 ## Caveats
 

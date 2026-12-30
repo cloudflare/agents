@@ -12,7 +12,7 @@ The `cloudflare/actors` library includes well-tested retry primitives (`tryN`, `
 
 ## Design goals
 
-1. **Internal first** — the retry primitives (`tryN`, `jitterBackoff`, `isErrorRetryable`, `validateRetryOptions`) live in `src/retries.ts` and are not re-exported from the package entry point. Only the `RetryOptions` type is re-exported for TypeScript consumers. The primitives are implementation details that can change without a breaking change.
+1. **Internal first** — the retry primitives (`tryN`, `backoffDelay`, `isErrorRetryable`, `validateRetryOptions`) live in `src/retries.ts` and are not re-exported from the package entry point. Only the `RetryOptions` type is re-exported for TypeScript consumers. The primitives are implementation details that can change without a breaking change.
 2. **Public `this.retry()`** — a single user-facing method on the `Agent` class for ad-hoc retry logic. Thin wrapper over the internals.
 3. **Per-call-site configurability** — `schedule()`, `scheduleEvery()`, and `queue()` accept an optional `{ retry?: RetryOptions }` parameter so developers can tune retry behavior per task.
 4. **Backward compatible** — all new parameters are optional. Existing code works unchanged. Schema migrations use `ADD COLUMN IF NOT EXISTS` pattern.
@@ -54,19 +54,19 @@ Validation is designed to fail fast and fail clearly:
 
 ### Integration points
 
-| Location                    | What is retried             | `shouldRetry`      | Defaults                        |
-| --------------------------- | --------------------------- | ------------------ | ------------------------------- |
-| `_flushQueue()`             | Queue callback execution    | All errors         | 3 attempts, 100ms base, 3s max  |
-| Schedule alarm handler      | Schedule callback execution | All errors         | 3 attempts, 100ms base, 3s max  |
-| `terminateWorkflow()`       | `instance.terminate()`      | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
-| `pauseWorkflow()`           | `instance.pause()`          | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
-| `resumeWorkflow()`          | `instance.resume()`         | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
-| `restartWorkflow()`         | `instance.restart()`        | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
-| `sendEventToWorkflow()`     | `instance.sendEvent()`      | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
-| MCP `_restoreServer()`      | Server reconnection         | All errors         | Per-server config or 3/500ms/5s |
-| MCP `establishConnection()` | Post-OAuth connection       | All errors         | Per-server config or 3/500ms/5s |
+| Location                                                | What is retried             | `shouldRetry`      | Defaults                        |
+| ------------------------------------------------------- | --------------------------- | ------------------ | ------------------------------- |
+| Queue capability (`queue/queue.ts`)                     | Queue callback execution    | All but resets     | 3 attempts, 100ms base, 3s max  |
+| Scheduler (`schedules/scheduler.ts`)                    | Schedule callback execution | All but resets     | 3 attempts, 100ms base, 3s max  |
+| `terminateWorkflow()`                                   | `instance.terminate()`      | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
+| `pauseWorkflow()`                                       | `instance.pause()`          | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
+| `resumeWorkflow()`                                      | `instance.resume()`         | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
+| `restartWorkflow()`                                     | `instance.restart()`        | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
+| `sendEventToWorkflow()`                                 | `instance.sendEvent()`      | `isErrorRetryable` | 3 attempts, 200ms base, 3s max  |
+| MCP server registry `bringUp` (`mcp/client/servers.ts`) | Server reconnection         | All but final ones | Per-server config or 3/500ms/5s |
+| MCP `establishConnection()`                             | Post-OAuth connection       | All but final ones | Per-server config or 3/500ms/5s |
 
-Workflow operations use `isErrorRetryable` because they are DO RPC calls where we can distinguish transient errors from permanent failures. Queue/schedule callbacks and MCP connections retry all errors because the failure modes are broader and user-defined.
+Workflow operations use `isErrorRetryable` because they are DO RPC calls where we can distinguish transient errors from permanent failures. Queue/schedule callbacks and MCP connections retry nearly all errors because the failure modes are broader and user-defined. The exceptions: Lifecycle's job driver, which runs both kinds of callback, does not retry one in place after a Durable Object reset (a code update or a storage reset) or a memory-limit reset, because the isolate is going away; the job is kept and a later invocation runs it. An MCP connection whose authorization was refused, or whose failure was recorded as final (the step-up limit, say), is not retried.
 
 MCP retry config is stored in the `server_options` JSON column alongside `client` and `transport` options, so it persists across hibernation. Developers configure it via `addMcpServer(name, url, { retry: { ... } })` or `registerServer(id, { ..., retry: { ... } })`.
 
@@ -74,16 +74,16 @@ MCP retry config is stored in the `server_options` JSON column alongside `client
 
 Queue and schedule retry attempts emit observability events:
 
-- `queue:retry` — emitted before each retry attempt in `_flushQueue()`, with `callback`, `id`, `attempt`, and `maxAttempts` in the payload.
-- `schedule:retry` — emitted before each retry attempt in the schedule alarm handler, with the same payload shape.
+- `queue:retry` — emitted before each retry attempt in the Queue capability, with `callback`, `id`, `attempt`, and `maxAttempts` in the payload.
+- `schedule:retry` — emitted before each retry attempt in Scheduler, with the same payload shape.
 
 These events are only emitted for attempts > 1 (the first attempt is not a "retry"). They use the existing `this.observability?.emit()` pattern, so they appear in the observability stream alongside `schedule:execute` and other events. This enables users to monitor retry behavior in dashboards and logs.
 
 ### Performance
 
-`_resolvedOptions` is cached after first access. Static options never change during the lifetime of a DO instance, so the resolved options object is computed once and reused. This avoids allocating a new object on every call to `_flushQueue`, schedule alarm handler, or `this.retry()`.
+`_resolvedOptions` is cached after first access. Static options never change during the lifetime of a DO instance, so the resolved options object is computed once and reused. This avoids allocating a new object on every queue callback, schedule callback, or `this.retry()`.
 
-Retry option parsing from SQLite rows uses a shared `parseRetryOptions()` helper and a `resolveRetryConfig()` helper to merge per-task options with class-level defaults. These are used by both `_flushQueue` and the schedule alarm handler, eliminating duplicated parsing logic.
+A shared `resolveRetryConfig()` helper merges per-task options with class-level defaults. The Queue capability, Scheduler and declared schedules all use it, so the merge logic isn't duplicated.
 
 ## Key decisions
 
@@ -93,7 +93,7 @@ Full jitter (`random(0, cap)`) has the best p99 latency characteristics for high
 
 ### Why `shouldRetry` instead of retrying everything?
 
-Durable Object overload errors (`retryable: true` + `overloaded: true`) should not be retried — they indicate the DO is rejecting work to protect itself. Retrying would make congestion worse. For workflow operations, we use `isErrorRetryable` to respect this. For user callbacks and MCP connections, we retry all errors because we cannot know what kind of error the user's code will throw.
+Durable Object overload errors (`retryable: true` + `overloaded: true`) should not be retried — they indicate the DO is rejecting work to protect itself. Retrying would make congestion worse. For workflow operations, we use `isErrorRetryable` to respect this. For user callbacks and MCP connections, we retry nearly all errors (the exceptions are listed under the table above) because we cannot know what kind of error the user's code will throw.
 
 The internal `TryNOptions.shouldRetry` and the public `this.retry()`'s `shouldRetry` use the same name and compatible signatures: `(err: unknown, nextAttempt: number) => boolean`. The `nextAttempt` parameter allows attempt-aware decisions. Functions that only care about the error (like `isErrorRetryable`) work as-is — extra arguments are ignored.
 
@@ -164,12 +164,7 @@ So code that retries a call, or keeps a stub for a long time, must open a new st
 
 ## Schema migration
 
-Two columns added via `ALTER TABLE ... ADD COLUMN`:
-
-- `cf_agents_schedules.retry_options TEXT` — JSON-serialized `RetryOptions`
-- `cf_agents_queues.retry_options TEXT` — JSON-serialized `RetryOptions`
-
-Both use the `addColumnIfNotExists` pattern already established for `intervalSeconds`, `running`, and `execution_started_at`. The migration runs in the Agent constructor alongside existing migrations.
+Queue items and schedules are jobs in Lifecycle's `cf_agents_jobs` table, and their retry options are its `retry_options` column. On start, rows from the older `cf_agents_queues` and `cf_agents_schedules` tables are moved into it and the old tables are dropped.
 
 ## Tradeoffs
 
@@ -183,7 +178,8 @@ Both use the `addColumnIfNotExists` pattern already established for `intervalSec
 
 Unit tests in `packages/agents/src/tests/retries.test.ts`:
 
-- `jitterBackoff`: value range, increasing upper bound with attempt number
+- `backoffDelay`: value range, increasing upper bound with attempt number
+- `isDurableObjectCodeUpdateReset`, `isDurableObjectStorageReset`, `isDurableObjectMemoryLimitReset` and `isPlatformTransientError`
 - `tryN`: success on first attempt, success after transient failures, exhaust attempts, `shouldRetry` bail-out, `shouldRetry` receives nextAttempt, attempt number passed to fn, invalid inputs (zero, NaN, Infinity), fractional n floors to integer, n=1 behavior
 - `validateRetryOptions`: valid options, maxAttempts < 1, non-integer maxAttempts, non-finite maxAttempts, baseDelayMs/maxDelayMs <= 0, cross-field baseDelayMs > maxDelayMs, single-field without defaults, resolution against defaults
 - `isErrorRetryable`: retryable non-overloaded errors, non-retryable errors, overloaded message variants, overloaded property, non-object errors

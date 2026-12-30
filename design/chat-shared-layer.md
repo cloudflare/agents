@@ -15,83 +15,95 @@ This led to:
 - **Duplicated wire protocol constants** (`MSG_CHAT_*` strings matching `MessageType` values)
 - **Duplicated metadata handling** (the `start`/`finish`/`message-metadata` switch that `applyChunkToParts` doesn't cover) in three separate code paths: ai-chat server, ai-chat client, and Think server
 
-On the ai-chat side, `index.ts` and `react.tsx` already mixed too many concerns together — streaming, reconciliation, persistence, broadcasting, turn management — making the code difficult to modify and reason about. The server has only grown since (today ~7.9k lines, with durable chat-recovery layered on); the React hook has since moved into `agents/chat/react` so both packages share it.
+On the ai-chat side, `index.ts` and `react.tsx` already mixed too many concerns together — streaming, reconciliation, persistence, broadcasting, turn management — making the code difficult to modify and reason about. The server kept growing (to ~7.9k lines, with durable chat-recovery layered on) until the shared chat functions and turn definition took much of it, leaving `index.ts` at about 1,850 lines; the React hook has since moved into `agents/chat/react` so both packages share it.
 
 ## Architecture
 
 ```
 packages/agents/src/chat/          ← shared foundation
   index.ts                         barrel exports
-  message-builder.ts               applyChunkToParts, getPartialStreamText + types
-  tool-output-truncation.ts        provider-executed tool payload truncation
-  stream-accumulator.ts            StreamAccumulator class
-  turn-queue.ts                    TurnQueue class
-  chat-turns.ts                    ChatTurns: the turn core both hosts run on (owns the queue, aborts,
-                                   submit concurrency, continuation, pre-stream set and apply chain)
-  admissions.ts                    ChatAdmissions: a client request's durable record, and its replay
-                                   after a reset
-  server-turn.ts                   runServerTurn: a turn the server starts (saveMessages, continueLastTurn,
-                                   the retry, a recovered turn, an agent-tool run, Think.chat())
-  continuation-turn.ts             the auto-continuation turn, from the fire to the settle
-  turn-failure.ts                  reportTurnFailure: the order of a failure report
-  turn-stop.ts                     isTurnStopped: whether a turn's own signal stopped it
-  turn-fiber.ts                    ChatTurnFibers: a turn body inside the host's recovery fiber
+
+  # the turn
+  chat-host.ts                     the ChatHost contract and chatTurnDefinition, the body of every turn
+  chat-functions.ts                what a host's methods and socket handler call: submit, cancel, clear,
+                                   answer a tool, resume, dispatch a protocol frame
+  agent-tool-turns.ts              an agent-tool run as the child's chat turn
   before-turn.ts                   what a turn settles in the transcript before the model is called
-  repair-transcript.ts             settle interrupted tool calls, strip trailing reasoning, store a repair
-  request-context.ts               ChatRequestContext: the stored client tools and body
-  agent-tool-runs.ts               AgentToolRuns: an agent-tool child run (life, cancel, tail, reconcile)
-  agent-tool-run-store.ts          the SQL store behind AgentToolRuns
-  submit-concurrency.ts            SubmitConcurrencyController
-  broadcast-state.ts               broadcastTransition state machine
-  continuation-state.ts            ContinuationState
-  auto-continuation-controller.ts  AutoContinuationController (barrier timer + double-fire guard)
-  async-helpers.ts                 TIMED_OUT, awaitWithDeadline, drainInteractionApplies
-  abort-registry.ts                AbortRegistry
-  resumable-stream.ts              ResumableStream (chunk replay over the Streams capability)
-  sql-batch.ts                     bound-param batching for IN-clause deletes
-  connection.ts                    sendIfOpen WS send guard
+  repair-transcript.ts             settle interrupted tool calls, strip trailing reasoning
+  continue-checkpoint.ts           the request a continuation sends the model
+  request-context.ts               the key the stored client tools and body live under
+  turn-stop.ts                     how a turn's own signal decides that it was stopped
+  lifecycle.ts                     shared lifecycle / result / config types (MessageConcurrency, ...)
+
+  # replies and messages
+  reply-source.ts                  ReplySource / responseSource: an onChatMessage Response as chunks
+  message-builder.ts               applyChunkToParts, getPartialStreamText + types
+  stream-accumulator.ts            StreamAccumulator class
+  joined-deltas.ts                 join a part's deltas before the AI SDK reads them
+  reply-empty.ts                   whether a reply holds nothing
+  stored-replies.ts                a request never shortens a stored reply
+  tab-tool-calls.ts                a tab's messages hold only tool calls the server's model made
+  merge-user-messages.ts           the message the `merge` strategy stores
+  message-reconciler.ts            reconcileMessages, reconcileOrphanPartial, assistantContentKey
+  tool-state.ts                    tool-part update / interaction helpers
+  tool-output-truncation.ts        truncation of older tool output
+  provider-tool-payloads.ts        truncate provider-executed tool payloads
+  truncate-older-messages.ts       truncateOlderMessages / truncateOlderToolResults for model requests
   client-tools.ts                  ClientToolSchema, createToolsFromClientSchemas
+  text-segment-joiner.ts           join a structured stream's text segments
+
+  # frames and resume
   protocol.ts                      CHAT_MESSAGE_TYPES constants (chat + resume + tool + recovery)
   wire-types.ts                    MessageType enum, wire message types, ChatTurnOutcome
   parse-protocol.ts                parseProtocolMessage
-  tool-state.ts                    tool-part update / interaction helpers
-  agent-tools.ts                   agent-tool-as-child event state + broadcast snoop (interceptAgentToolBroadcast)
-  message-reconciler.ts            reconcileMessages, resolveToolMergeId, reconcileOrphanPartial, assistantContentKey
-  orphan-store.ts                  OrphanPersistStore interface
-  pre-stream-turns.ts              PreStreamTurns (accepted-but-not-streaming window, STREAM_PENDING)
+  chat-frames.ts                   ChatFrames / frameText: sending frames to tabs
+  connection.ts                    sendIfOpen WS send guard
   origin-message-ids.ts            originating user message ids on outgoing frames
-  truncate-older-messages.ts       truncateOlderMessages / truncateOlderToolResults for model requests
-  lifecycle.ts                     shared lifecycle / result / config types (MessageConcurrency, ...)
+  recent-terminals.ts              the terminal frames of the last few requests
+  stream-rows.ts                   read chat's rows from the Streams capability, replay settled streams
+  replay-frames.ts                 wire framing for replayed chunks
+  replay-batch.ts                  batch replayed chunks on the client
+  replay-dedupe.ts                 replay de-duplication for continuation streams
+  agent-tools.ts                   agent-tool-as-child event state
+
+  # recovery
+  recovery-incident.ts             incident budget math + storage helpers
+  recovery-backoff.ts              the wait before a retry, Retry-After
+  recovery-codec.ts                ChatRecoveryCodec (AISDKRecoveryCodec)
+  provider-errors.ts               what a provider's error means for a turn
+  stall-watchdog.ts                iterateWithStallWatchdog
+
+  # client
   react.tsx                        useAgentChat and tool part helpers (exported as agents/chat/react)
   ws-chat-transport.ts             WebSocketChatTransport (re-exported by transport.ts as agents/chat/transport)
+  broadcast-state.ts               broadcastTransition state machine
+  queued-messages.ts               where a tab keeps and draws waiting messages
+  chat-throttle.ts                 how often chat state may re-render
 
-  # @internal chat-recovery engine — shared by ai-chat, think, and the
-  # experimental tanstack-recovery / pi-recovery adapters
+  # for what earlier releases left in storage
+  turn-task.ts                     the released chat-turn Task definition
+  recovery-task.ts                 the released recovery Task definition
+  interrupted-turn.ts              planInterruptedTurn
   recovery.ts                      chat-fiber snapshot codec
-  recovery-incident.ts             incident budget math + storage helpers
-  recovery-engine.ts               ChatRecoveryEngine + adapter / wake-hook seams
-  interrupted-turn.ts              planInterruptedTurn: what a turn found interrupted does next
-  recovery-attempt.ts              runRecoveredTurn: the body of one recovery attempt
-  recovery-route.ts                routeStreamInterruption: a live stall or transient error into recovery
-  recovery-task.ts                 reserved chained Task definition for continuations
-  turn-task.ts                     createChatTurnTaskDefinition (chat turns as Tasks)
-  recovery-codec.ts                ChatRecoveryCodec (AISDKRecoveryCodec)
-  resume-handshake.ts              ResumeHandshake stream-resume driver
-  stall-watchdog.ts                iterateWithStallWatchdog
+  reply-stream.ts                  ReplyStreams over a release's stream rows
+  orphan-persist.ts                rebuild a message from a cut-off stream's chunks
+  orphan-store.ts                  OrphanPersistStore interface
+  legacy-chat-streams.ts           a release's stream tables
+  release-progress.ts              remove a release's recovery progress counter
 
 packages/ai-chat/src/              ← stable chat agent
   index.ts                         AIChatAgent (uses shared imports)
+  turn-host.ts                     AIChatAgent's ChatHost
+  released-rows.ts                 carry an earlier release's rows onto current turns
   react.tsx                        re-exports agents/chat/react
   ws-chat-transport.ts             re-exports agents/chat/transport
   types.ts                         re-exports MessageType and wire types from agents/chat
 
 packages/think/src/                ← opinionated assistant
-  think.ts                         Think (uses shared imports)
+  think.ts                         Think (runs on ThinkHarness, agents/harness/think)
   react.tsx                        useAgentChat wrapper over agents/chat/react
   extensions/                      ExtensionManager, HostBridgeLoopback (standalone)
 ```
-
-The directory has a few more small helpers (throttling, chunk sizing, replay batching) that are not listed individually.
 
 **Dependency direction**: `ai-chat → agents`, `think → agents`. The shared layer resolves the circular dependency that caused the original fork.
 
@@ -103,17 +115,17 @@ The directory has a few more small helpers (throttling, chunk sizing, replay bat
 
 This is the single most shared piece of code in the chat system. Used by:
 
-- `StreamAccumulator.applyChunk` — the higher-level wrapper, which the reply pump (`pumpReply`) and both hosts' orphan recovery (`_persistOrphanedStream`) build messages with
+- `StreamAccumulator.applyChunk` — the higher-level wrapper, used by the client's broadcast state, `orphan-persist.ts` (rebuilding a stream an earlier release left), `ThinkHarness`'s `accumulate()`, and channels. Live server replies are built with the AI SDK's `readUIMessageStream` instead.
 
 **Key type: `StreamChunkData`** — deliberately loose (index signature, many optionals) to match the wire format without encoding chunk-type-specific constraints. The `messageMetadata` field is typed as `unknown` (not `Record<string, unknown>`) to match `UIMessageChunk` from the AI SDK.
 
-### sanitize.ts
+### Sanitizing and row size
 
-Row-size enforcement for chat tables that are **not** session storage. Message persistence in both hosts goes through `agents/sessions`, which sanitizes messages and offloads oversized payloads losslessly (content-addressed attachments, chunked rows) instead of truncating.
+Message persistence in both hosts goes through `agents/sessions`, which sanitizes messages and offloads oversized payloads losslessly (content-addressed attachments, chunked rows) instead of truncating.
 
-**`sanitizeMessage(message) → UIMessage`** — re-exported from `agents/sessions/sanitize`. Strips OpenAI ephemeral fields (`itemId`, `reasoningEncryptedContent`) from `providerMetadata` and `callProviderMetadata`, then filters truly empty reasoning parts.
+**`sanitizeMessage(message) → UIMessage`** — re-exported by `agents/chat` from `agents/sessions/sanitize`. Strips OpenAI ephemeral fields (`itemId`, `reasoningEncryptedContent`) from `providerMetadata` and `callProviderMetadata`, then filters truly empty reasoning parts.
 
-`enforceRowSizeLimit` stays exported, deprecated, only because released Think (0.21–0.24) and ai-chat (0.10–0.11) import it. Neither host in this repo cuts a message to fit a row: Sessions splits a large message across rows and reads it back whole. `AIChatAgent`'s `_sanitizeMessageForPersistence` runs `_truncateProviderExecutedToolPayloads` (large strings in Anthropic-style server-executed tool payloads) and then the protected `sanitizeMessageForPersistence()` hook.
+Neither host cuts a message to fit a row: Sessions splits a large message across rows and reads it back whole. `AIChatAgent`'s `_sanitizeMessageForPersistence` truncates the large strings in server-executed (Anthropic-style) tool payloads with `truncateProviderToolPayloads` (`provider-tool-payloads.ts`), since the model has already read them, and then runs the protected `sanitizeMessageForPersistence()` hook. The row-size enforcement that used to live in `chat/sanitize.ts` has been removed.
 
 ### stream-accumulator.ts
 
@@ -133,107 +145,62 @@ class StreamAccumulator {
 
 **`ChunkResult`** carries an optional **`ChunkAction`** — a discriminated union that signals domain-specific concerns without the accumulator knowing about them:
 
-| Action type                 | When                                                                                  | Caller handles                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `start`                     | `start` chunk with optional `messageId` / `messageMetadata`                           | Metadata already merged by accumulator                             |
-| `finish`                    | `finish` chunk with optional `finishReason`                                           | Metadata already merged by accumulator                             |
-| `message-metadata`          | `message-metadata` chunk                                                              | Metadata already merged by accumulator                             |
-| `tool-approval-request`     | `tool-approval-request` chunk                                                         | Nothing: the reply is stored when it ends                          |
-| `cross-message-tool-update` | `tool-output-available` / `tool-output-error` for a `toolCallId` not in current parts | `pumpReply`: the host updates the stored message                   |
-| `error`                     | `error` chunk                                                                         | `pumpReply`: the host classifies it; a terminal one ends the reply |
+| Action type                 | When                                                                                  | Caller handles                            |
+| --------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `start`                     | `start` chunk with optional `messageId` / `messageMetadata`                           | Metadata already merged by accumulator    |
+| `finish`                    | `finish` chunk with optional `finishReason`                                           | Metadata already merged by accumulator    |
+| `message-metadata`          | `message-metadata` chunk                                                              | Metadata already merged by accumulator    |
+| `tool-approval-request`     | `tool-approval-request` chunk                                                         | Nothing: the reply is stored when it ends |
+| `cross-message-tool-update` | `tool-output-available` / `tool-output-error` for a `toolCallId` not in current parts | Nothing reads this action                 |
+| `error`                     | `error` chunk                                                                         | Nothing reads this action                 |
 
 **`mergeInto(messages)`** — produces a new message array by finding an existing message (by `messageId`, or walking backward for last assistant in continuation mode), then replacing or appending. This replaced the `flushActiveStreamToMessages` function on the client and the `activeStreamRef` + metadata merge pattern.
 
 **Where the accumulator is used vs. not:**
 
 - **Client** (`agents/chat/react.tsx`, shared by both packages' React exports): Uses `StreamAccumulator` for broadcast/resume streams. The transport-owned path (local tab requests) still goes through `useChat`'s built-in pipeline.
-- **Both servers**: every live reply is built in the reply pump's accumulator ([reply-pump.ts](#reply-pumpts-reply-sourcets-and-reply-streamts)), and orphaned partials are rebuilt through `StreamAccumulator` in `_persistOrphanedStream`.
+- **Both servers**: a live reply is built with the AI SDK's `readUIMessageStream` ([the turn](#chat-hostts-and-chat-functionsts)). `StreamAccumulator` rebuilds a message from stored chunks only: `orphan-persist.ts` and `ThinkHarness`'s `accumulate()`.
 
-### reply-pump.ts, reply-source.ts and reply-stream.ts
+### chat-host.ts and chat-functions.ts
 
-**`pumpReply(input, host)`** runs one reply: start its stream, build the message, store and send each chunk, stop on a stop, a stall or an error, route a stall or a transient error to recovery, store the reply, send the terminal frame after the transcript, run the response hook. Both hosts call it for every reply.
+Every chat turn is a run of one shared definition, `chatTurnDefinition` (`chat-host.ts`), on the chat's lane, so the lane orders turns. `AIChatAgent` registers it as `__cf_ai_chat_turn`, and `ThinkHarness` calls it from its operation handler.
 
-A host passes a `ReplyPumpHost`: `send` (a frame to sockets), `store` (the reply, with the cutover), `route` (recovery), `classify` and `describeError`, `settled` (the response hook), and the chunk steps only one host has. A caller that wants the chunks too (`Think.chat()`) passes a `ReplySink`.
+A host supplies a `ChatHost`: the model call (`respond`) and optional hooks. The module owns the turn's run, its stream and its stored reply. The host's public methods and socket handler call the functions in `chat-functions.ts`:
 
-**`LiveReply`** is the reply while it streams and while it is stored. A tool result that arrives then is applied to its accumulator, and `changed()` makes the pump store the reply again. `ended` says the stream closed and the terminal frame waits, which the resume handshake reads (`holdsTerminalFrames`).
+- `chatDispatch` handles a socket frame that starts, stops, clears or answers a turn.
+- `submitTurn` starts a turn, with the request's messages and an arrival policy (`queue`, `latest`, `merge`, `drop`, debounce).
+- `cancelTurn` and `stopAllTurns` stop one turn or all of them.
+- `answerTool` stores a tool result or approval and starts the continuation.
+- `resumeChat` and `replayTurn` answer a reconnecting tab.
 
-**`ReplySource`** is what the pump reads. `uiMessageStreamSource(result)` reads an AI SDK result and keeps the provider error behind an in-band `error` chunk. `responseSource(response, body, requestId)` reads an `onChatMessage` `Response`: SSE lines (a line may span two reads) or plain text as one text part.
+This replaced a set of separately owned parts (`ChatTurns` and its queue, abort registry, concurrency and continuation controllers; `ChatAdmissions`; `runServerTurn`; the continuation runner; `AgentToolRuns`; and the reply pump). Tasks now keeps what they kept: a request that was accepted survives a reset as its run's input and metadata, and a server-started turn is the same kind of run as a client's.
 
-**`ReplyStreams`** writes a reply's chunks to `ResumableStream`. It releases the tabs parked on a request when its stream starts and the tabs offered it when it ends, flushes a tool call or result at once and text deltas with the first and every tenth, and lets a host record the request's result in the transaction that settles the stream (`Think`'s submissions).
+### reply-source.ts and the reply's stream
 
-### chat-turns.ts
+**`ReplySource`** is a model's reply as UI message chunks. `responseSource(response, body, requestId)` reads an `onChatMessage` `Response`: SSE lines (a line may span two reads) or plain text as one text part.
 
-**`ChatTurns`** is the turn core `AIChatAgent` and `Think` both construct. It owns the state a host needs to run one turn at a time (`TurnQueue`, `AbortRegistry`, `SubmitConcurrencyController`, `ContinuationState`, `AutoContinuationController`, `PreStreamTurns`, and the tool-result apply chain) and the rules across them. Each rule has one method, and most are thin calls into the files below.
-
-How a turn starts:
-
-- `runClientRequest()` runs one client chat request in the order both hosts follow: decide concurrency, accept (pre-stream mark and abort controller), persist, queue, the superseded and debounce checks, end a request cancelled meanwhile without calling the model, run the turn, settle. The host supplies the steps as a `ClientChatRequest`.
-- `runServerTurn()` runs a turn the server starts. See `server-turn.ts`.
-- `runContinuationTurn()` runs the turn a tool result or approval scheduled. See `continuation-turn.ts`.
-- `decideSubmit()`, `awaitSubmitTurn()` and `settlePreStreamTurn()` cover the overlapping-submit checks.
-
-While a turn runs:
-
-- `turnResetGuard()` tells a running turn whether the chat was cleared since it was admitted, so it neither streams into the cleared chat nor persists there.
-- `applyInteraction()` applies tool results and approvals one at a time. Only one that settled its call schedules a continuation, targeted at that call's message, and not when a stop landed while it was applied.
-- `settleBeforeTurn()` settles what must not reach the model and stores what changed. `continuationWaitsOnClient()` says whether a continuation has anything to continue yet. See `before-turn.ts`.
-- `settleInterruptedReply()` and `settleBeforeRecovery()` settle a cut-off reply before it is stored, and before a recovery continues it.
-- `streamStarted()`, `streamEnded()` and `replyFinalized()` are the points a host reports from its reply pipeline.
-- `reportTurnFailure()` tells clients and the app about a turn that failed before its stream. See `turn-failure.ts`.
-- `isTurnStopped()` (`turn-stop.ts`) is how every outcome decides between `aborted` and an error: the turn's own signal aborted, for anything but a stall. What a stopped turn throws is not an error.
-
-Stop, clear and idle:
-
-- `cancel(id)` stops the request's turn, queued or running, and a recovery attempt registered for it with `beginRecoveryAttempt(rootId)`. `stopAll()` stops every request, and `linkExternal()` links a caller's signal. A stop that stops the running turn drops the continuations that were waiting when it landed. `runtimeAbort()` is for an abort the runtime does itself, such as the stall watchdog, which drops nothing.
-- `reset()` tears all of it down in one synchronous step for a chat clear.
-- `waitForIdle()` and `waitUntilStable()` define idle and stable: no turn, no submit in flight, no tool result being applied, no continuation about to fire.
-
-The host passes a `ChatTurnsHost`: the transcript, whether a reply is streaming, the reply being streamed, the names of the tools a client runs, whether a resumable stream is active, `keepAliveWhile`, an id generator, and `fireContinuation`. What a turn does (the model call, streaming and persisting the reply) is still host code, in one turn body per host for every server-started turn (`AIChatAgent._runServerTurnReply`, `Think._runModelTurn`).
-
-Both hosts keep their old private field names (`_turnQueue`, `_continuation`, `_abortRegistry` / `_aborts`, and so on) as aliases of the core's parts.
-
-### admissions.ts
-
-**`ChatAdmissions`** keeps an accepted client request across an isolate reset. `runClientRequest` writes a record in `cf_agents_chat_admissions` before the request's messages, and the record is deleted when the turn's fiber is durably accepted, when recovery picks the turn up, or when the request ends. A stop is written on the record, and a clear deletes every record. `resume()` replays the records a reset left, in order and with their concurrency decisions restored, once no recovery is pending. A new request replays them first. `saveMessages` and `continueLastTurn` have no record: they store nothing until their turn starts.
-
-### server-turn.ts
-
-**`runServerTurn`** runs a turn the server starts: `saveMessages`, `continueLastTurn`, the retry, a recovered turn, an agent-tool run, and `Think.chat()`. It captures the queue generation, creates the abort controller and links the caller's signal, queues the turn, and at the front of the queue runs the host's `prepare`, `persist` and `run`, checking for a reset and a stop before each. A turn stopped before its messages are stored stores nothing, and a turn stopped before `run` never calls the model.
-
-`mapServerTurnOutcome` decides the status the caller gets. A reset gives `skipped`, a stop before any reply gives `aborted`, an error stays an error, and what the reply path reported stands. A skipped result carries a `reason`: `cleared`, `nothing-to-continue`, or `awaiting-client` for a `continueLastTurn()` whose reply still waits on a client. `pinnedOr` lets a caller pin the tools and body a turn runs with. A pinned context is this turn's only: it is never written to the stored request context. An `aborted` result says why in `reason`: `stopped`, or `interrupted` for a reply handed to recovery.
-
-### continuation-turn.ts
-
-The auto-continuation turn, from the moment it fires to the moment it settles.
-
-- `runContinuationTurn` creates the abort signal when the continuation fires, queues the turn, claims the continuation when the turn starts, runs the host's turn body, reports a failure before the stream, and settles. A continuation with no connection is the same runner with nothing to claim.
-- `claimContinuation` gives four reasons a continuation does not run: it was fired for another turn, the conversation moved on, the reply already went on to its answer (`transcriptEndsInAnswer`), or the reply still waits on a client. A dropped continuation is reported to the host with the reason (`chat:continuation:dropped`).
-- `settleContinuationTurn` releases only what the turn owns and starts the follow-up a result deferred while it ran.
-- `dropWaitingContinuations` is what a stop of the running turn calls.
-
-The tools and body a continuation runs with are not copied onto it. The host reads the stored request context when the turn starts.
+The turn writes a reply's chunks into the Streams capability's chunk log, one stream per turn, in batches (every 10 chunks or 512 KB, early when the model pauses, at most once per 250 ms). Some chunks are written at once: a tool call's input, approval request and outcome, so a reset while a tool runs finds the call stored (or the tool would run again); the end of a step; and the first delta of each text or reasoning part. `ReplyStreams` (`reply-stream.ts`) is the earlier writer over the same log; it now reads and settles only the streams an earlier release left.
 
 ### before-turn.ts and repair-transcript.ts
 
 A provider rejects a request that holds a tool call with no result, and Anthropic rejects an assistant message that ends in a thinking block. These two files keep both out of a request.
 
-- `repairTranscriptBeforeTurn` settles every unanswered call in a message a later message follows, whoever owns it, and an approved call that never ran. A turn that starts a new reply treats the last message the same way. A continuation turn keeps, in the message it continues, a call to a tool the client sent a schema for and an approval request, and reports them as `keptToolCallIds`. A turn that kept any does not call the model.
-- `settleInterruptedReply` settles a reply whose stream was cut off, before it is stored. A call a client is known to own is kept.
-- `stripTrailingReasoning` removes the reasoning an assistant message ends in. It runs inside both of the above.
+- `repairTranscriptBeforeTurn` settles every unanswered call in a message a later message follows, whoever owns it, and an approved call that never ran. A turn that starts a new reply treats the last message the same way, except that it keeps a call whose approval the user has answered, which the AI SDK runs or denies in this turn. A continuation turn keeps, in the message it continues, a call to a tool the client sent a schema for and an approval request, and reports them as `keptToolCallIds`. A turn that kept any does not call the model.
+- `settleInterruptedReply` settles a reply whose stream was cut off, before it is stored. A call a client is known to own is kept. The turn's own recovery does this with `repairCutOffTools` (`chat-host.ts`).
+- `stripTrailingReasoning` removes the reasoning an assistant message ends in. It runs when an interrupted turn's partial reply is stored. The before-turn repair keeps a stored reply's trailing reasoning and leaves it out of the model request only.
 - `settleInterruptedPart` (`message-builder.ts`) closes a text or reasoning part an interruption left streaming. Both hosts apply it to the message a continuation extends, so the continuation's parts follow the cut-off ones in order.
-- `replyIsEmpty` says whether a reply holds nothing a client can show and nothing a model request can carry. Such a reply is not stored. The before-turn repair and the settle before a recovery remove a stored one through the sink, and the recovery then retries the question.
-- `removeEmptyReplyToContinue` is what `continueLastTurn()` calls first: a last reply that holds nothing is removed, and the host answers the question again.
-- `chunkMustBeStoredNow` (`recovery-codec.ts`) says which stream chunks go to storage at once: a tool call, before the tool runs, and a settled tool result.
+- `replyIsEmpty` (`reply-empty.ts`) says whether a reply holds nothing a client can show and nothing a model request can carry. Such a reply is not stored.
+- `chunkMustBeStoredNow` (`recovery-codec.ts`) is the same kind of rule for `ReplyStreams`, which now serves only streams an earlier release left; the current turn's is in `chat-host.ts` (above).
 - `interruptedToolPartAsError` is the default for the hosts' `repairInterruptedToolPart` hook. Its text says what is known about the call.
-- `persistRepairedTranscript` stores what a repair changed and emits `chat:transcript:repaired`, through a `RepairedTranscriptSink` the host supplies.
+- A repair that changed something is reported as `chat:transcript:repaired`.
 
 ### request-context.ts
 
-**`ChatRequestContext`** owns the stored client tools and body that later turns run with. A chat request replaces the context whole when its turn starts, and one that sends no client tools clears the stored ones. A tool result replaces the stored tools only when it settled its call and listed some, and not when the context was cleared or replaced while the result was applied. Every change is written through, and a value equal to what is stored is not written again. The host passes a store with `get`, `set` and `delete`.
+The stored client tools and body that later turns run with live in the session's config under `transcript:chat:request`, so a chat clear drops them. `request-context.ts` holds the key and two helpers. A client turn stores what it sent when it starts (a host turn fills what it lacks from the stored value). A tool answer that lists client tools replaces only the stored tools. Both write without comparing with the stored value, and a value over the row budget is not kept.
 
-### agent-tool-runs.ts
+### agent-tool-turns.ts
 
-**`AgentToolRuns`** owns an agent-tool child run in both hosts, over one SQL store (`agent-tool-run-store.ts`). It starts the run and binds its request id before the turn queues, writes the terminal status once, cancels only the run's own turn, keeps a run whose reply was cut off open until chat recovery finishes its turn, and reconciles a run an earlier isolate started. It also serves what the parent reads: `inspect`, `chunks`, `tail` and progress.
+An agent-tool run is the child's chat turn: one Task run under `agent-tool:<runId>`, with `startAgentToolTurn`, `recordAgentToolProgress`, `inspectAgentToolTurn` and `reclaimAgentToolStreams`. It keeps no table; `cf_ai_chat_agent_tool_runs` is only read for rows a release left.
 
 ### protocol.ts
 
@@ -241,40 +208,29 @@ A provider rejects a request that holds a tool call with no result, and Anthropi
 
 ### message-reconciler.ts
 
-Pure functions for aligning client messages with server state during persistence. Both `@cloudflare/ai-chat` and `@cloudflare/think` consume `reconcileMessages` and `resolveToolMergeId`: a client can post an optimistically-minted assistant snapshot (e.g. while a prior tool call is still streaming), so reconciling it against the server's current path maps client IDs onto server IDs and lets stale client tool states pick up the server's outputs — without it, an INSERT-OR-IGNORE-by-ID persist would write a duplicate orphan assistant row.
+Pure functions for aligning client messages with server state during persistence. Both `@cloudflare/ai-chat` and `@cloudflare/think` consume `reconcileMessages` (`Think` through `ThinkHarness`): a client can post an optimistically-minted assistant snapshot (e.g. while a prior tool call is still streaming), so reconciling it against the server's current path maps client IDs onto server IDs and lets stale client tool states pick up the server's outputs — without it, an INSERT-OR-IGNORE-by-ID persist would write a duplicate orphan assistant row.
 
-**`reconcileMessages(incoming, serverMessages, sanitize?)`** — two-stage pipeline:
+**`reconcileMessages(incoming, serverMessages, sanitize?)`** — three steps:
 
-1. **Tool output merge**: When the server has `output-available` for a tool that the client still shows as `input-available`, `approval-requested`, or `approval-responded`, adopt the server's output. This handles the case where the client sends stale tool states.
+1. **ID reconciliation**: exact ID matches first. Then, for an assistant message with tool calls, a stored message with the same calls (same `toolCallId`, tool and input); for one without, a stored message with the same content (JSON of the sanitized parts). Each stored message is claimed once.
 
-2. **ID reconciliation** (two-pass):
-   - Pass 1: Exact ID matches between incoming and server, claiming server indices
-   - Pass 2: Content-key matching for non-tool assistant messages using JSON-serialized sanitized parts. Prevents duplicate rows when the AI SDK assigns a different local ID than the server.
+2. **Tool output merge**: a call the client still shows as `input-available`, `approval-requested` or `approval-responded` takes the settled state (`output-available`, `output-error` or `output-denied`) from the stored message its own message matched, and from no other.
 
-**`resolveToolMergeId(message, serverMessages)`** — per-message ID resolution by `toolCallId`. If a tool call ID exists in a server message with a different ID, adopt the server's ID. Called during persistence to prevent duplicate rows.
+3. **Stale copies**: a copy the client also sent under its stored ID is dropped.
 
-`reconcileMessages` and `resolveToolMergeId` are shared — both hosts call them (`Think._handleChatRequest` reconciles incoming messages; `Think._persistIncomingMessage` resolves assistant tool-merge IDs). The module also exports **`reconcileOrphanPartial(existing, incoming)`** — the orphan-persist **(c)** merge primitive (shared; ai-chat is the only consumer today). It is described with the rest of the orphan path in [recovery-engine.ts](#recovery-enginets).
+The module also exports **`reconcileOrphanPartial(existing, incoming)`** — the orphan-persist **(c)** merge primitive (shared; ai-chat is the only consumer today). It is described with the rest of the orphan path in [Recovery](#recovery). A per-message `resolveToolMergeId` once matched tool calls again at persist time; that matching is now the first step above.
 
-### recovery-engine.ts, recovery-attempt.ts and recovery-route.ts
+### Recovery
 
-`runRecoveredTurn` (`recovery-attempt.ts`) is the body of a recovery attempt in both hosts, and `routeStreamInterruption` (`recovery-route.ts`) routes a live stall or transient error into recovery, reading `Retry-After` from the error. The engine section below describes the orchestration around them.
+Recovery is shared by both hosts because it is part of the turn definition. It was first shared as a `ChatRecoveryEngine` with host-supplied adapter and wake-hook seams, because the two hosts' copies of this state machine were drifting (better fixes landing in one but not the other). That engine, its adapter interfaces and its attempt and route files have been removed.
 
-**`ChatRecoveryEngine`** owns the **shared durable chat-recovery orchestration** — the sequence both `AIChatAgent` and `Think` run when a Durable Object wakes and finds an interrupted chat turn (a chat-turn Task run, on a root agent or a routed facet, that died mid-stream from hibernation, process death, or deploy churn). This state machine was previously duplicated across both packages, and the duplication was already drifting (better fixes landing in one but not the other).
+A turn interrupted by a Durable Object reset (hibernation, process death, or deploy churn), on a root agent or a routed facet, is run again by Tasks. A live stall or transient provider error ends the attempt with a retry: a stall at once, a provider error after a backoff (`recovery-backoff.ts` reads `Retry-After` from the error). The next attempt continues from what was stored. Hosts have their say through `onChatRecovery` and `onExhausted`.
 
-Durable chat recovery is an invariant in both hosts: every chat entry path runs inside a recovery fiber. `ChatRecoveryConfig` accepts `true` or a tuning object, not `false`; previously compiled JavaScript that still supplies `false` is resolved to the default configuration. This guarantees that agent-tool child inspection can use durable recovery state after a restart instead of relying on instance-local abort controllers or stream managers.
+Durable chat recovery is an invariant in both hosts: every chat turn is a Task run. `ChatRecoveryConfig` accepts `true` or a tuning object, not `false`; previously compiled JavaScript that still supplies `false` is resolved to the default configuration. This guarantees that agent-tool child inspection can use durable recovery state after a restart instead of relying on instance-local abort controllers or stream managers.
 
-**Two host-supplied seams:**
+**Ordering invariants** of a recovering attempt: rebuild what was streamed from the stored chunks and store that partial at once, on every recovery, so non-idempotent tool results aren't discarded (#1631) → evaluate the budget with the pure `evaluateChatRecoveryIncident` (the incident is kept in the run's checkpoint) → if the budget isn't spent, ask `onChatRecovery`; a hook that throws gives the turn up with `recovery_error` → drop the partial only when the hook said `persist: false` and the run settled no tool work → if the budget is spent or the hook said `continue: false`, end the turn as an error, and otherwise, in the same attempt, continue the stored partial or answer the question again.
 
-- **`ChatRecoveryAdapter`** — the incident/budget I/O the engine drives (read/write/sweep incidents, read progress, emit lifecycle events, resolve the recovery stream, give-up/exhaust). Stable across a session.
-- **`ChatFiberWakeHooks`** — the per-wake "divergent organs": the latest stored message, whether a partial holds anything the host would store, the base persist gate, `persistOrphanedStream`, `completeRecoveredStream`, and `Think`'s submission steps (`scheduleData`, `onStreamEnded`, `onSkipped`). Passed per `recoverInterruptedTurn` call so the adapter stays focused. The retry/continue/skip decision is `planInterruptedTurn` (`interrupted-turn.ts`), the same for every host.
-
-**The engine owns the lifecycle and its ordering invariants**: resolve stream / reconstruct partial → kind (`interruptedTurnKind`) → open incident → **if the budget is exhausted**, persist the settled partial _before_ sealing (so non-idempotent tool results aren't discarded, #1631) and terminalize → **else** (inside a `failed`-on-throw guard) invoke `onChatRecovery`, apply the shared persist gate (`persist !== false || hasSettledToolResults`), complete the live stream, then plan the turn (`planInterruptedTurn`) and schedule it or skip. The budget math is the pure `evaluateChatRecoveryIncident`. `experimental/pi-recovery` is a third adapter implementation driving a **non-AI-SDK codec** — the forcing function that keeps the engine host-agnostic.
-
-`recoverInterruptedTurn` takes the turn as its record left it: the request id, the unwrapped snapshot, the stash data and the run's creation time (`InterruptedChatTurn`). A chat-turn Task run replayed with no live closure reaches it through the host's `_recoverChatTurn`, which `ChatTurnTaskHooks.recover` calls. A chat fiber row an older version left reaches the same method through the host's `_handleInternalFiberRecovery` override, which also asks `Think`'s messenger runtime first about its reply fibers. Hosts unwrap the snapshot themselves, so the engine never reads a fiber.
-
-**Orphan-persist seams** (`persistOrphanedStream`'s internals). The engine owns _whether_ to persist; the host owns _how_, in four steps:
-
-`ReplyStreams.persistOrphan` runs the whole path for both hosts:
+**Orphan-persist seams** (`persistOrphanedStream`'s internals). This path runs only for a stream an earlier release left (AI Chat's `released-rows.ts` and `Think`'s released-stream path); a current turn's partial is stored by its recovery in `chat-host.ts`. `ReplyStreams.persistOrphan` runs the whole path for both hosts, in four steps:
 
 | Step                    | Where                    | What                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -285,28 +241,10 @@ Durable chat recovery is an invariant in both hosts: every chat entry path runs 
 
 In (c) a stored tool part wins over the rebuilt one when it has got at least as far (a result beats an approval, an approval beats a call): a stream has no producer once it is orphaned, so a tool result or an approval that arrived since was written to the stored message, never to the stream. A result the stream itself carries for a call the message held before (a continuation's) is further on, and the rebuilt part stays.
 
-Continuation attempts run as steps of a chat-turn Task run: the run of the
-turn being recovered, or one started only for the attempt. A run
-started for a first schedule joins by incident identity; a stable-state
-retry that its attempt's run cannot keep gets a separate run; delays are
-`step.sleep`. The
-run calls the existing bounded `_chatRecoveryContinue` / `_chatRecoveryRetry`
-entry point; both hosts run it through the shared
-`dispatchChatRecoveryToHandoff`, which returns at model handoff so a long turn
-never blocks the Lifecycle job loop and registers the turn as tracked alarm
-work, at a root and in a facet alike: a facet's runs execute under its own
-alarm pass, driven by its root
-([alarm-coordination.md](./alarm-coordination.md)). A platform
-failure before handoff propagates through the
-current Task or compatibility schedule; after handoff that execution has
-settled, so the detached continuation enqueues exactly one replacement attempt.
-The incident record remains the recovery state machine.
+A recovery attempt is the next attempt of the turn's own run, at a root and in a facet alike: a facet's runs execute under its own alarm pass, driven by its root ([alarm-coordination.md](./alarm-coordination.md)). Tasks registers a long attempt as tracked alarm work, so a long turn never blocks the Lifecycle job loop. The incident record remains the recovery state machine.
 
-Every attempt that can run heavy work (the replay of an interrupted turn run,
-and each `_chatRecoveryContinue` / `_chatRecoveryRetry` callback through
-`ChatRecoveryEngine.runRecoveryAttempt`) records itself on the incident as
-an `attemptsInFlight` entry, confirmed with `storage.sync()`, and removes it
-when it finishes. An isolate killed by a memory-limit reset cannot write anything,
+An attempt that recovers a turn records itself on the incident as an
+`attemptsInFlight` entry. An isolate killed by a memory-limit reset cannot write anything,
 so the next attempt counts entries left by another isolate in
 `interruptedAttempts`, and `maxInterruptedAttempts` seals the turn. Nothing is
 counted on the failure path. See
@@ -314,8 +252,10 @@ counted on the failure path. See
 
 A facet's turns and recovery attempts run on Tasks too: the run and its step
 journal live on the facet, and Tasks mirrors its wake to the root's alarm.
-Legacy recovery schedule rows and legacy chat fiber rows use the same entry
-points and drain without migration.
+The `_chatRecoveryContinue` / `_chatRecoveryRetry` callbacks survive only for
+schedules an earlier version queued: AI Chat carries them onto the chat's lane,
+and Think releases the held reply as interrupted (marked TEMPORARY). Legacy
+chat fiber rows go through each host's `_handleInternalFiberRecovery`.
 
 Full design + point-in-time decision record: [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md).
 
@@ -327,7 +267,7 @@ Both `ai-chat` and `think` already depend on `agents`. Adding a new package woul
 
 ### Why the accumulator signals actions instead of handling them
 
-The accumulator doesn't know about SQLite, WebSockets, or broadcasting. It signals via `ChunkAction` and the caller decides what to do. This keeps the accumulator testable as a pure data structure and reusable across contexts that handle actions differently (the server stores a result for an earlier message, the client ignores it; the server sends errors on the wire, the client logs them).
+The accumulator doesn't know about SQLite, WebSockets, or broadcasting. It signals via `ChunkAction` and leaves what to do to the caller, which keeps it testable as a pure data structure. No caller reads the returned action today: a server stores a tool result through `answerTool`, not through the accumulator.
 
 ### Why reconciliation is shared
 
@@ -342,52 +282,23 @@ The AI SDK's `UIMessageChunk` types `messageMetadata` as `unknown`. If `StreamCh
 
 ## Tradeoffs
 
-**The accumulator creates a new message on every `toMessage()` / `mergeInto()` call.** This is intentional for immutability (React needs new references for re-renders), but it means the server can't use `toMessage()` for its shared `_streamingMessage` reference without breaking identity.
+**The accumulator creates a new message on every `toMessage()` / `mergeInto()` call.** This is intentional for immutability (React needs new references for re-renders). It once stopped the server using `toMessage()` for a shared `_streamingMessage` reference without breaking identity; there is no such reference now, since live replies are built with `readUIMessageStream`.
 
 **Wire protocol values exist as both `CHAT_MESSAGE_TYPES` and `MessageType`.** Both now live in `agents/chat` (`protocol.ts` and `wire-types.ts`), and `ai-chat` re-exports `MessageType`, so there is one package to keep in sync, but still two declarations of the same strings.
 
 ## What's next
 
-### TurnQueue (done)
+### Turn serialization (done)
 
-`TurnQueue` — a serial async queue with generation-based invalidation — now lives in `agents/chat/turn-queue.ts`. It handles:
+A chat's turns are Task runs on the chat's lane, which runs them one at a time, in order. A clear or a stop cancels the lane's runs. The concurrency policies (drop/latest/merge/debounce) are arrival policies of `submitTurn`.
 
-- Promise-chain serialization (FIFO)
-- Generation counter with `reset()` (maps to ai-chat's epoch and Think's former `_clearGeneration`)
-- Auto-skip of stale entries (generation mismatch at the front of the queue)
-- Active request tracking (`activeRequestId`, `isActive`)
-- `waitForIdle()` — resolves when the queue is fully drained
-- Per-generation queued counts (`queuedCount()`)
-
-```typescript
-class TurnQueue {
-  get generation(): number;
-  get activeRequestId(): string | null;
-  get isActive(): boolean;
-  enqueue<T>(
-    requestId: string,
-    fn: () => Promise<T>,
-    options?: EnqueueOptions
-  ): Promise<TurnResult<T>>;
-  reset(): void;
-  waitForIdle(): Promise<void>;
-  queuedCount(generation?: number): number;
-}
-```
-
-**AIChatAgent** uses it through `_runExclusiveChatTurn`, which wraps `_turnQueue.enqueue()` with the `onChatResponse` drain and merge-map cleanup. Concurrency policies (drop/latest/merge/debounce) remain in AIChatAgent — they operate on message-specific state the queue doesn't know about. The `onStale` callback on `_runExclusiveChatTurn` lets the WS submit call site send a `done:true` response for turns skipped by auto-skip.
-
-**Think** wraps both `chat()` and `_handleChatRequest` in `_turnQueue.enqueue()`, giving it proper turn serialization (previously concurrent calls could interleave on `this.messages`). `_clearGeneration` was replaced by `_turnQueue.generation`.
-
-**Fields moved from AIChatAgent to TurnQueue:** `_chatTurnQueue`, `_activeChatTurnRequestId`, `_chatEpoch`, `_queuedChatTurnCountsByEpoch`.
-
-**Fields that stayed in AIChatAgent:** `_mergeQueuedUserStartIndexByEpoch`, `_submitSequence` / `_latestOverlappingSubmitSequence`, `_activeDebounceTimer` / `_activeDebounceResolve`, `_pendingChatResponseResults` / `_insideResponseHook`, `_pendingInteractionPromise`.
+This was first done by a `TurnQueue` class (`turn-queue.ts`), a serial async queue with generation-based invalidation that replaced `AIChatAgent`'s epoch and `Think`'s `_clearGeneration` and stopped concurrent `Think` calls interleaving on `this.messages`. The lane replaced it.
 
 ---
 
-### Server-side StreamAccumulator (done)
+### Building live replies (done)
 
-`AIChatAgent`'s live loop no longer mutates a shared `_streamingMessage`. Both hosts build every reply in the reply pump's accumulator, and the reply tool results land on is the pump's `LiveReply`. `_findAndUpdateToolPart` writes into the accumulator's parts in place and calls `LiveReply.changed()`.
+`AIChatAgent`'s live loop no longer mutates a shared `_streamingMessage`. Both hosts build a live reply with the AI SDK's `readUIMessageStream`, and a tool answer goes through `answerTool`: for a stored reply it updates the message with `applyToolUpdate`; a result for the streaming reply is added to its stream as a chunk and written at once; an approval for it is stored and applied after the reply is stored.
 
 ---
 
@@ -428,7 +339,7 @@ The machine handles accumulator creation (including continuation context walking
 
 **What still uses independent variables**: `localRequestIdsRef` (path A vs B switch), `resumingToolContinuationRef` (tool continuation re-entrancy guard), `useChatHelpers.status` (AI SDK lifecycle), and the transport's resolver state. These cross-cut the broadcast/transport boundary and aren't part of the accumulator lifecycle.
 
-**Server frame order**: a `done: true` or `error: true` frame ends the client's stream, and a later `cf_agent_chat_messages` snapshot replaces the client's message list. So when a turn persists an assistant message, the server sends that transcript broadcast before the turn's terminal frames. Otherwise a message the user sends right after the turn ends is lost from the UI until the next turn. The reply pump holds the terminal frames (an in-band `error` frame included) until the reply is stored and the transcript sent, for both hosts, and sends an error frame instead when the store fails.
+**Server frame order**: a `done: true` or `error: true` frame ends the client's stream, and a later `cf_agent_chat_messages` snapshot replaces the client's message list. So when a turn persists an assistant message, the server sends that transcript broadcast before the turn's terminal frames, with the exceptions below. Otherwise a message the user sends right after the turn ends is lost from the UI until the next turn. The chat turn (`chat-host.ts`) stores a finished reply before it sends the end frame, for both hosts, and sends an error frame instead when the store fails. The transcript goes before the end frame, except for a stop, a recovered reply and a turn that changed the transcript at its end, where it goes after.
 
 ## History
 
@@ -445,7 +356,8 @@ The machine handles accumulator creation (including continuation context walking
 - Adapter-spine helpers de-duplicated (Tier A + B, pure leaf lifts, no behavior change). Three byte-identical fragments shared by both hosts now live once in `agents/chat`: (1) `async-helpers.ts` — the `TIMED_OUT` sentinel, `awaitWithDeadline` (deadline-bounded race), and `drainInteractionApplies` (the substrate-free interaction-apply completeness drain, parameterized by `hasPending` / `getTail`); (2) `classifyAgentToolChildRecovery(storage)` in `recovery-incident.ts` — the parent's agent-tool reattach incident scan (in-progress > failed > none precedence); (3) `interceptAgentToolBroadcast(msg, hooks)` in `agent-tools.ts` — the #1575 outgoing-frame snoop that tails an agent-tool child's progress, parameterized by an `AgentToolBroadcastHooks` substrate (forwarders / liveSequences / lastErrors maps, the host response-type constant, and the host run-lookup). Both hosts delegate through their existing private method names and `broadcast()` overrides (which keep a cheap size-guard so the common no-child path stays allocation-free, then call `super.broadcast`), so all call sites are untouched. The recovery-engine adapter seam (`_chatRecoveryEngine` / `_runChatRecoveryFiber`) and the genuinely product-substrate `dispatch`/`classify`/`terminalize` methods were deliberately left in the hosts (RFC bucket 3) for the Turns effort. See [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md).
 - `useAgentChat` and `WebSocketChatTransport` hoisted into `agents/chat/react` and `agents/chat/transport` (#1801). `@cloudflare/ai-chat/react` re-exports the hook; `@cloudflare/think/react` wraps it.
 - Recovery continuations moved onto Tasks as chained `__cf_internal_chat_recovery` runs (#2194), and from there into chat-turn runs; that definition now only finishes runs an earlier version enqueued.
-- Sessions moved into a Lifecycle capability (`agents/sessions`, #2196). Both hosts persist through it, so row-size truncation left the message path and `enforceRowSizeLimit` now guards only non-session tables.
+- Sessions moved into a Lifecycle capability (`agents/sessions`, #2196). Both hosts persist through it, so row-size truncation left the message path. `enforceRowSizeLimit` guarded only non-session tables until it was removed.
 - `ResumableStream` rebuilt over the Streams Lifecycle capability (`agents/streams`, #2173).
 - `ChatTurns` (`agents/chat/chat-turns.ts`) took over the turn coordination both hosts duplicated: the fields around `TurnQueue`, clear, cancel, the tool-result continuation decision, and the idle and stable waits.
 - The rest of the turn loop's coordination moved into `agents/chat`: server-started turns (`server-turn.ts`), the auto-continuation turn (`continuation-turn.ts`), the recovery attempt and the live-interruption route (`recovery-attempt.ts`, `recovery-route.ts`), the turn fiber and the failure report (`turn-fiber.ts`, `turn-failure.ts`), agent-tool child runs (`agent-tool-runs.ts`), the before-turn repair (`before-turn.ts`) and the stored request context (`request-context.ts`).
+- `ChatTurns`, the reply pump, `TurnQueue`, the recovery engine and the files around them were later replaced by one chat-turn definition (`chat-host.ts`) and the chat functions. The entries above name code as it was at the time.
