@@ -2,19 +2,19 @@
 
 ## 0.39.0
 
-This release is about fixes and tidying up. Workers AI replies no longer get cut off in `agents/models/pi-ai`, voice transcription stops losing what people say, and Pi 1.12 works. It also removes some old import paths. If you import `agents/schedule`, `agents/experimental/webmcp` or one of the `agents/ai-*` paths, or you use `@modelcontextprotocol/sdk`, read the upgrade notes before you upgrade.
+This release supports Pi 1.12 and `capnweb` 0.13, and adds Clef 2 and Clef Omni to `ai.decision()`. It also removes a few old import paths, so read the upgrade notes before you upgrade.
 
 ### Highlights
 
-- **Longer Workers AI replies:** through `agents/models/pi-ai` and the Pi harness, replies from Llama, Mistral, gpt-oss, Granite and Qwen 2.5 models no longer stop at 256 tokens when you set no `maxTokens`. See [Output limit](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#output-limit).
+- **Pi 1.12:** works beside Pi 1.11, so you can upgrade Pi when you like. See [Install the Pi packages](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#install-the-pi-packages).
+- **`capnweb` 0.13:** `agents` now accepts it beside 0.12, so an app that installs `capnweb` 0.13 no longer bundles a second copy. See [Transport](https://github.com/cloudflare/agents/blob/main/docs/agents/client-sdk.md#transport).
 - **Clef 2 and Clef Omni:** `ai.decision()` suggests both ids, and you can send more than four images. Clef Omni also takes audio and video. See [Decisions with Clef](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#decisions-with-clef).
+- **Longer Workers AI replies:** through `agents/models/pi-ai` and the Pi harness, replies from Llama, Mistral, gpt-oss, Granite and Qwen 2.5 models no longer stop at 256 tokens when you set no `maxTokens`. See [Output limit](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#output-limit).
 - **Turn off thinking on dynamic routes:** if every target of an AI Gateway dynamic route is Workers AI, opt in with `ai("dynamic/<route>", { workersAI: true })` to use Workers AI request settings. See [Dynamic routes](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#dynamic-routes).
 - **Voice keeps every sentence:** `WorkersAINova3STT` no longer loses an utterance, or merges it into the next one, when Deepgram never marks it as final. See [Voice providers](https://github.com/cloudflare/agents/blob/main/docs/agents/voice.md#providers).
 - **Chat fixes:** with Think, stopping a turn now hands `onChatResponse` the partial reply that was stored, not an empty message. When a provider sends different metadata with every chunk, the message is no longer copied for each one. Long tool output is no longer cut in the middle of an emoji.
 - **Keep your v4 chats whole:** with `@cloudflare/ai-chat` 0.13.1, converting chats stored by AI SDK v4 no longer drops reply text, attachments or annotations. See [Coming from AI SDK v4](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-ai-sdk-v6.md#coming-from-ai-sdk-v4).
-- **Pi 1.12:** works beside Pi 1.11, so you can upgrade Pi when you like. See [Install the Pi packages](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#install-the-pi-packages).
 - **MCP sign-in links:** when several requests need the user to authorize at once, every one of them now gets the link.
-- **`capnweb` 0.13:** if your app installs it, you no longer bundle a second copy for `agents`. See [Transport](https://github.com/cloudflare/agents/blob/main/docs/agents/client-sdk.md#transport).
 
 ### Upgrading
 
