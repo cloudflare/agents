@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   AlarmMeter,
   measureTwoMinutes,
-  SUB_AGENT_STARTS
+  SUB_AGENT_STARTS,
+  type TwoMinutes
 } from "../../../agents/src/tests/helpers/alarm-meter";
 import type { LongTurnAgent } from "./long-turn-agents";
 
@@ -28,7 +29,7 @@ describe("a chat turn that runs for two minutes", () => {
       await runInDurableObject(stub, async (chat: LongTurnAgent, state) => {
         const meter = new AlarmMeter(state.storage, () => chat.alarm());
         const names = starts.map((_, index) => `s${index + 1}`);
-        let measured: { wakes: number; writes: number };
+        let measured: TwoMinutes;
         try {
           await chat.startTurn();
           measured = await measureTwoMinutes(
@@ -43,13 +44,19 @@ describe("a chat turn that runs for two minutes", () => {
           meter.restoreClock();
         }
 
-        // Each turn is still looked at every 10 s.
-        expect(measured.wakes).toBeGreaterThanOrEqual(6);
+        // One wake for every turn there is, every 9 s.
+        expect(measured.gaps).toEqual([9_000]);
         expect
           .soft(measured.wakes, "wakes in the busiest minute")
           .toBeLessThanOrEqual(MOST_PER_MINUTE);
         expect
           .soft(measured.writes, "alarm writes in the busiest minute")
+          .toBeLessThanOrEqual(MOST_PER_MINUTE);
+        expect
+          .soft(
+            measured.counted,
+            "wakes Cloudflare counts in the busiest minute"
+          )
           .toBeLessThanOrEqual(MOST_PER_MINUTE);
       });
     },

@@ -16,14 +16,16 @@ export type DueJob = { id: string; owner: string };
 export type AlarmWrite = {
   /** Milliseconds from the meter's zero. */
   at: number;
-  /** How far ahead the alarm was set. */
-  inMs: number | null;
+  /** The time it set, in milliseconds from the meter's zero. */
+  to: number | null;
 };
 
 /** One run of the root's `alarm()`. */
 export type AlarmWake = {
   /** Milliseconds from the meter's zero. */
   at: number;
+  /** The time the alarm was set to, in milliseconds from the meter's zero. */
+  scheduled: number;
   due: DueJob[];
   /** Due jobs of the sub-agents this wake drove, as `<name>:<job id>`. */
   facetDue: string[];
@@ -82,11 +84,11 @@ export class AlarmMeter {
     storage.getAlarm = async () => this.#alarm;
     storage.setAlarm = async (time) => {
       this.#alarm = Number(time);
-      this.#record(this.#alarm - Date.now());
+      this.#record();
     };
     storage.deleteAlarm = async () => {
       this.#alarm = null;
-      this.#record(null);
+      this.#record();
     };
   }
 
@@ -117,21 +119,31 @@ export class AlarmMeter {
     this.#skipTo(end);
   }
 
+  /** Let `ms` pass without running the alarm, as if it came late. */
+  skip(ms: number): void {
+    this.#skipTo(Date.now() + ms);
+  }
+
   /** Run the alarm now. The platform clears it before the handler runs. */
   async fire(): Promise<void> {
+    const scheduled = this.alarmAt ?? this.now;
     this.#alarm = null;
     const before = this.writes.length;
     drivenFacetJobs.length = 0;
     const wake: AlarmWake = {
       at: this.now,
+      scheduled,
       due: dueJobs(this.#storage),
       facetDue: [],
       writes: []
     };
     this.wakes.push(wake);
-    await this.#runAlarm();
-    wake.facetDue = drivenFacetJobs.splice(0);
-    wake.writes = this.writes.slice(before);
+    try {
+      await this.#runAlarm();
+    } finally {
+      wake.facetDue = drivenFacetJobs.splice(0);
+      wake.writes = this.writes.slice(before);
+    }
   }
 
   restoreClock(): void {
@@ -142,9 +154,24 @@ export class AlarmMeter {
     this.#skippedMs += Math.max(0, time - Date.now());
   }
 
-  #record(inMs: number | null): void {
-    this.writes.push({ at: this.now, inMs });
+  #record(): void {
+    this.writes.push({ at: this.now, to: this.alarmAt });
   }
+}
+
+/** A re-arm this soon after the alarm's own time counts for Cloudflare. */
+const COUNTED_REARM_MS = 10_000;
+
+/**
+ * The wakes Cloudflare counts for its "re-armed its alarm more than 10 times
+ * in one minute" warning: those whose last alarm write is an alarm at most
+ * 10 s after the time the wake itself was scheduled for.
+ */
+export function countedByCloudflare(wakes: readonly AlarmWake[]): AlarmWake[] {
+  return wakes.filter(({ scheduled, writes }) => {
+    const last = writes.at(-1)?.to;
+    return typeof last === "number" && last <= scheduled + COUNTED_REARM_MS;
+  });
 }
 
 /** The most events in any 60 s that start at one of them. */
@@ -171,13 +198,14 @@ export function describeWakes(title: string, meter: AlarmMeter): string {
     const due =
       (wake.due.map(({ id }) => shortId(id)).join(", ") || "nothing") + driven;
     const writes = wake.writes
-      .map(({ inMs }) => (inMs === null ? "delete" : `+${inMs}`))
+      .map(({ at, to }) => (to === null ? "delete" : `+${to - at}`))
       .join(" ");
     return `  ${wake.at} ms${gap}: due ${due}; writes ${writes || "none"}`;
   });
   return [
     `${title}: busiest minute ${busiestMinute(meter.wakes)} wakes, ` +
-      `${busiestMinute(meter.writes)} alarm writes`,
+      `${busiestMinute(meter.writes)} alarm writes, ` +
+      `${busiestMinute(countedByCloudflare(meter.wakes))} counted by Cloudflare`,
     ...lines
   ].join("\n");
 }
@@ -197,17 +225,28 @@ export const SUB_AGENT_STARTS: { title: string; starts: number[] }[] = [
   }
 ];
 
+/** What a tree with work running did to its root's alarm. */
+export type TwoMinutes = {
+  /** Wakes in the busiest minute. */
+  wakes: number;
+  /** Alarm writes in the busiest minute. */
+  writes: number;
+  /** Wakes that count towards Cloudflare's warning, in the busiest minute. */
+  counted: number;
+  /** The distinct distances between one wake's time and the next one's. */
+  gaps: number[];
+};
+
 /**
  * With the root's own work running, start each sub-agent's at its time and
- * let all of it run for two minutes. Returns the wakes and alarm writes in
- * the busiest of them, and prints what was counted.
+ * let all of it run for two minutes. Prints what was counted, too.
  */
 export async function measureTwoMinutes(
   title: string,
   meter: AlarmMeter,
   starts: readonly number[],
   startSubAgent: (index: number) => Promise<void>
-): Promise<{ wakes: number; writes: number }> {
+): Promise<TwoMinutes> {
   for (const [index, startMs] of starts.entries()) {
     await meter.pass(startMs - (starts[index - 1] ?? 0));
     await startSubAgent(index);
@@ -221,6 +260,14 @@ export async function measureTwoMinutes(
   );
   return {
     wakes: busiestMinute(meter.wakes),
-    writes: busiestMinute(meter.writes)
+    writes: busiestMinute(meter.writes),
+    counted: busiestMinute(countedByCloudflare(meter.wakes)),
+    gaps: [
+      ...new Set(
+        meter.wakes
+          .slice(1)
+          .map((wake, i) => wake.scheduled - meter.wakes[i].scheduled)
+      )
+    ]
   };
 }

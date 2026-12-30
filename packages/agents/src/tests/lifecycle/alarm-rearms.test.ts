@@ -1,18 +1,15 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { Lifecycle, LifecycleCapability } from "../../lifecycle";
-import type {
-  LifecycleJobContext,
-  LifecycleJobOutcome,
-  LifecycleJobPushOptions
-} from "../../lifecycle";
+import { nextLiveWake } from "../../lifecycle/live-wake";
 import type { LongRunRoot } from "../agents/long-run";
+import { withScriptedLifecycle } from "../helpers/scripted-lifecycle";
 import {
   AlarmMeter,
   describeWakes,
   measureTwoMinutes,
-  SUB_AGENT_STARTS
+  SUB_AGENT_STARTS,
+  type TwoMinutes
 } from "../helpers/alarm-meter";
 
 /**
@@ -24,68 +21,42 @@ import {
 /** Wakes, and writes, a minute that leave headroom under the warning's 10. */
 const MOST_PER_MINUTE = 7;
 
-/** Jobs whose dispatch is given by the test. */
-class ScriptedJobs extends LifecycleCapability {
-  constructor(
-    private readonly script: (
-      jobs: ScriptedJobs,
-      context: LifecycleJobContext
-    ) => Promise<LifecycleJobOutcome> | LifecycleJobOutcome
-  ) {
-    super("alarm-rearms-probe");
-  }
-
-  onJob(
-    context: LifecycleJobContext
-  ): Promise<LifecycleJobOutcome> | LifecycleJobOutcome {
-    return this.script(this, context);
-  }
-
-  push(options: LifecycleJobPushOptions) {
-    return this.lifecycle.jobs.push(options);
-  }
-
-  reschedule(id: string, time: number) {
-    return this.lifecycle.jobs.reschedule(id, time);
-  }
-
-  cancel(id: string) {
-    return this.lifecycle.jobs.cancel(id);
-  }
-}
-
-/** Run `test` on a started Lifecycle whose alarm is metered. */
-async function withWarmLifecycle(
-  script: ConstructorParameters<typeof ScriptedJobs>[0],
-  test: (jobs: ScriptedJobs, meter: AlarmMeter) => Promise<void>
-): Promise<void> {
-  const stub = env.CapabilityHarnessObject.getByName(crypto.randomUUID());
-  await runInDurableObject(stub, async (instance, state) => {
-    const jobs = new ScriptedJobs(script);
-    const lifecycle = new Lifecycle(instance).use(jobs);
-    const meter = new AlarmMeter(state.storage, () => lifecycle.alarm());
-    try {
-      await lifecycle.start();
-      await test(jobs, meter);
-    } finally {
-      meter.restoreClock();
-    }
-  });
-}
-
 describe("one warm alarm pass", () => {
-  it("writes the alarm once when its job reschedules itself", async () => {
-    await withWarmLifecycle(
-      () => ({ rescheduleAt: Date.now() + 10_000 }),
-      async (jobs, meter) => {
+  it("writes the alarm once when it drives a live wake", async () => {
+    await withScriptedLifecycle(
+      ({ phase }) => ({
+        rescheduleAt: nextLiveWake(phase, Date.now())
+      }),
+      async ({ jobs, meter, phase }) => {
+        await jobs.push({
+          id: "live",
+          fn: "tick",
+          time: nextLiveWake(phase, Date.now())
+        });
+        meter.reset();
+        await meter.pass(9_000);
+        console.log(describeWakes("live wake", meter));
+
+        expect(meter.wakes).toHaveLength(1);
+        expect(meter.alarmAt).toBe(meter.wakes[0].scheduled + 9_000);
+        expect(meter.writes).toHaveLength(1);
+      }
+    );
+  });
+
+  it("writes the alarm twice when it drives an ordinary job", async () => {
+    await withScriptedLifecycle(
+      () => ({ rescheduleAt: Date.now() + 20_000 }),
+      async ({ jobs, meter }) => {
         await jobs.push({ id: "poll", fn: "tick", time: Date.now() + 10_000 });
         meter.reset();
         await meter.pass(10_500);
-        console.log(describeWakes("job that reschedules itself", meter));
+        console.log(describeWakes("ordinary job", meter));
 
         expect(meter.wakes).toHaveLength(1);
-        expect(meter.alarmAt).toBeGreaterThanOrEqual(20_000 - 500);
-        expect(meter.writes.length).toBeLessThanOrEqual(1);
+        // Its fallback, then the job's next time.
+        expect(meter.writes).toHaveLength(2);
+        expect(meter.alarmAt).toBeGreaterThanOrEqual(29_500);
       }
     );
   });
@@ -93,25 +64,27 @@ describe("one warm alarm pass", () => {
   it.each([5_000, 60_000])(
     "writes the alarm once when nothing is due and the next job is %i ms away",
     async (delayMs) => {
-      await withWarmLifecycle(
-        () => undefined,
-        async (jobs, meter) => {
-          await jobs.push({ id: "a", fn: "tick", time: Date.now() + delayMs });
+      await withScriptedLifecycle(
+        () => {},
+        async ({ jobs, meter }) => {
+          const time = Date.now() + delayMs;
+          await jobs.push({ id: "a", fn: "tick", time });
           meter.reset();
+          const armed = meter.alarmAt;
           await meter.fire();
           console.log(describeWakes(`nothing due, next +${delayMs}`, meter));
 
           expect(meter.wakes[0].due).toEqual([]);
-          expect(meter.alarmAt).not.toBeNull();
-          expect(meter.writes.length).toBeLessThanOrEqual(1);
+          expect(meter.alarmAt).toBe(armed);
+          expect(meter.wakes[0].writes).toHaveLength(1);
         }
       );
     }
   );
 
-  it("writes the alarm once when its job changes other jobs", async () => {
-    await withWarmLifecycle(
-      async (jobs) => {
+  it("adds no alarm write for the queue changes its job makes", async () => {
+    await withScriptedLifecycle(
+      async ({ jobs }) => {
         const later = Date.now() + 60_000;
         const changes = [
           () => jobs.push({ id: "b", fn: "tick", time: later }),
@@ -124,16 +97,16 @@ describe("one warm alarm pass", () => {
           // The clock moves on between changes, as it does for real work.
           await new Promise((resolve) => setTimeout(resolve, 3));
         }
-        return { rescheduleAt: Date.now() + 10_000 };
+        return { rescheduleAt: Date.now() + 20_000 };
       },
-      async (jobs, meter) => {
+      async ({ jobs, meter }) => {
         await jobs.push({ id: "a", fn: "tick", time: Date.now() + 10_000 });
         meter.reset();
         await meter.pass(10_500);
         console.log(describeWakes("job that makes 4 queue changes", meter));
 
         expect(meter.wakes).toHaveLength(1);
-        expect(meter.writes.length).toBeLessThanOrEqual(1);
+        expect(meter.writes).toHaveLength(2);
       }
     );
   });
@@ -147,7 +120,7 @@ describe("a Task run that stays running for two minutes", () => {
       await runInDurableObject(stub, async (root: LongRunRoot, state) => {
         const meter = new AlarmMeter(state.storage, () => root.alarm());
         const names = starts.map((_, index) => `s${index + 1}`);
-        let measured: { wakes: number; writes: number };
+        let measured: TwoMinutes;
         try {
           await root.startRun();
           measured = await measureTwoMinutes(
@@ -162,13 +135,19 @@ describe("a Task run that stays running for two minutes", () => {
           meter.restoreClock();
         }
 
-        // Each run is still looked at every 10 s.
-        expect(measured.wakes).toBeGreaterThanOrEqual(6);
+        // One wake for every run there is, every 9 s.
+        expect(measured.gaps).toEqual([9_000]);
         expect
           .soft(measured.wakes, "wakes in the busiest minute")
           .toBeLessThanOrEqual(MOST_PER_MINUTE);
         expect
           .soft(measured.writes, "alarm writes in the busiest minute")
+          .toBeLessThanOrEqual(MOST_PER_MINUTE);
+        expect
+          .soft(
+            measured.counted,
+            "wakes Cloudflare counts in the busiest minute"
+          )
           .toBeLessThanOrEqual(MOST_PER_MINUTE);
       });
     },
