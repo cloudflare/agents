@@ -203,6 +203,31 @@ describe("plain host Agent protocol on the hibernating wire", () => {
     }
   });
 
+  // A Close frame without a status code arrives as 1005. The peer is still
+  // there, waiting for the reply; without it the close never completes.
+  it("answers a client close without a code", async () => {
+    const name = crypto.randomUUID();
+    const socket = await upgrade(
+      new URL(`/agents/plain-lifecycle-object/${name}`, "https://example.com")
+    );
+    const next = frameReader(socket);
+    await next(); // identity
+    const closed = new Promise<{ code: number; wasClean: boolean }>(
+      (resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("the host never answered the close")),
+          2000
+        );
+        socket.addEventListener("close", (event) => {
+          clearTimeout(timer);
+          resolve({ code: event.code, wasClean: event.wasClean });
+        });
+      }
+    );
+    socket.close();
+    expect(await closed).toEqual({ code: 1005, wasClean: true });
+  });
+
   it("still passes non-rpc frames to the host's onMessage", async () => {
     const name = crypto.randomUUID();
     const socket = await upgrade(
