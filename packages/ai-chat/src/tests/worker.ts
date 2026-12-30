@@ -73,6 +73,7 @@ import {
   type ReplyStreams
 } from "agents/chat";
 import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { LongTurnAgent, LongTurnSubAgent } from "./long-turn-agents";
 import { memoryExporter, otlpTracing } from "agents/observability";
 import type {
   ExportedSpan,
@@ -671,6 +672,8 @@ function makeFailingSSEResponse(
   });
 }
 
+export { LongTurnAgent, LongTurnSubAgent };
+
 export type Env = {
   TestChatAgent: DurableObjectNamespace<TestChatAgent>;
   ReadonlyChatRequestAgent: DurableObjectNamespace<ReadonlyChatRequestAgent>;
@@ -700,6 +703,7 @@ export type Env = {
   AsyncStartAdmissionAgent: DurableObjectNamespace<AsyncStartAdmissionAgent>;
   OnStartTurnAgent: DurableObjectNamespace<OnStartTurnAgent>;
   AIChatAgentToolParent: DurableObjectNamespace<AIChatAgentToolParent>;
+  LongTurnAgent: DurableObjectNamespace<LongTurnAgent>;
   AIChatAgentToolChild: DurableObjectNamespace<AIChatAgentToolChild>;
   StuckAgentToolChild: DurableObjectNamespace<StuckAgentToolChild>;
   ReadonlyTurnAgent: DurableObjectNamespace<ReadonlyTurnAgent>;

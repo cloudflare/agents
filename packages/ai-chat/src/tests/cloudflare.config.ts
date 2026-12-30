@@ -124,6 +124,10 @@ export default defineConfig({
         worker: "ai-chat-tests",
         exportName: "OnStartTurnAgent"
       }),
+      LongTurnAgent: bindings.durableObject({
+        worker: "ai-chat-tests",
+        exportName: "LongTurnAgent"
+      }),
       AIChatAgentToolParent: bindings.durableObject({
         worker: "ai-chat-tests",
         exportName: "AIChatAgentToolParent"
@@ -152,6 +156,8 @@ export default defineConfig({
       // because cf needs every bound class under exports. The host owns
       // the SQLite store at runtime.
       AIChatAgentToolChild: exports.durableObject({ storage: "sqlite" }),
+      LongTurnAgent: exports.durableObject({ storage: "sqlite" }),
+      LongTurnSubAgent: exports.durableObject({ storage: "sqlite" }),
       StuckAgentToolChild: exports.durableObject({ storage: "sqlite" }),
       TestChatAgent: exports.durableObject({
         storage: "sqlite"
