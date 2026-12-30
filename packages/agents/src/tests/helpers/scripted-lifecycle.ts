@@ -71,7 +71,11 @@ export async function withScriptedLifecycle(
     scripted: ScriptedLifecycle,
     restart: () => ScriptedLifecycle
   ) => Promise<void>,
-  host: { onStart?(): Promise<void>; onAlarm?(): Promise<void> } = {}
+  host: {
+    onStart?(): Promise<void>;
+    onAlarm?(): Promise<void>;
+    onJob?(): Promise<void>;
+  } = {}
 ): Promise<void> {
   const name = crypto.randomUUID();
   const stub = env.CapabilityHarnessObject.getByName(name);

@@ -96,6 +96,44 @@ describe("the alarm while jobs are driven", () => {
     );
   });
 
+  it("is 5 s out for an ordinary job beside the live wake of a held owner", async () => {
+    let during = Number.NaN;
+    let read!: () => number;
+    await withScriptedLifecycle(
+      () => {
+        // What a call to an object that is restarting throws: the owner is
+        // held back for 30 s, its job kept where it is.
+        throw Object.assign(new Error("restarting"), { retryable: true });
+      },
+      async ({ jobs, lifecycle, meter, phase }) => {
+        read = () => meter.alarmAt!;
+        const live = comfortablyAheadLiveWake(phase);
+        await jobs.push({
+          id: "live",
+          fn: "tick",
+          time: live,
+          retry: { maxAttempts: 1 }
+        });
+        // A second after a live wake, so the next one is 8 s away.
+        const time = live + LIVE_WAKE_MS + 1_000;
+        await lifecycle.jobs.push({ id: "host", fn: "tick", time });
+        meter.skip(live - Date.now());
+        await expect(meter.fire()).rejects.toThrow("restarting");
+
+        meter.skip(time - Date.now());
+        await meter.fire();
+        const pass = meter.wakes[1];
+        expect(pass.due.map(({ id }) => id)).toEqual(["live", "host"]);
+        expectAbout(during - pass.at, 5_000);
+      },
+      {
+        onJob: async () => {
+          during = read();
+        }
+      }
+    );
+  });
+
   // The platform clears the alarm as it fires: a re-arm that reads it then,
   // before the drive has set its fallback, finds none.
   it.each([

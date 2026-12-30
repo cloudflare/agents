@@ -571,12 +571,19 @@ export class JobDriver {
     this.#warnBacklog(due);
     if (this.#options.disabled()) return undefined;
 
+    // Owners held for this whole scan: those held when it starts, and any a
+    // failure holds during it. A hold that ends mid-scan must not let a
+    // later job of that owner run ahead of the head it skipped; the re-arm
+    // at the end starts a fresh scan from the head.
+    const skip = new Set(this.currentDeferral()?.holds.map(([owner]) => owner));
+
     // Drive fallback: a death mid-drive leaves this alarm to wake the object
     // and resume its queue. The final re-arm takes over from it.
     this.#drivesWithFallback++;
     try {
-      await this.#options.armFallback(this.#driveFallbackTime(due, nowMs));
-      return await this.#driveEach(due, nowMs);
+      const driven = due.filter((row) => !skip.has(row.capability));
+      await this.#options.armFallback(this.#driveFallbackTime(driven, nowMs));
+      return await this.#driveEach(due, nowMs, skip);
     } finally {
       this.#drivesWithFallback--;
     }
@@ -596,17 +603,16 @@ export class JobDriver {
       : earliest;
   }
 
-  /** Drive each of `due` in order; see {@link JobDriver.#driveDueJobs}. */
+  /**
+   * Drive each of `due` in order, except those of the owners in `skip`; see
+   * {@link JobDriver.#driveDueJobs}. An owner a failure holds joins `skip`.
+   */
   async #driveEach(
     due: readonly JobStorageRow[],
-    nowMs: number
+    nowMs: number,
+    skip: Set<string>
   ): Promise<DeferredDrive | undefined> {
     let deferred: DeferredDrive | undefined;
-    // Owners held for this whole scan: those held when it starts, and any a
-    // failure holds during it. A hold that ends mid-scan must not let a
-    // later job of that owner run ahead of the head it skipped; the re-arm
-    // at the end starts a fresh scan from the head.
-    const skip = new Set(this.currentDeferral()?.holds.map(([owner]) => owner));
 
     for (const stale of due) {
       // Host teardown mid-phase: its storage is gone, stop touching it.
