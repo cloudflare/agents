@@ -1,6 +1,6 @@
 {
   "name": "@cloudflare/voice-deepgram",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Deepgram streaming STT provider for Cloudflare Agents voice pipeline",
   "repository": {
     "directory": "voice-providers/deepgram",

@@ -1,5 +1,19 @@
 # @cloudflare/voice-elevenlabs
 
+## 0.2.1
+
+`ElevenLabsTTS` has a new default voice. ElevenLabs retires the old one, George, on 31 December 2026, so if you don't set `voiceId`, your agent now speaks with Eldrin and will sound different.
+
+### Upgrading
+
+1. **On ElevenLabs' free plan, set a `voiceId`** your account can use through the API. Eldrin needs a paid plan.
+2. **If you set `voiceId` to George (`JBFqnCBsd6RMkjVDRZzb`) or another retiring voice, change it.** The package doesn't do it for you. [ElevenLabs lists a replacement for each one](https://elevenlabs.io/docs/help-center/product/voices/my-voices/what-are-default-voices).
+3. **To choose your own voice,** pass `voiceId` to `ElevenLabsTTS`. Eldrin's is `6WwXjDDEMyNmFG95zycZ`. See [TTS options](https://github.com/cloudflare/agents/blob/main/voice-providers/elevenlabs/README.md#tts-options).
+
+### Patch Changes
+
+- [#4185](https://github.com/cloudflare/agents/pull/4185) [`6d23a4d`](https://github.com/cloudflare/agents/commit/6d23a4dfffb3a1f105a1bc48215a1d5b59fec0bd) Thanks [@ben-reitz](https://github.com/ben-reitz)! - `ElevenLabsTTS` now speaks with Eldrin (`6WwXjDDEMyNmFG95zycZ`) by default, because ElevenLabs retires the old default, George (`JBFqnCBsd6RMkjVDRZzb`), on 31 December 2026. If you set `voiceId` to George or another retiring voice, change it yourself, using [ElevenLabs' list of replacements](https://elevenlabs.io/docs/help-center/product/voices/my-voices/what-are-default-voices). ElevenLabs doesn't offer Eldrin through the API on its free plan, so free accounts need to set a `voiceId` they can use. See the [ElevenLabs provider README](https://github.com/cloudflare/agents/blob/main/voice-providers/elevenlabs/README.md#tts-options).
+
 ## 0.2.0
 
 ### Minor Changes

@@ -1,5 +1,14 @@
 # @cloudflare/agent-think
 
+## 0.0.33
+
+### Patch Changes
+
+- Updated dependencies [[`6738063`](https://github.com/cloudflare/agents/commit/6738063b309326e420742b2cb3e1b34e546336aa), [`9d3f6be`](https://github.com/cloudflare/agents/commit/9d3f6bebbf9dc243babcc8dad37b37ab0d802140), [`7d62703`](https://github.com/cloudflare/agents/commit/7d627036623cec000e1222dd651ca1b680941f2d), [`1a37b48`](https://github.com/cloudflare/agents/commit/1a37b48b38b9f5a92dbf0d1f8cd8deb101d893c3), [`3bbf23d`](https://github.com/cloudflare/agents/commit/3bbf23dcc48b2fc21a137d6b0c470f97eb06b7f0), [`1eceadf`](https://github.com/cloudflare/agents/commit/1eceadfe49521acfe9def7f1dbe66882b51cf2e5), [`46eb1d2`](https://github.com/cloudflare/agents/commit/46eb1d23ac2a1542972db243504e45ee2ad86649), [`095dbbd`](https://github.com/cloudflare/agents/commit/095dbbdce6d1048edaa92d4dd18deb06ec54faf4), [`2549a7f`](https://github.com/cloudflare/agents/commit/2549a7f906568f6532f22f23f56182e4fe4c98e3), [`33072ed`](https://github.com/cloudflare/agents/commit/33072ed8ea9bec300de3e18f307c4ff32dfb00d8), [`787ee85`](https://github.com/cloudflare/agents/commit/787ee854075daf7c2ead77012f13751115f9fcda), [`ef684c6`](https://github.com/cloudflare/agents/commit/ef684c6ea165ac6e32d5fc4dce6841bcc1633676), [`387cac3`](https://github.com/cloudflare/agents/commit/387cac3eec88379c0d9db184cbb15b8f9bcd94a1), [`48f9720`](https://github.com/cloudflare/agents/commit/48f972074b87eb24fbddbe72b8e34e6fa494a4fe), [`48f9720`](https://github.com/cloudflare/agents/commit/48f972074b87eb24fbddbe72b8e34e6fa494a4fe), [`3775f68`](https://github.com/cloudflare/agents/commit/3775f68da54dce42edc62b6eeae722a411689b12), [`aece699`](https://github.com/cloudflare/agents/commit/aece699281f555975cdd4f597c61a6f8c16b99e9), [`4162b74`](https://github.com/cloudflare/agents/commit/4162b7442e3f8e3251cae35189fe68b4da4b588c), [`81fe69a`](https://github.com/cloudflare/agents/commit/81fe69a6a00540ef68f47e3cf9470311806fd646), [`cf75e89`](https://github.com/cloudflare/agents/commit/cf75e8955e73360491aab183146b97cc9696fa0f), [`262cf4d`](https://github.com/cloudflare/agents/commit/262cf4d8205d4ab8c12351a1df72d12b1b0eca3e), [`ccd4847`](https://github.com/cloudflare/agents/commit/ccd4847fc4595774e4160f658cb765ce003059e9)]:
+  - agents@0.39.0
+  - @cloudflare/think@0.26.2
+  - @cloudflare/ai-chat@0.13.1
+
 ## 0.0.32
 
 ### Patch Changes
