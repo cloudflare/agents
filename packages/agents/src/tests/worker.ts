@@ -164,6 +164,8 @@ export {
   FacetWakeRoot,
   FacetWakeMiddle,
   FacetWakeLeaf,
+  LongRunRoot,
+  LongRunFacet,
   CustomBoundSubAgentParent,
   CounterSubAgent,
   UnemptiableSubAgent,
@@ -263,6 +265,7 @@ import type {
   TestSubAgentParent,
   EventLogFacetParent,
   FacetWakeRoot,
+  LongRunRoot,
   CustomBoundSubAgentParent,
   TestConnectionUriAgent,
   SpikeSubParent,
@@ -358,6 +361,7 @@ export type Env = {
   TestSubAgentParent: DurableObjectNamespace<TestSubAgentParent>;
   EventLogFacetParent: DurableObjectNamespace<EventLogFacetParent>;
   FacetWakeRoot: DurableObjectNamespace<FacetWakeRoot>;
+  LongRunRoot: DurableObjectNamespace<LongRunRoot>;
   CUSTOM_BOUND_SUB_AGENT_PARENT: DurableObjectNamespace<CustomBoundSubAgentParent>;
   TestUnboundParentAgent: DurableObjectNamespace<TestUnboundParentAgent>;
   TestMinifiedNameParentAgent: DurableObjectNamespace<TestMinifiedNameParentAgent>;

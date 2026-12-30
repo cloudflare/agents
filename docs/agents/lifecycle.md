@@ -281,11 +281,13 @@ class Cleanup extends LifecycleCapability {
 ```
 
 The queue is ordered by timestamp, and every queue mutation re-arms the
-physical alarm automatically — there is no explicit rearm call. When the
+physical alarm automatically — there is no explicit rearm call. (While an
+alarm is driving jobs, its final re-arm covers them.) When the
 alarm fires, Lifecycle drives due jobs in due order as an event loop, then
 runs host `onAlarm()`, then re-arms from queue state. Before driving any job
 it arms a deadman pre-alarm so an isolate death mid-drive still wakes the
-object to resume. While the queue holds jobs, it also arms a fallback alarm
+object to resume. While the queue holds jobs, an alarm that has to start the
+object also arms a fallback alarm
 before startup runs, at the next job's time but at least 30 seconds out. An
 alarm whose startup throws still leaves that wake, whether or not the
 platform's own alarm retries run, so the failed startup is retried then. A

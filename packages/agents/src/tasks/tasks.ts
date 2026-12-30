@@ -17,6 +17,11 @@ import { nanoid } from "nanoid";
 import { LifecycleCapability } from "../lifecycle/capability";
 import type { LifecycleRouteContext } from "../lifecycle/capability";
 import type { MemoryLimitContext } from "../lifecycle/capability-runner";
+import {
+  LIVE_WAKE_MS,
+  liveWakePhaseOf,
+  nextLiveWake
+} from "../lifecycle/live-wake";
 import type {
   LifecycleJobContext,
   LifecycleJobOutcome
@@ -131,24 +136,6 @@ const WAKE_JOB_PREFIX = "task:";
 /** The job that delivers terminal reports a reset or a throw cut short. */
 const REPORT_JOB_ID = "tasks:reports";
 const REPORT_JOB_FN = "reports";
-/**
- * When a run's wake job should fire: its deadline, but no later than
- * {@link LIVE_WAKE_MS} from now while it runs.
- */
-function wakeTime(
-  row:
-    | { next_at: number | null; status: string; generation: string | null }
-    | undefined
-): number | null {
-  if (row?.next_at == null) return null;
-  // A claimed run only: a struck one (claim stripped) waits out its backoff.
-  return row.status === "running" &&
-    row.generation !== null &&
-    row.generation !== STRUCK_GENERATION
-    ? Math.min(row.next_at, Date.now() + LIVE_WAKE_MS)
-    : row.next_at;
-}
-
 /** Terminal reports one report job delivers before it hands on to the next. */
 const REPORT_BATCH = 100;
 
@@ -182,12 +169,6 @@ const DISPATCH_BUDGET_MS = 5_000;
  */
 const PLATFORM_RETRY_MS = 30_000;
 
-/**
- * Farthest (10 s, under the platform alarm re-arm warning of 10 a minute) a running run's wake may be while its attempt executes: the
- * attempt outlives its dispatch, so this wake is what notices a reset that
- * killed it (#2847). One alarm write per interval while a run executes.
- */
-const LIVE_WAKE_MS = 10_000;
 /**
  * The generation of a run whose attempt a platform failure ended in a live
  * isolate: no attempt holds it, so it is not polled, and a fresh isolate
@@ -702,8 +683,41 @@ export class Tasks<
   }
 
   /**
-   * Push a live attempt's claim forward, once half of it is used: its wake
-   * comes back every LIVE_WAKE_MS, and a write each time would be wasted.
+   * When a run's wake job should fire: its deadline, but no later than the
+   * next live wake while it runs. Its attempt outlives its dispatch, so this
+   * wake is what notices a reset that killed it (#2847).
+   *
+   * A claim no longer than the live wake interval is a close enough wake by
+   * itself. Such a run is woken at its deadline alone: with live wakes
+   * between its deadlines it would be woken by both, up to twice as often.
+   */
+  #wakeTime(
+    row:
+      | {
+          next_at: number | null;
+          status: string;
+          generation: string | null;
+          definition: string;
+        }
+      | undefined
+  ): number | null {
+    if (row?.next_at == null) return null;
+    // A claimed run only: a struck one (claim stripped) waits out its backoff.
+    const claimed =
+      row.status === "running" &&
+      row.generation !== null &&
+      row.generation !== STRUCK_GENERATION;
+    if (!claimed || this.#claimTimeoutMs(row.definition) <= LIVE_WAKE_MS) {
+      return row.next_at;
+    }
+    const phase = liveWakePhaseOf(this.lifecycle);
+    return Math.min(row.next_at, nextLiveWake(phase, Date.now()));
+  }
+
+  /**
+   * Push a live attempt's claim forward, once half of it is used or it would
+   * end before the live wake after this one: its wake comes back at every
+   * live wake, and a write each time would be wasted.
    */
   #refreshClaim(runId: string): void {
     const definition = this.#store.getRun(runId)?.definition ?? "";
@@ -713,7 +727,8 @@ export class Tasks<
       UPDATE ${this.#tables.runs}
       SET next_at = ${now + timeout}, updated_at = ${now}
       WHERE run_id = ${runId} AND status = 'running'
-        AND (next_at IS NULL OR next_at < ${now + timeout / 2})
+        AND (next_at IS NULL
+          OR next_at < ${now + Math.max(timeout / 2, LIVE_WAKE_MS)})
     `;
   }
 
@@ -737,8 +752,8 @@ export class Tasks<
     if (!this.#laneAllows(row)) return undefined;
     const active = this.#liveAttempt(runId);
     if (active) {
-      // A live attempt in this isolate: its wake comes back in
-      // LIVE_WAKE_MS.
+      // A live attempt in this isolate: its wake comes back at the next
+      // live wake.
       this.#refreshClaim(runId);
       this.lifecycle.trackAlarmWork(active.promise);
       return this.#wakeOutcome(runId);
@@ -857,12 +872,13 @@ export class Tasks<
       next_at: number | null;
       status: string;
       generation: string | null;
+      definition: string;
     }>`
-      SELECT next_at, status, generation FROM ${this.#tables.runs}
+      SELECT next_at, status, generation, definition FROM ${this.#tables.runs}
       WHERE run_id = ${runId}
         AND status IN ('pending', 'running')
     `;
-    const next = wakeTime(rows[0]);
+    const next = this.#wakeTime(rows[0]);
     return next === null ? undefined : { rescheduleAt: next };
   }
 
@@ -885,9 +901,11 @@ export class Tasks<
       next_at: number | null;
       status: string;
       generation: string | null;
+      definition: string;
       created_at: number;
     }>`
-      SELECT next_at, status, generation, created_at FROM ${this.#tables.runs}
+      SELECT next_at, status, generation, definition, created_at
+      FROM ${this.#tables.runs}
       WHERE run_id = ${runId}
         AND status IN ('pending', 'running')
     `;
@@ -900,7 +918,7 @@ export class Tasks<
     ) {
       return true;
     }
-    const next = wakeTime(rows[0]);
+    const next = this.#wakeTime(rows[0]);
 
     const jobId = `${WAKE_JOB_PREFIX}${runId}`;
     if (next === null) {

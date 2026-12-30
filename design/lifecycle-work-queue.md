@@ -81,7 +81,8 @@ trackAlarmWork(work: Promise<unknown>): boolean; // current alarm only
 ```
 
 Every queue mutation re-arms the physical alarm automatically (deferred and
-coalesced during startup). Hooks replace `onAlarm`/`getNextAlarm`:
+coalesced during startup; while an alarm drives jobs behind its fallback,
+nothing is written and the final re-arm covers it). Hooks replace `onAlarm`/`getNextAlarm`:
 
 ```ts
 onJob?(context: { job: LifecycleJob; attempt: number }):
@@ -209,7 +210,7 @@ and `Lifecycle` wires them to the host and capabilities through the narrow
 
 `Lifecycle.alarm()`:
 
-1. If the queue holds jobs: arm a **startup fallback alarm** at the next
+1. If the Lifecycle has not started and the queue holds jobs: arm a **startup fallback alarm** at the next
    job's time, but no sooner than now + 30s, so a startup that throws (or an
    isolate that dies mid-startup) still leaves a wake, whether or not the
    platform's own alarm retries run, and is retried then. Then ensure
@@ -217,8 +218,11 @@ and `Lifecycle` wires them to the host and capabilities through the narrow
    ends; if startup throws after one, `Lifecycle` arms the same fallback from
    the current queue (on alarm and request paths alike), so jobs pushed
    during a failed startup keep a wake.
-2. If jobs are due: arm the **deadman pre-alarm** (now + 30s) so an isolate
-   death mid-drive still wakes the object; the final re-arm overwrites it.
+2. If jobs are due: arm the **deadman pre-alarm** so an isolate death
+   mid-drive still wakes the object; the final re-arm takes over from it. It
+   is now + 5s, or, when a live wake (`lifecycle/live-wake.ts`) is among the
+   jobs to drive, the next live wake if that is later. If nothing is due,
+   re-arm from queue state now, so `onAlarm()` runs with the next wake set.
 3. Drive due jobs (`time <= now`, ordered by time). For each:
    - stop if alarms were disabled mid-phase (host teardown);
    - a single-flight job whose previous run is in flight is skipped until it

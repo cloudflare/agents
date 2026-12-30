@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
 import { armFacetWake, registerFacetWakeArmer } from "./facet-wake";
+import { liveWakePhase, registerLiveWakePhase } from "./live-wake";
 
 import { publishDiagnosticsEvent } from "../observability/diagnostics";
 import {
@@ -202,6 +203,11 @@ export type LifecycleRouteEnvelope = {
 /** Internal transport supplied by a host with routed child Lifecycles. */
 export type LifecycleRouteTransport = {
   readonly source: LifecycleRouteAddress | undefined;
+  /**
+   * The class and name of the root this object's tree hangs from, itself at
+   * a root: the same string everywhere in the tree (see `live-wake.ts`).
+   */
+  readonly treeRoot: string;
   readonly toRoot: (envelope: LifecycleRouteEnvelope) => Promise<unknown>;
   readonly to: (
     target: LifecycleRouteAddress,
@@ -476,6 +482,8 @@ export class Lifecycle<
       queue: this.#jobQueue,
       storage: this.#ctx.storage,
       disabled: () => this.#alarmsDisabled,
+      started: () => this.isStarted(),
+      liveWakePhase: () => this.#liveWakePhase(),
       resolveDispatch: (owner) => this.#resolveJobDispatch(owner),
       maxMemoryLimitStrikes: () => options?.maxAlarmMemoryLimitStrikes,
       onMemoryLimit: async (context) => {
@@ -765,6 +773,7 @@ export class Lifecycle<
     registerFacetWakeArmer(services, (address, time) =>
       this.#holdFacetWake(address, time, 0)
     );
+    registerLiveWakePhase(services, () => this.#liveWakePhase());
     registerSchemaHandles(services, (id) =>
       this.#schemaVersions.forCapability(id, () => this.#status === "starting")
     );
@@ -818,6 +827,14 @@ export class Lifecycle<
   /** This Lifecycle's address when it runs in a facet, else undefined. */
   #facetAddress(): LifecycleRouteAddress | undefined {
     return lifecycleRouteTransports.get(this)?.source;
+  }
+
+  /** Where this tree's live wakes lie; a Lifecycle on its own is a root. */
+  #liveWakePhase(): number {
+    return liveWakePhase(
+      lifecycleRouteTransports.get(this)?.treeRoot ??
+        `${this.#parentClassName}:${this.name}`
+    );
   }
 
   /** True while the root is driving this facet's jobs. */
@@ -1469,7 +1486,9 @@ export class Lifecycle<
 
   /**
    * Re-arm, optionally around a deferral: the held owners' jobs wake no
-   * sooner than its end, every other job at its own time.
+   * sooner than its end, every other job at its own time. While an alarm
+   * drives jobs and its fallback is the alarm set, this writes nothing: that
+   * alarm's final re-arm reads the queue as it then is.
    */
   async #rearm(
     deferral: JobDeferral | undefined = this.#jobDriver.currentDeferral()
@@ -1500,7 +1519,19 @@ export class Lifecycle<
       const alarm = this.#wakeTime(deferral);
       // Each setAlarm() is billed as a row written, and most queue
       // mutations leave the earliest wake where it was.
+      const before = this.#jobDriver.driveFallbackAt;
       const current = await this.#ctx.storage.getAlarm();
+      // A drive's fallback stays. Checked last, right before the write: a
+      // drive that began during the read has just set its own, whatever the
+      // read found. A drive that was running already keeps it only while it
+      // is the alarm set: once it fired, the queue needs a wake of its own.
+      const fallback = this.#jobDriver.driveFallbackAt;
+      if (
+        fallback !== undefined &&
+        (current === fallback || before !== fallback)
+      ) {
+        return;
+      }
       if (alarm === null) {
         if (current !== null) await this.#ctx.storage.deleteAlarm();
       } else if (current !== alarm) {
@@ -1609,8 +1640,8 @@ export class Lifecycle<
   }
 
   /**
-   * Run one alarm invocation. The job driver owns the event loop — deadman
-   * pre-arm, due-job dispatch with retry and deferral policy, the alarm
+   * Run one alarm invocation. The job driver owns the event loop — fallback
+   * wakes, due-job dispatch with retry and deferral policy, the alarm
    * memory-limit circuit breaker (#1825) — and re-arms the physical alarm
    * from queue state. The host's `onAlarm()` runs after due jobs, inside
    * the host invocation boundary.

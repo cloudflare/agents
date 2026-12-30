@@ -358,6 +358,10 @@ export default defineConfig({
         worker: name,
         exportName: "FacetWakeLeaf"
       }),
+      LongRunRoot: bindings.durableObject({
+        worker: name,
+        exportName: "LongRunRoot"
+      }),
       CUSTOM_BOUND_SUB_AGENT_PARENT: bindings.durableObject({
         worker: name,
         exportName: "CustomBoundSubAgentParent"
@@ -619,6 +623,8 @@ export default defineConfig({
       RoutedChatAgent: exports.durableObject({ storage: "sqlite" }),
       TestSubAgentParent: exports.durableObject({ storage: "sqlite" }),
       FacetWakeRoot: exports.durableObject({ storage: "sqlite" }),
+      LongRunRoot: exports.durableObject({ storage: "sqlite" }),
+      LongRunFacet: exports.durableObject({ storage: "sqlite" }),
       FacetWakeMiddle: exports.durableObject({ storage: "sqlite" }),
       FacetWakeLeaf: exports.durableObject({ storage: "sqlite" }),
       CustomBoundSubAgentParent: exports.durableObject({ storage: "sqlite" }),
