@@ -17,7 +17,8 @@ capabilities push jobs instead of contributing wake times.
 
 - **Physical alarm** — the single timestamp stored by the Durable Object
   runtime. Only Lifecycle reads or writes it, always derived from queue
-  state; queue mutations re-arm it automatically.
+  state; queue mutations re-arm it automatically, except while an alarm drives
+  jobs behind its fallback (the final re-arm covers those).
 - **Job** — one durable row in the Lifecycle queue: a serialisable callback
   address (owning capability + fn), a due time, a payload, and queue policy.
 - **Drive result** — what a job's owner returns after it runs: complete,
@@ -58,9 +59,9 @@ and deletes only an alarm that is set. Each `setAlarm()` is billed as a row
 written, and most queue mutations (a push later than the earliest job, a cancel
 of a later job) leave the earliest wake where it was. Inside `alarm()` the
 platform has already cleared the firing alarm, so `getAlarm()` reads the
-latest alarm set since (the driver's startup fallback or deadman, or one a
-queue mutation during the alarm set), and the end-of-alarm re-arm writes only
-when that differs from the next wake.
+latest alarm set since (the driver's startup fallback or deadman, its re-arm
+when nothing was due, or one a queue mutation during `onAlarm()` set), and the
+end-of-alarm re-arm writes only when that differs from the next wake.
 
 ## Facets
 
@@ -108,6 +109,13 @@ drives it with the same driver as a root. Only arming differs:
   backing off from 100 ms to 30 s.
 - The facet's deadman and startup fallback are the root's wake job, which
   stays until the reply re-arms it.
+- The live wakes of a root and its facets (a running Task run's next look at
+  its attempt) lie on one shared 9 s grid, placed by a hash of the root's
+  class and name (`lifecycle/live-wake.ts`). Their wake jobs then carry the
+  same time, so one alarm drives the whole tree; timed from each object's own
+  "now" they never coincided, and each running facet woke the root on its own
+  (#4046). More work therefore shares one pass: the root drives its facets one
+  after another, and a schedule due at that moment waits for the whole pass.
 - On startup, a facet with jobs reports its next wake once, in case the
   root lost it.
 - On startup, a root makes every facet wake due now (within its back-off).
@@ -145,11 +153,13 @@ strikes.
 
 ## When the alarm fires
 
-`Lifecycle.alarm()` runs the event loop: arm the deadman, drive due jobs in
+`Lifecycle.alarm()` runs the event loop: arm the deadman (5 s out, or at the
+next live wake if a live wake is due and that is later), drive due jobs in
 due order (single-flight skip/hung-recovery, per-job retry, platform-failure
 deferral, `onJobError` for terminal application failures), run host
 `onAlarm()`, clear the memory-limit strike counter when no handed-off work is
-outstanding, and re-arm from queue state. A job that must keep working past
+outstanding, and re-arm from queue state. With nothing due there is no
+deadman, and the alarm is re-armed from the queue before `onAlarm()`. A job that must keep working past
 its bounded return registers that work with `trackAlarmWork`; the alarm still
 returns promptly, so other jobs stay live, and the handoff is classified when
 it settles. The loop stops if teardown disabled alarms mid-phase.

@@ -97,7 +97,7 @@ class MyAgent extends Agent {
 
 `keepAlive` prevents eviction but does nothing about recovery. If the agent _is_ evicted despite the heartbeat (code update, alarm timeout, resource limit), any in-progress work is lost.
 
-`runFiber` keeps the agent alive the same way (its own recovery alarm fires every `keepAliveIntervalMs` while the fiber runs) _and_ persists the work in SQLite so it can be recovered. Use `keepAlive` alone when the work is cheap to redo or does not need checkpointing. Use `runFiber` when the work is expensive and you need to resume from where you left off.
+`runFiber` keeps the agent alive the same way (its own recovery alarm fires at least every 9 seconds while the fiber runs, or every `keepAliveIntervalMs` if that is 9 seconds or less) _and_ persists the work in SQLite so it can be recovered. Use `keepAlive` alone when the work is cheap to redo or does not need checkpointing. Use `runFiber` when the work is expensive and you need to resume from where you left off.
 
 | Scenario                                         | Use                         |
 | ------------------------------------------------ | --------------------------- |
@@ -322,7 +322,8 @@ In this pattern:
 ```
 runFiber("work", fn)
   ├─ INSERT row into cf_agents_runs
-  ├─ Arm the recovery alarm — it fires every keepAliveIntervalMs while fibers run
+  ├─ Arm the recovery alarm — it fires at least every 9 s while fibers run
+  │    (every keepAliveIntervalMs if that is 9 s or less)
   ├─ Execute fn(ctx)
   │    ├─ ctx.stash(data) → UPDATE snapshot in SQLite
   │    ├─ ctx.stash(data) → UPDATE snapshot in SQLite
