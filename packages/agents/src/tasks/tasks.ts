@@ -17,6 +17,7 @@ import { nanoid } from "nanoid";
 import { LifecycleCapability } from "../lifecycle/capability";
 import type { LifecycleRouteContext } from "../lifecycle/capability";
 import type { MemoryLimitContext } from "../lifecycle/capability-runner";
+import { liveWakePhaseOf, nextLiveWake } from "../lifecycle/live-wake";
 import type {
   LifecycleJobContext,
   LifecycleJobOutcome
@@ -132,20 +133,23 @@ const WAKE_JOB_PREFIX = "task:";
 const REPORT_JOB_ID = "tasks:reports";
 const REPORT_JOB_FN = "reports";
 /**
- * When a run's wake job should fire: its deadline, but no later than
- * {@link LIVE_WAKE_MS} from now while it runs.
+ * When a run's wake job should fire: its deadline, but no later than the
+ * next live wake while it runs. Its attempt outlives its dispatch, so this
+ * wake is what notices a reset that killed it (#2847). `services` is the
+ * capability's, whose tree sets the grid live wakes lie on.
  */
 function wakeTime(
   row:
     | { next_at: number | null; status: string; generation: string | null }
-    | undefined
+    | undefined,
+  services: object
 ): number | null {
   if (row?.next_at == null) return null;
   // A claimed run only: a struck one (claim stripped) waits out its backoff.
   return row.status === "running" &&
     row.generation !== null &&
     row.generation !== STRUCK_GENERATION
-    ? Math.min(row.next_at, Date.now() + LIVE_WAKE_MS)
+    ? Math.min(row.next_at, nextLiveWake(liveWakePhaseOf(services), Date.now()))
     : row.next_at;
 }
 
@@ -182,12 +186,6 @@ const DISPATCH_BUDGET_MS = 5_000;
  */
 const PLATFORM_RETRY_MS = 30_000;
 
-/**
- * Farthest (10 s, under the platform alarm re-arm warning of 10 a minute) a running run's wake may be while its attempt executes: the
- * attempt outlives its dispatch, so this wake is what notices a reset that
- * killed it (#2847). One alarm write per interval while a run executes.
- */
-const LIVE_WAKE_MS = 10_000;
 /**
  * The generation of a run whose attempt a platform failure ended in a live
  * isolate: no attempt holds it, so it is not polled, and a fresh isolate
@@ -703,7 +701,7 @@ export class Tasks<
 
   /**
    * Push a live attempt's claim forward, once half of it is used: its wake
-   * comes back every LIVE_WAKE_MS, and a write each time would be wasted.
+   * comes back at every live wake, and a write each time would be wasted.
    */
   #refreshClaim(runId: string): void {
     const definition = this.#store.getRun(runId)?.definition ?? "";
@@ -737,8 +735,8 @@ export class Tasks<
     if (!this.#laneAllows(row)) return undefined;
     const active = this.#liveAttempt(runId);
     if (active) {
-      // A live attempt in this isolate: its wake comes back in
-      // LIVE_WAKE_MS.
+      // A live attempt in this isolate: its wake comes back at the next
+      // live wake.
       this.#refreshClaim(runId);
       this.lifecycle.trackAlarmWork(active.promise);
       return this.#wakeOutcome(runId);
@@ -862,7 +860,7 @@ export class Tasks<
       WHERE run_id = ${runId}
         AND status IN ('pending', 'running')
     `;
-    const next = wakeTime(rows[0]);
+    const next = wakeTime(rows[0], this.lifecycle);
     return next === null ? undefined : { rescheduleAt: next };
   }
 
@@ -900,7 +898,7 @@ export class Tasks<
     ) {
       return true;
     }
-    const next = wakeTime(rows[0]);
+    const next = wakeTime(rows[0], this.lifecycle);
 
     const jobId = `${WAKE_JOB_PREFIX}${runId}`;
     if (next === null) {

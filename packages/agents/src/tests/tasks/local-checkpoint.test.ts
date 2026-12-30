@@ -1,6 +1,11 @@
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { forgetSchemaVersion } from "../../lifecycle/durable-object-lifecycle";
+import {
+  isLiveWake,
+  LIVE_WAKE_MS,
+  liveWakePhase
+} from "../../lifecycle/live-wake";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
 
@@ -379,8 +384,10 @@ describe("Tasks schema 4, started again", () => {
 });
 
 describe("Tasks wake while an attempt runs past its dispatch", () => {
-  it("keeps the alarm within 10 s while the attempt executes, so a reset is noticed (#2847)", async () => {
-    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+  it("keeps the alarm at the next live wake while the attempt executes, so a reset is noticed (#2847)", async () => {
+    const name = crypto.randomUUID();
+    const stub = env.TaskHarnessObject.getByName(name);
+    const phase = liveWakePhase(`TaskHarnessObject:${name}`);
     // The attempt is held for the whole test, then let go, so nothing is
     // left running when the file ends (a request still hung at teardown is
     // cancelled by the runtime, whose log then outlives the test run).
@@ -405,9 +412,9 @@ describe("Tasks wake while an attempt runs past its dispatch", () => {
         expect((await instance.tasks.get("long"))?.status).toBe("running");
         const alarm = await state.storage.getAlarm();
         expect(alarm).not.toBeNull();
-        expect(alarm!).toBeLessThanOrEqual(Date.now() + 10_000);
-        // Under the platform's 10 alarm re-arms per minute warning (#4046).
-        expect(alarm!).toBeGreaterThan(Date.now() + 5_000);
+        expect(alarm!).toBeLessThanOrEqual(Date.now() + LIVE_WAKE_MS);
+        // On the grid, so no more than one alarm an interval (#4046).
+        expect(isLiveWake(phase, alarm!)).toBe(true);
       }
     );
     // The next wake finds the attempt alive and comes back as soon.
@@ -422,9 +429,10 @@ describe("Tasks wake while an attempt runs past its dispatch", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     await runInDurableObject(stub, async (_instance, state) => {
       const alarm = await state.storage.getAlarm();
-      // Moved forward by this wake, and no farther than 10 s.
-      expect(alarm!).toBeGreaterThan(beforeWake + 5_000);
-      expect(alarm!).toBeLessThanOrEqual(Date.now() + 10_000);
+      // Moved forward by this wake, and no farther than the next live wake.
+      expect(alarm!).toBeGreaterThan(beforeWake);
+      expect(alarm!).toBeLessThanOrEqual(Date.now() + LIVE_WAKE_MS);
+      expect(isLiveWake(phase, alarm!)).toBe(true);
     });
   }, 20_000);
 });

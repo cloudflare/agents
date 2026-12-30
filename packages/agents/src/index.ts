@@ -1024,6 +1024,10 @@ export class Agent<
       get source() {
         return routeHost._lifecycleRouteAddress();
       },
+      get treeRoot() {
+        const [root] = routeHost.selfPath;
+        return `${root.className}:${root.name}`;
+      },
       toRoot: (envelope) => this._routeLifecycleToRoot(envelope),
       to: (target, envelope) => this._routeLifecycleToTarget(target, envelope)
     });

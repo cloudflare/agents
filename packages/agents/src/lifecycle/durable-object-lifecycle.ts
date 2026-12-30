@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
 import { armFacetWake, registerFacetWakeArmer } from "./facet-wake";
+import { liveWakePhase, registerLiveWakePhase } from "./live-wake";
 
 import { publishDiagnosticsEvent } from "../observability/diagnostics";
 import {
@@ -202,6 +203,11 @@ export type LifecycleRouteEnvelope = {
 /** Internal transport supplied by a host with routed child Lifecycles. */
 export type LifecycleRouteTransport = {
   readonly source: LifecycleRouteAddress | undefined;
+  /**
+   * The class and name of the root this object's tree hangs from, itself at
+   * a root: the same string everywhere in the tree (see `live-wake.ts`).
+   */
+  readonly treeRoot: string;
   readonly toRoot: (envelope: LifecycleRouteEnvelope) => Promise<unknown>;
   readonly to: (
     target: LifecycleRouteAddress,
@@ -765,6 +771,7 @@ export class Lifecycle<
     registerFacetWakeArmer(services, (address, time) =>
       this.#holdFacetWake(address, time, 0)
     );
+    registerLiveWakePhase(services, () => this.#liveWakePhase());
     registerSchemaHandles(services, (id) =>
       this.#schemaVersions.forCapability(id, () => this.#status === "starting")
     );
@@ -818,6 +825,14 @@ export class Lifecycle<
   /** This Lifecycle's address when it runs in a facet, else undefined. */
   #facetAddress(): LifecycleRouteAddress | undefined {
     return lifecycleRouteTransports.get(this)?.source;
+  }
+
+  /** Where this tree's live wakes lie; a Lifecycle on its own is a root. */
+  #liveWakePhase(): number {
+    return liveWakePhase(
+      lifecycleRouteTransports.get(this)?.treeRoot ??
+        `${this.#parentClassName}:${this.name}`
+    );
   }
 
   /** True while the root is driving this facet's jobs. */
