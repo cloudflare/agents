@@ -64,8 +64,8 @@ function dueJobs(storage: DurableObjectStorage): DueJob[] {
 export class AlarmMeter {
   readonly wakes: AlarmWake[] = [];
   readonly writes: AlarmWrite[] = [];
-  readonly #storage: DurableObjectStorage;
-  readonly #runAlarm: () => Promise<void>;
+  #storage!: DurableObjectStorage;
+  #runAlarm!: () => Promise<void>;
   readonly #realNow = Date.now;
   /** Idle time skipped so far. */
   #skippedMs = 0;
@@ -77,10 +77,18 @@ export class AlarmMeter {
    * {@link restoreClock}. `runAlarm` is the object's `alarm()`.
    */
   constructor(storage: DurableObjectStorage, runAlarm: () => Promise<void>) {
-    this.#storage = storage;
-    this.#runAlarm = runAlarm;
     this.#zero = this.#realNow();
     Date.now = () => this.#realNow() + this.#skippedMs;
+    this.follow(storage, runAlarm);
+  }
+
+  /**
+   * Go on with the object's next instance after a reset: the same clock, and
+   * the alarm as the last instance left it, as the platform keeps it.
+   */
+  follow(storage: DurableObjectStorage, runAlarm: () => Promise<void>): void {
+    this.#storage = storage;
+    this.#runAlarm = runAlarm;
     storage.getAlarm = async () => this.#alarm;
     storage.setAlarm = async (time) => {
       this.#alarm = Number(time);
@@ -95,6 +103,11 @@ export class AlarmMeter {
   /** The time the alarm is set to, in milliseconds from the meter's zero. */
   get alarmAt(): number | null {
     return this.#alarm === null ? null : this.#alarm - this.#zero;
+  }
+
+  /** The time all others are counted from. */
+  get zero(): number {
+    return this.#zero;
   }
 
   /** Milliseconds from the meter's zero. */
@@ -188,6 +201,17 @@ export function busiestMinute(events: readonly { at: number }[]): number {
 /** Wakes printed for one test: enough to see the pattern repeat. */
 const WAKES_PRINTED = 16;
 
+/** What the wakes, and the writes made, from `from` to `to` add up to. */
+function countBetween(meter: AlarmMeter, from: number, to: number) {
+  const within = ({ at }: { at: number }) => at >= from && at < to;
+  const wakes = meter.wakes.filter(within);
+  return {
+    wakes: busiestMinute(wakes),
+    writes: busiestMinute(meter.writes.filter(within)),
+    counted: busiestMinute(countedByCloudflare(wakes))
+  };
+}
+
 /** What was counted, and a line for each of the first wakes, to print. */
 export function describeWakes(title: string, meter: AlarmMeter): string {
   const shortId = (id: string) =>
@@ -232,14 +256,18 @@ export const SUB_AGENT_STARTS: { title: string; starts: number[] }[] = [
   }
 ];
 
-/** What a tree with work running did to its root's alarm. */
-export type TwoMinutes = {
+/** What a tree with work running did to its root's alarm in a minute. */
+export type MinuteCount = {
   /** Wakes in the busiest minute. */
   wakes: number;
   /** Alarm writes in the busiest minute. */
   writes: number;
   /** Wakes that count towards Cloudflare's warning, in the busiest minute. */
   counted: number;
+};
+
+/** What a tree with work running did to its root's alarm. */
+export type TwoMinutes = MinuteCount & {
   /** The distinct distances between one wake's time and the next one's. */
   gaps: number[];
 };
@@ -267,9 +295,7 @@ export async function measureTwoMinutes(
       `  (${starting} alarm writes before that, while the work started)`
   );
   return {
-    wakes: busiestMinute(meter.wakes),
-    writes: busiestMinute(meter.writes),
-    counted: busiestMinute(countedByCloudflare(meter.wakes)),
+    ...countBetween(meter, 0, Infinity),
     gaps: [
       ...new Set(
         meter.wakes
@@ -277,5 +303,39 @@ export async function measureTwoMinutes(
           .map((wake, i) => wake.scheduled - meter.wakes[i].scheduled)
       )
     ]
+  };
+}
+
+/**
+ * Call right after a reset of the root, with the meter following its new
+ * instance: let the tree recover and run on for three minutes, and call
+ * `eachMinute` after each. Prints what was counted, too. The first minute has
+ * the recovery in it; `later` is the busiest minute of the two after it.
+ */
+export async function measureAfterReset(
+  title: string,
+  meter: AlarmMeter,
+  eachMinute: () => Promise<void>
+): Promise<{
+  first: MinuteCount;
+  later: MinuteCount;
+  laterWakes: AlarmWake[];
+}> {
+  meter.reset();
+  for (let minute = 1; minute <= 3; minute++) {
+    await meter.pass(minute * MINUTE_MS - meter.now);
+    await eachMinute();
+  }
+  const first = countBetween(meter, 0, MINUTE_MS);
+  const later = countBetween(meter, MINUTE_MS, Infinity);
+  console.log(
+    `${describeWakes(title, meter)}\n` +
+      `  first minute: ${JSON.stringify(first)}\n` +
+      `  later: ${JSON.stringify(later)}`
+  );
+  return {
+    first,
+    later,
+    laterWakes: meter.wakes.filter(({ at }) => at >= MINUTE_MS)
   };
 }

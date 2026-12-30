@@ -1,7 +1,8 @@
-import { Agent } from "../../index.ts";
+import { Agent, type AgentStaticOptions } from "../../index.ts";
 import { MANAGED_FIBER_TASK } from "../../fiber-runs";
 import type { TaskHandlers, TaskStep } from "../../tasks";
 import { noteFacetDrive } from "../helpers/alarm-meter";
+import { TestAgentToolStubChild } from "./agent-tool-replay";
 
 /** Holds one Task run open, as a long chat turn does, until told to end. */
 abstract class LongRunAgent extends Agent<Cloudflare.Env> {
@@ -55,6 +56,32 @@ abstract class LongRunAgent extends Agent<Cloudflare.Env> {
     if (accepted) throw new Error("The held fiber was not running");
   }
 
+  /**
+   * Await an agent-tool run whose child has stored `chunkBodies` and goes on
+   * running; returns once the child has the run.
+   */
+  async startAgentToolRun(
+    runId: string,
+    chunkBodies: string[] = []
+  ): Promise<void> {
+    const child = await this.agentToolChild(runId);
+    const run = this.runAgentTool(TestAgentToolStubChild, {
+      runId,
+      parentToolCallId: `call-${runId}`,
+      input: { chunkBodies, tailHangs: true }
+    });
+    // A test that resets this object leaves no one to wait for it.
+    run.catch(() => {});
+    while ((await child.inspectAgentToolRun(runId)) === null) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+  }
+
+  /** The child of the agent-tool run `runId`, to make it store or end. */
+  agentToolChild(runId: string) {
+    return this.subAgent(TestAgentToolStubChild, runId);
+  }
+
   endRun(): void {
     this.#end();
   }
@@ -72,10 +99,14 @@ export class LongRunFacet extends LongRunAgent {
 
 export class LongRunRoot extends LongRunAgent {
   /** Set by a test before its object starts; put back afterwards. */
-  static options: { keepAliveIntervalMs?: number } = {};
+  static options: AgentStaticOptions = {};
 
   async startFacetRun(name: string): Promise<void> {
     await (await this.subAgent(LongRunFacet, name)).startRun();
+  }
+
+  async startFacetAgentToolRun(name: string, runId: string): Promise<void> {
+    await (await this.subAgent(LongRunFacet, name)).startAgentToolRun(runId);
   }
 
   async endFacetRun(name: string): Promise<void> {
