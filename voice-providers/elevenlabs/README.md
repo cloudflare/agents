@@ -86,12 +86,12 @@ export class MyAgent extends VoiceAgent<Env> {
 
 ## TTS Options
 
-| Option         | Default                           | Description                                                                                    |
-| -------------- | --------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `apiKey`       | (required)                        | ElevenLabs API key                                                                             |
-| `voiceId`      | `"JBFqnCBsd6RMkjVDRZzb"` (George) | Voice ID. Browse at [elevenlabs.io/app/voice-library](https://elevenlabs.io/app/voice-library) |
-| `modelId`      | `"eleven_flash_v2_5"`             | Model ID. `eleven_flash_v2_5` has the lowest latency.                                          |
-| `outputFormat` | `"mp3_44100_128"`                 | Audio output format.                                                                           |
+| Option         | Default                           | Description                                                                                                                               |
+| -------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiKey`       | (required)                        | ElevenLabs API key                                                                                                                        |
+| `voiceId`      | `"6WwXjDDEMyNmFG95zycZ"` (Eldrin) | Voice ID. Browse at [elevenlabs.io/app/voice-library](https://elevenlabs.io/app/voice-library). The default needs a paid ElevenLabs plan. |
+| `modelId`      | `"eleven_flash_v2_5"`             | Model ID. `eleven_flash_v2_5` has the lowest latency.                                                                                     |
+| `outputFormat` | `"mp3_44100_128"`                 | Audio output format.                                                                                                                      |
 
 ## Without the key
 

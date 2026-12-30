@@ -8,7 +8,7 @@ export interface VoiceChatState {
   voiceId: string;
 }
 
-const DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb";
+const DEFAULT_VOICE_ID = "6WwXjDDEMyNmFG95zycZ";
 
 // Workers can't use wss:// in fetch — use https:// with Upgrade header instead
 const STT_URL =
