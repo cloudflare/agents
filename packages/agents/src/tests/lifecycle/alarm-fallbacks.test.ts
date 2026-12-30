@@ -96,39 +96,51 @@ describe("the alarm while jobs are driven", () => {
     );
   });
 
-  it("is not replaced by a re-arm that began before the pass", async () => {
-    let during = Number.NaN;
-    let letRead!: () => void;
-    const mayRead = new Promise<void>((resolve) => (letRead = resolve));
-    let rearmed: Promise<unknown> | undefined;
-    await withScriptedLifecycle(
-      async ({ meter }) => {
-        // The re-arm goes on only now that the drive's fallback is set.
-        letRead();
-        await rearmed;
-        during = meter.alarmAt!;
-      },
-      async ({ jobs, meter, storage }) => {
-        await jobs.push({ id: "a", fn: "tick", time: Date.now() + 1_000 });
-        meter.skip(1_000);
+  // The platform clears the alarm as it fires: a re-arm that reads it then,
+  // before the drive has set its fallback, finds none.
+  it.each([
+    { found: "the fallback", clearedWhenRead: false },
+    { found: "no alarm", clearedWhenRead: true }
+  ])(
+    "is not replaced by a re-arm that began before the pass and found $found",
+    async ({ clearedWhenRead }) => {
+      let during = Number.NaN;
+      let letRead!: () => void;
+      const mayRead = new Promise<void>((resolve) => (letRead = resolve));
+      let rearmed: Promise<unknown> | undefined;
+      await withScriptedLifecycle(
+        async ({ meter }) => {
+          // The re-arm goes on only now that the drive's fallback is set.
+          letRead();
+          await rearmed;
+          during = meter.alarmAt!;
+        },
+        async ({ jobs, meter, storage }) => {
+          await jobs.push({ id: "a", fn: "tick", time: Date.now() + 1_000 });
+          meter.skip(1_000);
 
-        const getAlarm = storage.getAlarm;
-        const reading = new Promise<void>((resolve) => {
-          storage.getAlarm = async () => {
-            storage.getAlarm = getAlarm;
-            resolve();
-            await mayRead;
-            return getAlarm();
-          };
-        });
-        rearmed = jobs.push({ id: "b", fn: "tick", time: Date.now() + 60_000 });
-        await reading;
-        await meter.fire();
+          const getAlarm = storage.getAlarm;
+          const reading = new Promise<void>((resolve) => {
+            storage.getAlarm = async () => {
+              storage.getAlarm = getAlarm;
+              resolve();
+              await mayRead;
+              return clearedWhenRead ? null : getAlarm();
+            };
+          });
+          rearmed = jobs.push({
+            id: "b",
+            fn: "tick",
+            time: Date.now() + 60_000
+          });
+          await reading;
+          await meter.fire();
 
-        expectAbout(during - meter.wakes[0].at, 5_000);
-      }
-    );
-  });
+          expectAbout(during - meter.wakes[0].at, 5_000);
+        }
+      );
+    }
+  );
 });
 
 describe("the alarm left by a pass that failed", () => {
@@ -190,6 +202,27 @@ describe("the alarm left by a pass that failed", () => {
     );
   });
 
+  it("is the wake of a job onAlarm pushed before it threw", async () => {
+    let push!: () => Promise<unknown>;
+    await withScriptedLifecycle(
+      () => {},
+      async ({ jobs, meter }) => {
+        push = () =>
+          jobs.push({ id: "soon", fn: "tick", time: Date.now() + 2_000 });
+        await jobs.push({ id: "a", fn: "tick", time: Date.now() + 1_000 });
+        await expect(meter.pass(1_000)).rejects.toThrow("onAlarm failed");
+        // Sooner than the 5 s fallback of the drive that had ended.
+        expectAbout(meter.alarmAt! - meter.wakes[0].at, 2_000);
+      },
+      {
+        onAlarm: async () => {
+          await push();
+          throw new Error("onAlarm failed");
+        }
+      }
+    );
+  });
+
   it("is the startup fallback when the pass joined a startup that failed", async () => {
     let starts = 0;
     await withScriptedLifecycle(
@@ -212,6 +245,75 @@ describe("the alarm left by a pass that failed", () => {
         }
       }
     );
+  });
+});
+
+/**
+ * The platform runs one alarm at a time. Only a direct call of `alarm()`
+ * overlaps another, as here, where a drive is still running.
+ */
+describe("the alarm when a second pass overlaps a drive", () => {
+  /**
+   * A job "slow" due in 1 s that moves its own wake a minute out, as a Task
+   * run does when its attempt starts, and then runs until `finish`.
+   */
+  function slowJob(end: () => void) {
+    let finish!: () => void;
+    let onRunning!: () => void;
+    const mayFinish = new Promise<void>((resolve) => (finish = resolve));
+    const running = new Promise<void>((resolve) => (onRunning = resolve));
+    const script: Parameters<typeof withScriptedLifecycle>[0] = async (
+      { jobs },
+      job
+    ) => {
+      if (job.id !== "slow") return;
+      await jobs.reschedule("slow", Date.now() + 60_000);
+      onRunning();
+      await mayFinish;
+      end();
+    };
+    return { script, running, finish };
+  }
+
+  it("is set again after the drive's fallback fired, even if the drive then throws", async () => {
+    const { script, running, finish } = slowJob(() => {
+      throw resetError();
+    });
+    await withScriptedLifecycle(script, async ({ jobs, meter }) => {
+      await jobs.push({ id: "slow", fn: "tick", time: Date.now() + 1_000 });
+      meter.skip(1_000);
+      const drive = expect(meter.fire()).rejects.toThrow("code was updated");
+      await running;
+
+      // The fallback fires. Nothing is due, so this pass only re-arms.
+      meter.skip(5_000);
+      await meter.fire();
+      finish();
+      await drive;
+
+      expect(jobs.ids()).toEqual(["slow"]);
+      expectAbout(meter.alarmAt! - meter.wakes[0].at, 60_000);
+    });
+  });
+
+  it("is left alone by a second drive that ends first", async () => {
+    const { script, running, finish } = slowJob(() => {});
+    await withScriptedLifecycle(script, async ({ jobs, meter }) => {
+      await jobs.push({ id: "slow", fn: "tick", time: Date.now() + 1_000 });
+      await jobs.push({ id: "quick", fn: "tick", time: Date.now() + 3_000 });
+      meter.skip(1_000);
+      const drive = meter.fire();
+      await running;
+
+      meter.skip(2_000);
+      await meter.fire();
+      expect(jobs.ids()).toEqual(["slow"]);
+      // Its own fallback, which the first drive still needs.
+      expectAbout(meter.alarmAt! - meter.wakes[1].at, 5_000);
+
+      finish();
+      await drive;
+    });
   });
 });
 

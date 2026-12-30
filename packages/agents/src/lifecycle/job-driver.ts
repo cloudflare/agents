@@ -154,8 +154,8 @@ export type JobDriverOptions = {
    */
   readonly armFallback: (time: number) => Promise<void>;
   /**
-   * Recompute the physical alarm from queue state. Does nothing while
-   * {@link JobDriver.driveFallbackArmed}.
+   * Recompute the physical alarm from queue state. Leaves an alarm that is
+   * set alone while {@link JobDriver.driveFallbackArmed}.
    */
   readonly rearm: (deferral?: JobDeferral) => Promise<void>;
   /** Whether this pass is a facet's drive called by its root. */
@@ -300,10 +300,12 @@ export class JobDriver {
   }
 
   /**
-   * True while jobs are driven behind a drive fallback. The alarm is left
-   * alone then: no alarm runs before this one ends, so a wake for a job
-   * changed meanwhile could not come sooner, the final re-arm sets it, and
-   * if the drive never gets there the fallback wakes the object.
+   * True while jobs are driven behind a drive fallback. An alarm that is set
+   * is left alone then: no platform alarm runs before this one ends, so a
+   * wake for a job changed meanwhile could not come sooner, the final re-arm
+   * sets it, and if the drive never gets there the fallback wakes the
+   * object. A direct call of `alarm()` can overlap a drive that outlasts its
+   * fallback; the fallback is gone then, and a re-arm sets the alarm again.
    */
   get driveFallbackArmed(): boolean {
     return this.#drivesWithFallback > 0;

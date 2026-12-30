@@ -1487,8 +1487,8 @@ export class Lifecycle<
   /**
    * Re-arm, optionally around a deferral: the held owners' jobs wake no
    * sooner than its end, every other job at its own time. While an alarm
-   * drives jobs behind its fallback this writes nothing: that alarm's final
-   * re-arm reads the queue as it then is.
+   * drives jobs and its fallback is set, this writes nothing: that alarm's
+   * final re-arm reads the queue as it then is.
    */
   async #rearm(
     deferral: JobDeferral | undefined = this.#jobDriver.currentDeferral()
@@ -1514,16 +1514,23 @@ export class Lifecycle<
       return;
     }
 
-    if (this.#jobDriver.driveFallbackArmed) return;
     await this.#serializeAlarmWrite(async () => {
       if (this.#alarmsDisabled) return;
       const alarm = this.#wakeTime(deferral);
       // Each setAlarm() is billed as a row written, and most queue
       // mutations leave the earliest wake where it was.
+      const driving = this.#jobDriver.driveFallbackArmed;
       const current = await this.#ctx.storage.getAlarm();
-      // A drive that began while this waited has set its fallback, which
-      // the write would replace. Checked last, right before the write.
-      if (this.#jobDriver.driveFallbackArmed) return;
+      // A drive's fallback stays. Checked last, right before the write: a
+      // drive that began during the read has just set it, whatever the read
+      // found. For one that was running already, no alarm means its fallback
+      // fired meanwhile, and the queue must not be left without a wake.
+      if (
+        this.#jobDriver.driveFallbackArmed &&
+        (current !== null || !driving)
+      ) {
+        return;
+      }
       if (alarm === null) {
         if (current !== null) await this.#ctx.storage.deleteAlarm();
       } else if (current !== alarm) {
