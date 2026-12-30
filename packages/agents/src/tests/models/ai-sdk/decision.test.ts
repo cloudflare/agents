@@ -387,6 +387,32 @@ describe("decision", () => {
     });
   });
 
+  it("sends bare audio and video media types as audio/* and video/*", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await ai.decision(CLEF_OMNI).doDecide(
+      oneQuestion([
+        {
+          data: { data: "UklGRg==", type: "data" },
+          mediaType: "audio",
+          type: "file"
+        },
+        {
+          data: { data: "AAAAGA==", type: "data" },
+          mediaType: "video",
+          type: "file"
+        }
+      ])
+    );
+
+    expect(binding.calls[0].input.audio).toEqual([
+      { base64: "UklGRg==", content_type: "audio/*" }
+    ]);
+    expect(binding.calls[0].input.videos).toEqual([
+      { base64: "AAAAGA==", content_type: "video/*" }
+    ]);
+  });
+
   it("leaves out media fields the state has nothing for", async () => {
     const binding = fakeBinding(() => jsonResponse(okBody));
     const ai = createAI({ binding: asAi(binding) });

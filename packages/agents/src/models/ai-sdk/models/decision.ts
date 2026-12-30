@@ -3,13 +3,13 @@
  * `@cf/cloudflare/clef-flash`, `@cf/cloudflare/clef-2`,
  * `@cf/cloudflare/clef-omni`) behind the AI SDK's `experimental_decide`.
  *
- * Clef takes `{ model, state, questions, images?, audio?, videos? }` and
- * answers `{ answers, usage }`. Every variant runs on the `@cf/cloudflare/clef`
- * slug's schema, and the body's `model` field (`"clef"`, `"clef-flash"`,
- * `"clef-2"`, `"clef-omni"`) names the one that runs, so the body is built per
- * leg from the leg's own id. Each variant checks its own media limits (how
- * many images, whether it takes audio or video) and answers a 422 naming what
- * is wrong, so this provider does not repeat those limits.
+ * Each variant has its own schema. They share the `state`, `questions` and
+ * `images` fields and answer `{ answers, usage }`; only `clef-omni`'s also has
+ * `audio` and `videos`. The body's `model` field (`"clef"`, `"clef-flash"`,
+ * `"clef-2"`, `"clef-omni"`) must match the slug, so the body is built per leg
+ * from the leg's own id. Each variant checks its own media limits (how many
+ * images, whether it takes audio or video) and answers a 422 naming what is
+ * wrong, so this provider does not repeat those limits.
  *
  * The AI SDK calls a yes/no question `boolean`; Clef calls it `noul` and
  * answers with P(yes) under the same name.
@@ -109,12 +109,12 @@ export function splitState(
       );
     }
     const base64 = toBase64(part.data.data);
-    if (kind === "audio") {
-      audio.push({ base64, content_type: part.mediaType });
-      continue;
-    }
-    if (kind === "video") {
-      videos.push({ base64, content_type: part.mediaType });
+    if (kind === "audio" || kind === "video") {
+      // Clef refuses a bare `audio` or `video` but reads the format from the
+      // bytes when given `audio/*` or `video/*`.
+      const content_type =
+        part.mediaType === kind ? `${kind}/*` : part.mediaType;
+      (kind === "audio" ? audio : videos).push({ base64, content_type });
       continue;
     }
     // A bare `image` or `image/*` names no subtype, so the bytes decide it.
