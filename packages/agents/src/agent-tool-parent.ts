@@ -96,10 +96,6 @@ const AGENT_TOOL_CONNECT_REPLAY_MISSES = 3;
 // An awaited agent-tool run is one run of this Task definition, keyed by the
 // run id. Its attempt follows the child; a reset re-runs it, which re-attaches.
 const AGENT_TOOL_TASK = "__cf_agent_tool";
-// How often a re-attached run asks its child, at most: it starts at 1 s and
-// doubles up to this. It asks, rather than holding the child's tail, so the
-// alarm that runs it is never held open by the child.
-const AGENT_TOOL_REATTACH_POLL_MAX_MS = 5_000;
 // A detached agent-tool run: its attempts follow the child while the parent
 // is up and check on it on the backbone's cadence while it is not.
 const AGENT_TOOL_DETACHED_TASK = "__cf_agent_tool_detached";
@@ -252,6 +248,8 @@ export interface AgentToolParentDeps {
   readonly className: string;
   /** Whether the agent runs as a facet (read once its start knows). */
   isFacet(): boolean;
+  /** The next live wake of the agent's tree after `now` (`live-wake.ts`). */
+  nextLiveWake(now: number): number;
   /** The agent's sub-agents, by class name. */
   readonly children: {
     resolve(agentType: string, name: string): Promise<unknown>;
@@ -1232,10 +1230,15 @@ export class AgentToolParent {
   /**
    * One check of a re-attached run whose child is still running: forward
    * the chunks it stored since the last check, then give up past a
-   * re-attach budget or ask again soon. The budgets keep their meaning:
-   * `agentToolReattachNoProgressTimeoutMs` since the child last stored a
-   * chunk, `agentToolReattachMaxWindowMs` since the first check (the child
-   * is torn down then).
+   * re-attach budget or ask again at the tree's next live wake. All the
+   * parent's re-attached runs are then checked in an alarm run the tree has
+   * anyway; each at a time of its own woke the root on its own (#4046). It
+   * asks, rather than holding the child's tail, so that alarm is never held
+   * open by the child. The budgets keep their meaning, and end a run at
+   * their own time:
+   * `agentToolReattachNoProgressTimeoutMs` since a check last found
+   * something new from the child, `agentToolReattachMaxWindowMs` since the
+   * first check (the child is torn down then).
    */
   private async _pollReattachedAgentToolRun(
     adapter: AgentToolChildAdapter,
@@ -1250,7 +1253,6 @@ export class AgentToolParent {
     const checkpoint = step.checkpoint;
     const firstAt = checkpoint.get<number>("reattachFirstAt") ?? now;
     let progressAt = checkpoint.get<number>("reattachProgressAt") ?? now;
-    const polls = checkpoint.get<number>("reattachPolls") ?? 0;
     // The child's chunks are numbered per stream, and a recovered child
     // turn streams into a new one: the cursor belongs to a stream. Events
     // to clients are numbered on, across streams.
@@ -1369,9 +1371,8 @@ export class AgentToolParent {
     }
     checkpoint.set("reattachFirstAt", firstAt);
     checkpoint.set("reattachProgressAt", progressAt);
-    checkpoint.set("reattachPolls", polls + 1);
     const next = Math.min(
-      now + Math.min(1000 * 2 ** polls, AGENT_TOOL_REATTACH_POLL_MAX_MS),
+      this.host.nextLiveWake(now),
       Number.isFinite(noProgress) ? progressAt + noProgress : Infinity,
       windowed ? firstAt + maxWindow : Infinity
     );

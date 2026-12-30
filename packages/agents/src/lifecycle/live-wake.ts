@@ -58,10 +58,11 @@ export function registerLiveWakePhase(
 }
 
 /**
- * @internal The phase of the grid a capability's live wakes belong on.
- * `services` is the capability's services object. Read it when it is needed
- * and do not keep it: a sub-agent learns who its root is during startup.
+ * @internal The phase of the grid an object's live wakes belong on.
+ * `lifecycle` is its Lifecycle or a capability's services object. Read it
+ * when it is needed and do not keep it: a sub-agent learns who its root is
+ * during startup.
  */
-export function liveWakePhaseOf(services: object): number {
-  return liveWakePhases.get(services)?.() ?? 0;
+export function liveWakePhaseOf(lifecycle: object): number {
+  return liveWakePhases.get(lifecycle)?.() ?? 0;
 }

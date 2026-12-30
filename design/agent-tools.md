@@ -48,7 +48,9 @@ them and broadcasts `agent-tool-event` frames. Cancellation is bridged by
 parent-side cancellation callbacks rather than serializing `AbortSignal` across
 Durable Object RPC. A restarted parent re-attaches to a child that is still
 running: it forwards the chunks the child stored since the last check and asks
-again, backing off up to 5 s. It gives up, marking the run `interrupted`, only
+again at the tree's next live wake, at most 9 s later (`LIVE_WAKE_MS` in
+`lifecycle/live-wake.ts`), so that all its re-attached runs are checked in an
+alarm the tree has anyway (#4046). It gives up, marking the run `interrupted`, only
 past `agentToolReattachNoProgressTimeoutMs` or
 `agentToolReattachMaxWindowMs`.
 

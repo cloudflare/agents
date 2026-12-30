@@ -475,6 +475,7 @@ export class Lifecycle<
     facetWakeForgetters.set(this, (key) => this.#forgetFacetWakes(key));
     instanceListers.set(this, (stored) => this.#instances(stored));
     schemaForgetters.set(this, (id) => this.#schemaVersions.forget(id));
+    registerLiveWakePhase(this, () => this.#liveWakePhase());
     registerFacetWakeArmer(this, (address, time) =>
       this.#holdFacetWake(address, time, 0)
     );
