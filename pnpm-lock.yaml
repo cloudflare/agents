@@ -4554,7 +4554,7 @@ importers:
   packages/hono-agents:
     devDependencies:
       agents:
-        specifier: ^0.38.0
+        specifier: ^0.39.0
         version: link:../agents
       hono:
         specifier: ^4.13.26

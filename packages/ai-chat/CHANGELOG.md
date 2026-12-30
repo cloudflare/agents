@@ -1,5 +1,17 @@
 # @cloudflare/ai-chat
 
+## 0.13.1
+
+### Patch Changes
+
+- [#4158](https://github.com/cloudflare/agents/pull/4158) [`6738063`](https://github.com/cloudflare/agents/commit/6738063b309326e420742b2cb3e1b34e546336aa) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Think's missing-`AI`-binding error, the web fetch and search doc comments, and the Think and ai-chat READMEs now show `bindings.ai({ dev: { remote: true } })`, which model calls need under `cf dev`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md#ai).
+
+- [#4014](https://github.com/cloudflare/agents/pull/4014) [`3bbf23d`](https://github.com/cloudflare/agents/commit/3bbf23dcc48b2fc21a137d6b0c470f97eb06b7f0) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Error messages, doc comments and READMEs now describe bindings in `cloudflare.config.ts` and commands from the `cf` CLI instead of `wrangler.jsonc` and Wrangler. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).
+
+- [#4166](https://github.com/cloudflare/agents/pull/4166) [`095dbbd`](https://github.com/cloudflare/agents/commit/095dbbdce6d1048edaa92d4dd18deb06ec54faf4) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Chats stored by AI SDK v4 keep data that converting them used to drop: the text of a reply that also had reasoning or tool calls, and a message's attachments (`experimental_attachments`) and annotations, which stay on the message as they were. v4 tool calls, files, reasoning and sources inside `parts`, and `data` messages, get their current form, and tool calls made one after another stay separate steps. v4 parts still stored in chats an earlier version converted are read in their current form too, so they no longer make a model call fail. Chats with v4 `data` messages need `ai` 6.0.221 or later, or 7.0.7 or later: `ai` 6.0.0 to 6.0.220 and 7.0.0 to 7.0.6 send the model an empty assistant message for each one. Two things are still dropped: a provider's reasoning signatures and redacted reasoning. Data an earlier version already dropped is not recovered. See [Migrating to AI SDK v6](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-ai-sdk-v6.md).
+
+- [#4127](https://github.com/cloudflare/agents/pull/4127) [`aece699`](https://github.com/cloudflare/agents/commit/aece699281f555975cdd4f597c61a6f8c16b99e9) Thanks [@github-actions](https://github.com/apps/github-actions)! - Run `sanitizeMessageForPersistence()` on incoming user messages (chat requests and `saveMessages()`) before they are stored, as it did before 0.12.4.
+
 ## 0.13.0
 
 This release adds a `tracing` property that sends each turn's `invoke_agent` span through the `otlp` binding, recording content by default. Pass the same object to `wrapAISDK` in `onChatMessage` and the call's model and tool spans join the turn.

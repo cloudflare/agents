@@ -1,5 +1,19 @@
 # @cloudflare/think
 
+## 0.26.2
+
+### Patch Changes
+
+- [#4158](https://github.com/cloudflare/agents/pull/4158) [`6738063`](https://github.com/cloudflare/agents/commit/6738063b309326e420742b2cb3e1b34e546336aa) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Think's missing-`AI`-binding error, the web fetch and search doc comments, and the Think and ai-chat READMEs now show `bindings.ai({ dev: { remote: true } })`, which model calls need under `cf dev`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md#ai).
+
+- [#4014](https://github.com/cloudflare/agents/pull/4014) [`3bbf23d`](https://github.com/cloudflare/agents/commit/3bbf23dcc48b2fc21a137d6b0c470f97eb06b7f0) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Error messages, doc comments and READMEs now describe bindings in `cloudflare.config.ts` and commands from the `cf` CLI instead of `wrangler.jsonc` and Wrangler. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).
+
+- [#4173](https://github.com/cloudflare/agents/pull/4173) [`4162b74`](https://github.com/cloudflare/agents/commit/4162b7442e3f8e3251cae35189fe68b4da4b588c) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think's `fetch_url` body, action output previews, the browser tools' truncated results and console log lines, compaction summary prompts and `web_search` descriptions no longer cut inside a surrogate pair, so the text sent to the model stays well-formed. See [Think tools](https://github.com/cloudflare/agents/blob/main/docs/think/tools.md).
+
+- [#4191](https://github.com/cloudflare/agents/pull/4191) [`81fe69a`](https://github.com/cloudflare/agents/commit/81fe69a6a00540ef68f47e3cf9470311806fd646) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Support `@cloudflare/computer` 0.11 beside 0.10: the peer range is now `^0.10.0 || ^0.11.0`. Workspace files carry over when an app moves from 0.10 to 0.11, but a `CodemodeBackend` run with `onInterrupt: "replay"` or `"restart"` that the deploy interrupts fails instead of resuming. That includes a run waiting for an answer: `runtime.pending()` still lists it and `runtime.respond()` accepts the answer, but the run then fails and the approved call does not run, so answer or end waiting runs before you deploy. See [Resume runs after a restart](https://developers.cloudflare.com/agents/tools/filesystem/#resume-runs-after-a-restart).
+
+- [#4132](https://github.com/cloudflare/agents/pull/4132) [`cf75e89`](https://github.com/cloudflare/agents/commit/cf75e8955e73360491aab183146b97cc9696fa0f) Thanks [@github-actions](https://github.com/apps/github-actions)! - Think: `onChatResponse` now receives the stored partial reply (with its id) when a turn is stopped, instead of an empty message.
+
 ## 0.26.1
 
 This release fixes what people see when a model call fails or stalls. If you override `onChatError` to hide provider errors, connected tabs now get your text when a call fails for good. A messenger in `conversation: "self"` mode now posts the recovered answer, not `emptyResponseText`, after a stalled call is retried. See [`onChatError`](https://github.com/cloudflare/agents/blob/main/docs/think/lifecycle-hooks.md#onchaterror).
