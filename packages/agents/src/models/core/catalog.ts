@@ -283,6 +283,8 @@ export type CloudflareRerankingModelId =
 export type CloudflareDecisionModelId =
   | "@cf/cloudflare/clef"
   | "@cf/cloudflare/clef-flash"
+  | "@cf/cloudflare/clef-2"
+  | "@cf/cloudflare/clef-omni"
   | (`@cf/${string}` & {});
 
 /** `true` when `Id` is in the literal (autocompleted) arm of `T`. */
@@ -298,7 +300,20 @@ type Suggests<T, Id extends string> =
  * @internal
  */
 export type CatalogAutocompleteCheck<
-  T extends [true, true, true, true, true, true, true, true, true, true] = [
+  T extends [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ] = [
     Suggests<WorkersAIModelId, "@cf/deepseek-ai/deepseek-v4.1-flash-1017">,
     Suggests<WorkersAIModelId, "@cf/qwen/qwen3.8-27b">,
     Suggests<CloudflareEmbeddingModelId, "@cf/baai/bge-base-en-v1.5">,
@@ -311,6 +326,8 @@ export type CatalogAutocompleteCheck<
       "@cf/openai/whisper-large-v3-turbo"
     >,
     Suggests<CloudflareRerankingModelId, "@cf/baai/bge-reranker-base">,
-    Suggests<CloudflareDecisionModelId, "@cf/cloudflare/clef">
+    Suggests<CloudflareDecisionModelId, "@cf/cloudflare/clef">,
+    Suggests<CloudflareDecisionModelId, "@cf/cloudflare/clef-2">,
+    Suggests<CloudflareDecisionModelId, "@cf/cloudflare/clef-omni">
   ]
 > = T;

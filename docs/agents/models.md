@@ -391,7 +391,8 @@ it takes `language`; the whisper-only ones come back in `warnings`.
 ### Decisions with Clef
 
 `ai.decision` (alias `ai.decisionModel`) answers typed questions about one
-shared state with Clef (`@cf/cloudflare/clef` or `@cf/cloudflare/clef-flash`),
+shared state with Clef (`@cf/cloudflare/clef`, `@cf/cloudflare/clef-flash`,
+`@cf/cloudflare/clef-2` or `@cf/cloudflare/clef-omni`),
 through the AI SDK's `experimental_decide`. It is experimental, as that API
 is, and may change in a minor release:
 
@@ -428,10 +429,14 @@ versions.
 Clef answers `boolean`, `choice` and `score` questions, and needs
 `instructions` on every one: the AI SDK allows a question without them, but
 here it throws before any request. The state is text, JSON, or a list of parts:
-text and JSON parts become Clef's `state`, and up to four PNG, JPEG or WebP
-images go beside it. The AI SDK fetches an image given by URL first; from
-`ai@7.0.172` it does so only when you pass `experimental_download`. A part Clef
-cannot read throws before any request, rather than being dropped. Each answer's `confidence` (and, for a score, its `legend`) is in
+text and JSON parts become Clef's `state`, and PNG, JPEG or WebP images,
+audio and video go beside it. All four variants take images, Clef 2 up to 32;
+only Clef Omni takes audio and video. The model checks its own limits and
+rejects a request over them, naming the limit, so a fallback leg that takes
+more can still answer. Media goes inline: the AI SDK fetches a file given by
+URL first; from `ai@7.0.172` it does so only when you pass
+`experimental_download`. A part no Clef variant can read, such as a PDF,
+throws before any request, rather than being dropped. Each answer's `confidence` (and, for a score, its `legend`) is in
 `providerMetadata.cloudflare.answers`. `maxOutputTokens` and `reasoning` come
 back in `warnings`.
 

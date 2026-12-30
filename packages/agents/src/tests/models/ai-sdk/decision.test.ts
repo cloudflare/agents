@@ -8,6 +8,8 @@ import { asAi, fakeBinding, jsonResponse } from "./helpers";
 
 const CLEF = "@cf/cloudflare/clef";
 const CLEF_FLASH = "@cf/cloudflare/clef-flash";
+const CLEF_2 = "@cf/cloudflare/clef-2";
+const CLEF_OMNI = "@cf/cloudflare/clef-omni";
 
 /** A Clef answer to the three questions below, as the live model shapes it. */
 const clefBody = {
@@ -149,13 +151,17 @@ describe("decision", () => {
     expect(result.answers.ok).toEqual({ probability: 0.5, type: "boolean" });
   });
 
-  it("selects clef-flash from the model id", async () => {
+  it.each([
+    CLEF_FLASH,
+    "@cf/cloudflare/clef-2",
+    "@cf/cloudflare/clef-omni"
+  ] as const)("selects the variant from model id %s", async (modelId) => {
     const binding = fakeBinding(() => jsonResponse(okBody));
     const ai = createAI({ binding: asAi(binding) });
-    await decide({ model: ai.decisionModel(CLEF_FLASH), ...oneQuestion("s") });
+    await decide({ model: ai.decisionModel(modelId), ...oneQuestion("s") });
 
-    expect(binding.calls[0].model).toBe(CLEF_FLASH);
-    expect(binding.calls[0].input.model).toBe("clef-flash");
+    expect(binding.calls[0].model).toBe(modelId);
+    expect(binding.calls[0].input.model).toBe(modelId.split("/").at(-1));
   });
 
   it("passes boolean criteria through", async () => {
@@ -289,12 +295,6 @@ describe("decision", () => {
   it("refuses state it cannot read before any call", async () => {
     const binding = fakeBinding(() => jsonResponse(okBody));
     const ai = createAI({ binding: asAi(binding) });
-    const image = {
-      data: { data: "iVBORw0KGgo=", type: "data" as const },
-      mediaType: "image/png",
-      type: "file" as const
-    };
-
     await expect(
       ai.decision(CLEF).doDecide(
         oneQuestion([
@@ -329,9 +329,140 @@ describe("decision", () => {
       )
     ).rejects.toThrow(/image\/gif/);
     await expect(
-      ai.decision(CLEF).doDecide(oneQuestion([1, 2, 3, 4, 5].map(() => image)))
-    ).rejects.toThrow(/at most 4 images/);
+      ai.decision(CLEF).doDecide(
+        oneQuestion([
+          {
+            data: { type: "url", url: new URL("https://example.com/a.mp4") },
+            mediaType: "video/mp4",
+            type: "file"
+          }
+        ])
+      )
+    ).rejects.toThrow(/inline/);
     expect(binding.calls).toHaveLength(0);
+  });
+
+  // Each variant checks its own image count, so this provider sends them all.
+  it("sends more than four images", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await ai.decision(CLEF_2).doDecide(
+      oneQuestion(
+        Array.from({ length: 10 }, () => ({
+          data: { data: "iVBORw0KGgo=", type: "data" as const },
+          mediaType: "image/png",
+          type: "file" as const
+        }))
+      )
+    );
+
+    expect(binding.calls[0].input.images).toHaveLength(10);
+  });
+
+  it("sends audio and video in their own fields", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await ai.decision(CLEF_OMNI).doDecide(
+      oneQuestion([
+        { text: "Does the caller sound upset?", type: "text" },
+        {
+          data: { data: "UklGRg==", type: "data" },
+          mediaType: "audio/wav",
+          type: "file"
+        },
+        {
+          data: { data: new Uint8Array([0, 0, 0, 0x18]), type: "data" },
+          mediaType: "video/mp4",
+          type: "file"
+        }
+      ])
+    );
+
+    expect(binding.calls[0].input).toEqual({
+      audio: [{ base64: "UklGRg==", content_type: "audio/wav" }],
+      model: "clef-omni",
+      questions: { ok: { instructions: "Is it ok?", type: "noul" } },
+      state: "Does the caller sound upset?",
+      videos: [{ base64: "AAAAGA==", content_type: "video/mp4" }]
+    });
+  });
+
+  it("sends bare audio and video media types as audio/* and video/*", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await ai.decision(CLEF_OMNI).doDecide(
+      oneQuestion([
+        {
+          data: { data: "UklGRg==", type: "data" },
+          mediaType: "audio",
+          type: "file"
+        },
+        {
+          data: { data: "AAAAGA==", type: "data" },
+          mediaType: "video",
+          type: "file"
+        }
+      ])
+    );
+
+    expect(binding.calls[0].input.audio).toEqual([
+      { base64: "UklGRg==", content_type: "audio/*" }
+    ]);
+    expect(binding.calls[0].input.videos).toEqual([
+      { base64: "AAAAGA==", content_type: "video/*" }
+    ]);
+  });
+
+  it("leaves out media fields the state has nothing for", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await ai
+      .decision(CLEF_OMNI)
+      .doDecide(oneQuestion([{ text: "s", type: "text" }]));
+
+    expect(binding.calls[0].input).not.toHaveProperty("images");
+    expect(binding.calls[0].input).not.toHaveProperty("audio");
+    expect(binding.calls[0].input).not.toHaveProperty("videos");
+  });
+
+  // A variant refuses media over its limits with a 422; the next leg may take
+  // them, so it gets the same media.
+  it("falls back with the same media when a leg refuses it", async () => {
+    const binding = fakeBinding((call) =>
+      call.model === CLEF_OMNI
+        ? jsonResponse(
+            {
+              errors: [
+                { code: 5006, message: "request exceeds the image count limit" }
+              ],
+              success: false
+            },
+            { status: 422 }
+          )
+        : jsonResponse({ ...okBody, model: "clef-2" })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const images = Array.from({ length: 10 }, () => ({
+      data: { data: "iVBORw0KGgo=", type: "data" as const },
+      mediaType: "image/png",
+      type: "file" as const
+    }));
+    const result = await ai
+      .decision(CLEF_OMNI, { fallback: [CLEF_2] })
+      .doDecide(oneQuestion(images));
+
+    expect(binding.calls.map((call) => call.model)).toEqual([
+      CLEF_OMNI,
+      CLEF_2
+    ]);
+    expect(binding.calls[1].input.images).toEqual(
+      binding.calls[0].input.images
+    );
+    expect(binding.calls[1].input.images).toHaveLength(10);
+    expect(result.response?.modelId).toBe(CLEF_2);
+    expect(result.answers).toEqual({
+      ok: { probability: 0.5, type: "boolean" }
+    });
   });
 
   it("warns about call options Clef does not take", async () => {
