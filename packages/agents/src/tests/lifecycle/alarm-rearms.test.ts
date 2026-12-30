@@ -28,13 +28,11 @@ describe("one warm alarm pass", () => {
         rescheduleAt: nextLiveWake(phase, Date.now())
       }),
       async ({ jobs, meter, phase }) => {
-        await jobs.push({
-          id: "live",
-          fn: "tick",
-          time: nextLiveWake(phase, Date.now())
-        });
+        // Far enough ahead that setting up for it does not pass it.
+        const time = nextLiveWake(phase, Date.now() + 1_000);
+        await jobs.push({ id: "live", fn: "tick", time });
         meter.reset();
-        await meter.pass(9_000);
+        await meter.pass(time - Date.now());
         console.log(describeWakes("live wake", meter));
 
         expect(meter.wakes).toHaveLength(1);

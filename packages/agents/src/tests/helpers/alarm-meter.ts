@@ -210,6 +210,13 @@ export function describeWakes(title: string, meter: AlarmMeter): string {
   ].join("\n");
 }
 
+/**
+ * How long work runs before it is counted: more than one live wake. A live
+ * wake that comes due while the last of it starts is run late, by a re-arm
+ * for that moment, and is no measure of the wakes that follow.
+ */
+const SETTLE_MS = 10_000;
+
 /** When each sub-agent starts, in milliseconds after the root's own work. */
 export const SUB_AGENT_STARTS: { title: string; starts: number[] }[] = [
   { title: "no sub-agents", starts: [] },
@@ -252,6 +259,7 @@ export async function measureTwoMinutes(
     await startSubAgent(index);
   }
   const starting = meter.writes.length;
+  await meter.pass(SETTLE_MS);
   meter.reset();
   await meter.pass(2 * MINUTE_MS);
   console.log(

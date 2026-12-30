@@ -6,7 +6,7 @@ import {
   LIVE_WAKE_MS,
   liveWakePhase
 } from "../../lifecycle/live-wake";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
 
 const checkpointRows = (storage: DurableObjectStorage, runId: string) =>
@@ -410,11 +410,15 @@ describe("Tasks wake while an attempt runs past its dispatch", () => {
       async (instance: TaskHarnessObject, state) => {
         expect(instance.rememberingSeen).toHaveLength(1);
         expect((await instance.tasks.get("long"))?.status).toBe("running");
-        const alarm = await state.storage.getAlarm();
-        expect(alarm).not.toBeNull();
-        expect(alarm!).toBeLessThanOrEqual(Date.now() + LIVE_WAKE_MS);
-        // On the grid, so no more than one alarm an interval (#4046).
-        expect(isLiveWake(phase, alarm!)).toBe(true);
+        // Again if a live wake is running just now: it moves the alarm on.
+        await vi.waitFor(async () => {
+          const alarm = await state.storage.getAlarm();
+          expect(alarm).not.toBeNull();
+          expect(alarm!).toBeGreaterThan(Date.now());
+          expect(alarm!).toBeLessThanOrEqual(Date.now() + LIVE_WAKE_MS);
+          // On the grid, so no more than one alarm an interval (#4046).
+          expect(isLiveWake(phase, alarm!)).toBe(true);
+        });
       }
     );
     // The next wake finds the attempt alive and comes back as soon.

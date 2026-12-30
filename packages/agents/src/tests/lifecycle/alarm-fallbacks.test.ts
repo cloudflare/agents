@@ -27,6 +27,11 @@ function memoryLimitError(): Error {
   );
 }
 
+/** A live wake far enough ahead that setting up for it does not pass it. */
+function comfortablyAheadLiveWake(phase: number): number {
+  return nextLiveWake(phase, Date.now() + 1_000);
+}
+
 /** Real milliseconds a pass may take between two reads of the clock. */
 const SLACK_MS = 200;
 
@@ -58,7 +63,7 @@ describe("the alarm while jobs are driven", () => {
         during.push(meter.alarmAt!);
       },
       async ({ jobs, meter, phase }) => {
-        const live = nextLiveWake(phase, Date.now());
+        const live = comfortablyAheadLiveWake(phase);
         await jobs.push({ id: "plain", fn: "tick", time: live - 1 });
         await jobs.push({ id: "live", fn: "tick", time: live });
         meter.skip(live - Date.now());
@@ -81,7 +86,7 @@ describe("the alarm while jobs are driven", () => {
         during = meter.alarmAt!;
       },
       async ({ jobs, meter, phase }) => {
-        const live = nextLiveWake(phase, Date.now());
+        const live = comfortablyAheadLiveWake(phase);
         await jobs.push({ id: "live", fn: "tick", time: live });
         // The next live wake is 2 s away by then.
         meter.skip(live + 7_000 - Date.now());
