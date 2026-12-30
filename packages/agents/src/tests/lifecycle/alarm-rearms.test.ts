@@ -157,15 +157,27 @@ describe("a Task run that stays running for two minutes", () => {
   );
 });
 
+type HeldFiber = {
+  root: LongRunRoot;
+  meter: AlarmMeter;
+  storage: DurableObjectStorage;
+  phase: number;
+};
+
+/** For each Task run with a wake, whether the wake is a live wake. */
+function taskWakesOnGrid({ storage, phase }: HeldFiber): boolean[] {
+  return storage.sql
+    .exec<{ time: number }>(
+      "SELECT time FROM cf_agents_jobs WHERE id LIKE 'task:%'"
+    )
+    .toArray()
+    .map(({ time }) => isLiveWake(phase, time));
+}
+
 /** Start a fiber on a root of its own, and give it back with its meter. */
 async function withHeldFiber(
   options: { keepAliveIntervalMs?: number },
-  test: (held: {
-    root: LongRunRoot;
-    meter: AlarmMeter;
-    storage: DurableObjectStorage;
-    phase: number;
-  }) => Promise<void>
+  test: (held: HeldFiber) => Promise<void>
 ): Promise<void> {
   LongRunRoot.options = options;
   const name = crypto.randomUUID();
@@ -204,33 +216,37 @@ describe("a fiber that stays running for two minutes", () => {
   ])(
     "wakes its object at most $most times a minute with keepAliveIntervalMs $keepAliveIntervalMs",
     async ({ keepAliveIntervalMs, most }) => {
-      await withHeldFiber({ keepAliveIntervalMs }, async ({ meter }) => {
-        const { wakes, gaps } = await measureTwoMinutes(
+      await withHeldFiber({ keepAliveIntervalMs }, async (held) => {
+        // Set at its start: the claim's end, off the grid, for a short one.
+        expect(taskWakesOnGrid(held)).toEqual([keepAliveIntervalMs > 9_000]);
+        const { meter } = held;
+        const { wakes } = await measureTwoMinutes(
           `fiber, keepAliveIntervalMs ${keepAliveIntervalMs}`,
           meter,
           [],
           async () => {}
         );
         expect(wakes).toBeLessThanOrEqual(most);
-        // Never later than its claim, or than a live wake.
+        // No pass sets the alarm past the claim, or past the next live wake.
         const longest = Math.min(keepAliveIntervalMs, 9_000);
-        expect(Math.max(...gaps)).toBeLessThan(longest + 200);
+        const ahead = meter.wakes.map(({ writes }) => {
+          const { at, to } = writes.at(-1)!;
+          return to! - at;
+        });
+        expect(Math.max(...ahead)).toBeLessThanOrEqual(longest);
       });
     }
   );
 
   it("keeps its wake on the grid whenever in its claim it is joined", async () => {
-    await withHeldFiber({}, async ({ root, meter, storage, phase }) => {
+    await withHeldFiber({}, async (held) => {
+      const { root, meter } = held;
       const wakes = new Set<boolean>();
       // At each second of four claims, joining it sets the wake anew.
       for (let second = 0; second < 120; second++) {
         await meter.pass(1_000);
         await root.rejoinHeldFiber();
-        for (const { time } of storage.sql.exec<{ time: number }>(
-          "SELECT time FROM cf_agents_jobs WHERE id LIKE 'task:%'"
-        )) {
-          wakes.add(isLiveWake(phase, time));
-        }
+        for (const onGrid of taskWakesOnGrid(held)) wakes.add(onGrid);
       }
       expect([...wakes]).toEqual([true]);
     });
