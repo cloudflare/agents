@@ -2,6 +2,32 @@
 
 ## 0.39.0
 
+This release is about fixes and tidying up. Workers AI replies no longer get cut off in `agents/models/pi-ai`, voice transcription stops losing what people say, and Pi 1.12 works. It also removes some old import paths. If you import `agents/schedule`, `agents/experimental/webmcp` or one of the `agents/ai-*` paths, or you use `@modelcontextprotocol/sdk`, read the upgrade notes before you upgrade.
+
+### Highlights
+
+- **Longer Workers AI replies:** through `agents/models/pi-ai` and the Pi harness, replies from Llama, Mistral, gpt-oss, Granite and Qwen 2.5 models no longer stop at 256 tokens when you set no `maxTokens`. See [Output limit](https://github.com/cloudflare/agents/blob/main/docs/agents/models-pi-ai.md#output-limit).
+- **Clef 2 and Clef Omni:** `ai.decision()` suggests both ids, and you can send more than four images. Clef Omni also takes audio and video. See [Decisions with Clef](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#decisions-with-clef).
+- **Turn off thinking on dynamic routes:** if every target of an AI Gateway dynamic route is Workers AI, opt in with `ai("dynamic/<route>", { workersAI: true })` to use Workers AI request settings. See [Dynamic routes](https://github.com/cloudflare/agents/blob/main/docs/agents/models.md#dynamic-routes).
+- **Voice keeps every sentence:** `WorkersAINova3STT` no longer loses an utterance, or merges it into the next one, when Deepgram never marks it as final. See [Voice providers](https://github.com/cloudflare/agents/blob/main/docs/agents/voice.md#providers).
+- **Chat fixes:** with Think, stopping a turn now hands `onChatResponse` the partial reply that was stored, not an empty message. When a provider sends different metadata with every chunk, the message is no longer copied for each one. Long tool output is no longer cut in the middle of an emoji.
+- **Keep your v4 chats whole:** with `@cloudflare/ai-chat` 0.13.1, converting chats stored by AI SDK v4 no longer drops reply text, attachments or annotations. See [Coming from AI SDK v4](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-ai-sdk-v6.md#coming-from-ai-sdk-v4).
+- **Pi 1.12:** works beside Pi 1.11, so you can upgrade Pi when you like. See [Install the Pi packages](https://github.com/cloudflare/agents/blob/main/docs/agents/harnesses/pi.md#install-the-pi-packages).
+- **MCP sign-in links:** when several requests need the user to authorize at once, every one of them now gets the link.
+- **`capnweb` 0.13:** if your app installs it, you no longer bundle a second copy for `agents`. See [Transport](https://github.com/cloudflare/agents/blob/main/docs/agents/client-sdk.md#transport).
+
+### Upgrading
+
+If you use Think or AI Chat, upgrade `@cloudflare/think` to 0.26.2 and `@cloudflare/ai-chat` to 0.13.1 too. Neither requires `agents` 0.39.0, but upgrade them together to get all the chat fixes.
+
+1. **Change `agents/schedule` to `agents/schedules/parser`** (note the plural). Apps made from `agents-starter` import it in `src/server.ts`. `getSchedulePrompt` and `scheduleSchema` keep their names. Rename `unstable_getSchedulePrompt` to `getSchedulePrompt`, `unstable_scheduleSchema` to `scheduleSchema`, and the type `Schedule` to `ParsedSchedule`. The `Schedule` type from `agents` and `agents/schedules` is a different type, so leave those imports alone. See [Parse schedules from natural language](https://developers.cloudflare.com/agents/runtime/capabilities/scheduler/#parse-schedules-from-natural-language).
+2. **Import chat from `@cloudflare/ai-chat`.** Install it, then replace `agents/ai-chat-agent` with `@cloudflare/ai-chat`, `agents/ai-react` with `@cloudflare/ai-chat/react`, `agents/ai-types` with `@cloudflare/ai-chat/types`, and `agents/ai-chat-v5-migration` with `@cloudflare/ai-chat/ai-chat-v5-migration`. The old paths have only thrown an error since 0.3.2.
+3. **Replace `agents/experimental/webmcp`.** `registerWebMcp()` is gone. Register your tools in the page with `document.modelContext.registerTool()`, as the [WebMCP React example](https://github.com/cloudflare/agents/tree/main/examples/webmcp-react) does. Nothing in the SDK copies an MCP server's tools into the page for now.
+4. **Move `@modelcontextprotocol/sdk` to 1.32.3** if you install it. The peer dependency is exact. If you use `WorkerTransport` with an `eventStore`, a `Last-Event-ID` issued before the upgrade now gets a 400. Those clients can't replay missed events and need to open a new stream.
+5. **Expect an error if you close a browser while it is starting.** `Browser.close()` now ends a launch that is still in progress, so a `resolve()` or `connect()` waiting on it rejects instead of returning the browser. Call again to start a new one. See [Live View and closing](https://github.com/cloudflare/agents/blob/main/docs/agents/browse-the-web.md#live-view-and-closing).
+6. **Check your `sanitizeMessageForPersistence()` override** if you have one on `AIChatAgent`. It runs on incoming user messages again, as it did before 0.12.4, so make sure it handles them.
+7. **Pin `just-bash` to 3.6.4 if Bash skill scripts fail with exit code 126.** This release fixes the common case on 3.6.5. A script still fails there if it runs a command through `bash`, `sh`, `xargs`, `find -exec`, `timeout` or `env` and that command writes a path such as `/workspace/...` to stderr. See [Execution](https://developers.cloudflare.com/agents/skills/execution/).
+
 ### Minor Changes
 
 - [#4170](https://github.com/cloudflare/agents/pull/4170) [`48f9720`](https://github.com/cloudflare/agents/commit/48f972074b87eb24fbddbe72b8e34e6fa494a4fe) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Breaking: remove `agents/schedule`, deprecated since 0.22.0; import from `agents/schedules/parser` instead (note the plural), where `getSchedulePrompt` and `scheduleSchema` keep their names, `unstable_getSchedulePrompt` is `getSchedulePrompt`, `unstable_scheduleSchema` is `scheduleSchema`, and the type `Schedule` is `ParsedSchedule` (the `Schedule` type in `agents` and `agents/schedules` is a different one). See [Parse schedules from natural language](https://developers.cloudflare.com/agents/runtime/capabilities/scheduler/#parse-schedules-from-natural-language).

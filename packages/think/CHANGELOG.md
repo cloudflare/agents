@@ -2,6 +2,17 @@
 
 ## 0.26.2
 
+This release lets you use Think with `@cloudflare/computer` 0.11, and stops long tool output being cut in the middle of an emoji. With `agents` 0.39.0, stopping a turn also hands `onChatResponse` the partial reply that was stored, not an empty message.
+
+### Upgrading
+
+Computer 0.10 still works, so the second step is only for when you move to 0.11.
+
+1. **Update `agents` to 0.39.0** for the stopped-turn fix. Think 0.26.2 still accepts `agents` 0.38, but read the [`agents` 0.39.0 upgrade notes](https://github.com/cloudflare/agents/blob/main/packages/agents/CHANGELOG.md#0390) first: it removes some import paths.
+2. **Before you move to Computer 0.11, finish your resumable runs.** This applies if you run `CodemodeBackend` with `onInterrupt: "replay"` or `"restart"`. A run that the deploy interrupts fails instead of resuming. So does a run waiting for an answer: `runtime.pending()` still lists it and `runtime.respond()` accepts the answer, but the approved call never runs. Answer or end those runs before you deploy. Rolling back fails them too. Your Workspace files carry over. See [Resume runs after a restart](https://developers.cloudflare.com/agents/tools/filesystem/#resume-runs-after-a-restart).
+
+Computer 0.11 also needs `just-bash` 3.6 or later if you install it. If your Bash skill scripts fail with exit code 126 on 3.6.5, pin 3.6.4.
+
 ### Patch Changes
 
 - [#4158](https://github.com/cloudflare/agents/pull/4158) [`6738063`](https://github.com/cloudflare/agents/commit/6738063b309326e420742b2cb3e1b34e546336aa) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Think's missing-`AI`-binding error, the web fetch and search doc comments, and the Think and ai-chat READMEs now show `bindings.ai({ dev: { remote: true } })`, which model calls need under `cf dev`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md#ai).

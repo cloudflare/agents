@@ -2,6 +2,13 @@
 
 ## 0.13.1
 
+This release keeps your old chats whole. When `AIChatAgent` converts chats stored by AI SDK v4, it no longer drops the text of a reply that also had reasoning or tool calls, or a message's attachments and annotations. Old tool calls, files and `data` messages no longer make a model call fail. Data an earlier version already dropped can't be recovered. See [Coming from AI SDK v4](https://github.com/cloudflare/agents/blob/main/docs/agents/migration-to-ai-sdk-v6.md#coming-from-ai-sdk-v4).
+
+### Upgrading
+
+1. **If your v4 chats have `data` messages, use `ai` 6.0.221 or later, or 7.0.7 or later.** Earlier 6.x and 7.x versions send the model an empty assistant message for each one.
+2. **Update `agents` to 0.39.0** for the other fix: `sanitizeMessageForPersistence()` runs on incoming user messages again, as it did before 0.12.4. If you override it, make sure it handles them. Read the [`agents` 0.39.0 upgrade notes](https://github.com/cloudflare/agents/blob/main/packages/agents/CHANGELOG.md#0390) first: it removes some import paths.
+
 ### Patch Changes
 
 - [#4158](https://github.com/cloudflare/agents/pull/4158) [`6738063`](https://github.com/cloudflare/agents/commit/6738063b309326e420742b2cb3e1b34e546336aa) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Think's missing-`AI`-binding error, the web fetch and search doc comments, and the Think and ai-chat READMEs now show `bindings.ai({ dev: { remote: true } })`, which model calls need under `cf dev`. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md#ai).

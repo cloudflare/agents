@@ -2,6 +2,13 @@
 
 ## 0.5.12
 
+This release stops code mode from flooding the model or failing in surprising ways. Large results and logs from the code tools are now cut to about 6,000 tokens, and code with a syntax error comes back as an error you can read instead of a rejected promise.
+
+### Upgrading
+
+1. **Check `result.error` when you call an executor yourself.** `DynamicWorkerExecutor.execute()` no longer rejects on a syntax error. It resolves with `{ result: undefined, error }`, so a `catch` around it won't see it. The same goes for code that throws a value that can't be turned into a string, in `DynamicWorkerExecutor` and `IframeSandboxExecutor`.
+2. **Expect shorter output from `createCodeTool`** and its browser and TanStack AI variants. `result` and `logs` share a limit of 24,000 characters, and cut content is marked `--- TRUNCATED ---`. If your app reads the full result from the tool call, have the code return less, such as a summary or the key of something it saved with one of your tools. See [Codemode](https://github.com/cloudflare/agents/blob/main/docs/codemode/index.md).
+
 ### Patch Changes
 
 - [#4014](https://github.com/cloudflare/agents/pull/4014) [`3bbf23d`](https://github.com/cloudflare/agents/commit/3bbf23dcc48b2fc21a137d6b0c470f97eb06b7f0) Thanks [@ben-reitz](https://github.com/ben-reitz)! - Error messages, doc comments and READMEs now describe bindings in `cloudflare.config.ts` and commands from the `cf` CLI instead of `wrangler.jsonc` and Wrangler. See [Configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md).
