@@ -139,7 +139,7 @@ export function Usage() {
                     S 551,258 593,301 
                     S 636,430 678,516 
                     L 678,516 Z"
-                fill="white"
+                className="fill-white"
                 stroke="currentColor"
                 strokeDasharray="2731"
                 strokeDashoffset="2731"
@@ -169,7 +169,7 @@ export function Usage() {
                   initial={{ scale: 0 }}
                   r="5"
                   cy="310"
-                  fill="white"
+                  className="fill-white"
                   transition={{
                     delay: 0.7
                   }}
@@ -179,7 +179,7 @@ export function Usage() {
                   initial={{ scale: 0 }}
                   r="5"
                   cy="516"
-                  fill="white"
+                  className="fill-white"
                   transition={{
                     delay: 0.7
                   }}

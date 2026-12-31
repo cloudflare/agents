@@ -420,7 +420,7 @@ function _ExternalRequests() {
             cx="100"
             cy="90"
             r="15"
-            fill="white"
+            className="fill-white"
             vectorEffect="non-scaling-stroke"
           />
           <g transform="translate(-11.5 -12)">
@@ -442,7 +442,7 @@ function _ExternalRequests() {
           cx="135"
           cy="90"
           r="3"
-          fill="white"
+          className="fill-white"
           vectorEffect="non-scaling-stroke"
           style={{ opacity: 0 }}
         />
@@ -451,7 +451,7 @@ function _ExternalRequests() {
             cx="135"
             cy="90"
             r="15"
-            fill="white"
+            className="fill-white"
             vectorEffect="non-scaling-stroke"
           />
           <g transform="translate(-11.5 -12)">
