@@ -842,6 +842,116 @@ describe("Client tools continuation", () => {
     }
   });
 
+  it("keeps the answering tab waiting while a sibling call of the step still awaits approval (#4198)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+
+    try {
+      const agentStub = await getAgentByName(env.TestChatAgent, room);
+      await agentStub.persistMessages([
+        {
+          id: "msg-two-approvals",
+          role: "user",
+          parts: [{ type: "text", text: "Hello" }]
+        },
+        {
+          id: "assistant-two-approvals",
+          role: "assistant",
+          parts: [
+            { type: "step-start" },
+            {
+              type: "tool-changeBackgroundColor",
+              toolCallId: "call_two_approvals_first",
+              state: "approval-requested",
+              input: { color: "blue" },
+              approval: { id: "approval_two_approvals_first" }
+            },
+            {
+              type: "tool-changeBackgroundColor",
+              toolCallId: "call_two_approvals_second",
+              state: "approval-requested",
+              input: { color: "red" },
+              approval: { id: "approval_two_approvals_second" }
+            }
+          ] as ChatMessage["parts"]
+        }
+      ]);
+
+      const received = collectMessages(ws);
+      const updates = () =>
+        received.filter(
+          (message) => message.type === MessageType.CF_AGENT_MESSAGE_UPDATED
+        ).length;
+
+      // The first approval leaves its sibling waiting: no continuation yet.
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_TOOL_APPROVAL,
+          toolCallId: "call_two_approvals_first",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      await vi.waitFor(() => expect(updates()).toBe(1), BOUNDS);
+
+      // The tab asks to resume the continuation it waits for.
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+          probeId: "probe-two-approvals"
+        })
+      );
+      await vi.waitFor(
+        () =>
+          expect(
+            received.some(
+              (message) => message.type === MessageType.CF_AGENT_STREAM_PENDING
+            )
+          ).toBe(true),
+        BOUNDS
+      );
+
+      // The second approval completes the step and starts the continuation.
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_TOOL_APPROVAL,
+          toolCallId: "call_two_approvals_second",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      const resuming = (await waitForMessage(
+        received,
+        (message) => message.type === MessageType.CF_AGENT_STREAM_RESUMING
+      )) as { id: string; probeId?: string } | undefined;
+      expect(resuming).toBeDefined();
+      expect(resuming!.probeId).toBe("probe-two-approvals");
+
+      // Nothing told the tab there was no continuation to wait for.
+      expect(
+        received.filter(
+          (message) => message.type === MessageType.CF_AGENT_STREAM_RESUME_NONE
+        )
+      ).toEqual([]);
+
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
+          id: resuming!.id
+        })
+      );
+      const done = await waitForMessage(
+        received,
+        (message) =>
+          message.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
+          message.done === true
+      );
+      expect(done).toBeDefined();
+    } finally {
+      ws.close(1000);
+    }
+  });
+
   it("preserves reasoning-start before reasoning-delta during approval continuation (#1480)", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
