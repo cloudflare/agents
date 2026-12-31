@@ -2459,6 +2459,16 @@ export function chatTurnDefinition(
       if (parked.size === 0) return;
       const offered = offeredIn(deps.streams);
       const replayed = replayedIn(deps.streams);
+      // A tab waiting for the continuation of another reply (the chat moved
+      // past it, or it was stopped) learns it is not coming: this stream
+      // is not the one it waits for.
+      const elsewhere = new Map(
+        [...parked].filter(
+          ([, tab]) => tab.batch !== undefined && tab.batch !== partial?.id
+        )
+      );
+      for (const id of elsewhere.keys()) parked.delete(id);
+      releaseParked(elsewhere, { type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE });
       for (const [id, tab] of parked) {
         // A tab that has this stream's offer, or its replay, is not
         // offered it again: it waits for nothing more.

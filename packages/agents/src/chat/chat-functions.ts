@@ -665,6 +665,7 @@ export async function stopAllTurns(
       reason: "stopped"
     });
   }
+  releaseBatchTabs(deps);
   for (const run of deps.tasks.peekList({
     definition: lane.definition,
     lane: lane.lane,
@@ -1050,12 +1051,15 @@ export async function answerTool(
   distrustHeld(deps.streams);
   const counts = answeringIn(deps);
   const key = deps.session ?? "";
+  // How the answering tab waited before this answer, if it did.
+  let before: ParkedTab | undefined;
   if (options.autoContinue && options.connection) {
     // A tab already waiting (it asked to resume, with its probe) keeps
     // how it asked.
     const parked = parkedIn(deps.streams, key);
+    before = parked.get(options.connection.id);
     parked.set(options.connection.id, {
-      ...parked.get(options.connection.id),
+      ...before,
       connection: options.connection
     });
   }
@@ -1066,9 +1070,12 @@ export async function answerTool(
     return applied;
   } finally {
     // An answer that changed nothing (its call is gone or already settled)
-    // started nothing to wait for: its tab is sent no frame.
+    // started nothing to wait for: its tab is sent no frame, and waits as
+    // it did before it (an answer sent again leaves its wait as it was).
     if (!applied && options.autoContinue && options.connection) {
-      parkedIn(deps.streams, key).delete(options.connection.id);
+      const parked = parkedIn(deps.streams, key);
+      if (before) parked.set(options.connection.id, before);
+      else parked.delete(options.connection.id);
     }
     const left = (counts.get(key) ?? 1) - 1;
     if (left > 0) counts.set(key, left);
@@ -1459,6 +1466,19 @@ function answeredCalls(message: UIMessage): string {
     .filter((id): id is string => typeof id === "string")
     .sort()
     .join(",");
+}
+
+/**
+ * Tell the tabs waiting for a continuation a sibling answer was to start
+ * that it is not coming (the continuations were stopped).
+ */
+function releaseBatchTabs(deps: ChatDeps): void {
+  const parked = parkedIn(deps.streams, deps.session ?? "");
+  const waiting = new Map(
+    [...parked].filter(([, tab]) => tab.batch !== undefined)
+  );
+  for (const id of waiting.keys()) parked.delete(id);
+  releaseParked(waiting, { type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE });
 }
 
 /**
@@ -2187,6 +2207,7 @@ export async function chatDispatch(
           reason: "stopped"
         });
       }
+      releaseBatchTabs(deps);
       // A stop from a tab that waits for a tool continuation: the
       // continuation turns of the lane stop, waiting or running.
       for (const run of deps.tasks.peekList({

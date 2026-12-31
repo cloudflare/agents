@@ -952,6 +952,180 @@ describe("Client tools continuation", () => {
     }
   });
 
+  async function approveFirstOfTwo(room: string) {
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const agentStub = await getAgentByName(env.TestChatAgent, room);
+    await agentStub.persistMessages([
+      {
+        id: "msg-two-approvals",
+        role: "user",
+        parts: [{ type: "text", text: "Hello" }]
+      },
+      {
+        id: "assistant-two-approvals",
+        role: "assistant",
+        parts: [
+          { type: "step-start" },
+          {
+            type: "tool-changeBackgroundColor",
+            toolCallId: "call_two_approvals_first",
+            state: "approval-requested",
+            input: { color: "blue" },
+            approval: { id: "approval_two_approvals_first" }
+          },
+          {
+            type: "tool-changeBackgroundColor",
+            toolCallId: "call_two_approvals_second",
+            state: "approval-requested",
+            input: { color: "red" },
+            approval: { id: "approval_two_approvals_second" }
+          }
+        ] as ChatMessage["parts"]
+      }
+    ]);
+    const received = collectMessages(ws);
+    const approveFirst = () =>
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_TOOL_APPROVAL,
+          toolCallId: "call_two_approvals_first",
+          approved: true,
+          autoContinue: true
+        })
+      );
+    approveFirst();
+    await vi.waitFor(
+      () =>
+        expect(
+          received.filter(
+            (message) => message.type === MessageType.CF_AGENT_MESSAGE_UPDATED
+          ).length
+        ).toBe(1),
+      BOUNDS
+    );
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+        probeId: "probe-two-approvals"
+      })
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          received.some(
+            (message) => message.type === MessageType.CF_AGENT_STREAM_PENDING
+          )
+        ).toBe(true),
+      BOUNDS
+    );
+    return { ws, agentStub, received, approveFirst };
+  }
+
+  const resumeNoneFor = (received: unknown[], probeId: string) =>
+    received.some(
+      (message) =>
+        (message as { type?: string }).type ===
+          MessageType.CF_AGENT_STREAM_RESUME_NONE &&
+        (message as { probeId?: string }).probeId === probeId
+    );
+
+  it("streams a new question from a tab waiting on a sibling approval without offering it to the wait (#4198)", async () => {
+    const room = crypto.randomUUID();
+    const { ws, agentStub, received } = await approveFirstOfTwo(room);
+    try {
+      const messages =
+        (await agentStub.getPersistedMessages()) as ChatMessage[];
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "req-new-question",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                ...messages,
+                {
+                  id: "msg-new-question",
+                  role: "user",
+                  parts: [{ type: "text", text: "Something else" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      const done = await waitForMessage(
+        received,
+        (message) =>
+          message.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
+          message.id === "req-new-question" &&
+          message.done === true
+      );
+      expect(done).toBeDefined();
+      // The wait learns its continuation is not coming; the question's
+      // reply is not offered to it.
+      expect(resumeNoneFor(received, "probe-two-approvals")).toBe(true);
+      expect(
+        received.some(
+          (message) => message.type === MessageType.CF_AGENT_STREAM_RESUMING
+        )
+      ).toBe(false);
+    } finally {
+      ws.close(1000);
+    }
+  });
+
+  it("releases a tab waiting on a sibling approval when its continuation is stopped (#4198)", async () => {
+    const room = crypto.randomUUID();
+    const { ws, received } = await approveFirstOfTwo(room);
+    try {
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+          continuation: true
+        })
+      );
+      await vi.waitFor(
+        () => expect(resumeNoneFor(received, "probe-two-approvals")).toBe(true),
+        BOUNDS
+      );
+    } finally {
+      ws.close(1000);
+    }
+  });
+
+  it("keeps a tab waiting on a sibling approval when it sends its approval again (#4198)", async () => {
+    const room = crypto.randomUUID();
+    const { ws, received, approveFirst } = await approveFirstOfTwo(room);
+    try {
+      // The repeated approval changes nothing.
+      approveFirst();
+      // A resume request from the tab still waits.
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+          probeId: "probe-two-approvals-again"
+        })
+      );
+      await vi.waitFor(
+        () =>
+          expect(
+            received.filter(
+              (message) => message.type === MessageType.CF_AGENT_STREAM_PENDING
+            ).length
+          ).toBe(2),
+        BOUNDS
+      );
+      expect(
+        received.some(
+          (message) => message.type === MessageType.CF_AGENT_STREAM_RESUME_NONE
+        )
+      ).toBe(false);
+    } finally {
+      ws.close(1000);
+    }
+  });
+
   it("preserves reasoning-start before reasoning-delta during approval continuation (#1480)", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
