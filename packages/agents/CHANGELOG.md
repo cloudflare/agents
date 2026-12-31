@@ -1,5 +1,17 @@
 # @cloudflare/agents
 
+## 0.39.1
+
+### Patch Changes
+
+- [#4201](https://github.com/cloudflare/agents/pull/4201) [`221e347`](https://github.com/cloudflare/agents/commit/221e34769060041b5be7e752788c06d206d367e2) Thanks [@github-actions](https://github.com/apps/github-actions)! - An agent now answers a WebSocket close that has no status code (`onClose` gets code `1005`). Before, the client's close never completed: each `McpAgent` Streamable HTTP `POST` kept its Worker invocation open after the response was sent, and a WebSocket client that called `close()` without a code got `1006` after a timeout. See [HTTP & WebSockets](https://github.com/cloudflare/agents/blob/main/docs/agents/http-websockets.md#connection-lifecycle).
+
+- [#4203](https://github.com/cloudflare/agents/pull/4203) [`d7f3982`](https://github.com/cloudflare/agents/commit/d7f3982ef27e57119630d9b613fbd45ad2dbfe14) Thanks [@github-actions](https://github.com/apps/github-actions)! - `agents/models/pi-ai` resolves Gemini ids that name no version, such as `ai("google/gemini-helium")`, from pi-ai's Google registry and runs them on AI Gateway's `/run`. See [Models from pi-ai](https://developers.cloudflare.com/agents/models/pi-ai/).
+
+- [#4199](https://github.com/cloudflare/agents/pull/4199) [`bc8efd8`](https://github.com/cloudflare/agents/commit/bc8efd8a75034eca4a115c8e4d856b5193cd6d41) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A long chat turn, fiber or Task run with sub-agents now wakes the whole tree with one alarm and one alarm write every 9 seconds, instead of one wake per sub-agent with three writes each, which could trigger Cloudflare's `RecurringDurableObjectAlarmWarning`; see [Durable execution](https://developers.cloudflare.com/agents/agent-class/durable-execution/).
+
+- [#4204](https://github.com/cloudflare/agents/pull/4204) [`405ca9a`](https://github.com/cloudflare/agents/commit/405ca9aa3347aa0962eb37061e1a5ac8151f7478) Thanks [@ben-reitz](https://github.com/ben-reitz)! - A parent that has re-attached to awaited agent-tool runs (after its own reset, or by calling `runAgentTool` again with the `runId` of an `interrupted` run) now checks all of them at the one alarm its tree has every 9 seconds, instead of waking up to every 5 seconds for each, which could trigger Cloudflare's `RecurringDurableObjectAlarmWarning`; a child's output and result then reach it up to 9 seconds later. See [Agent tools](https://developers.cloudflare.com/agents/api-reference/agent-tools/).
+
 ## 0.39.0
 
 This release supports Pi 1.12 and `capnweb` 0.13, and adds Clef 2 and Clef Omni to `ai.decision()`. It also removes a few old import paths, so read the upgrade notes before you upgrade.
