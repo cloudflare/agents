@@ -1424,6 +1424,13 @@ export function useAgentChat<
   const resumingToolContinuationRef = useRef(false);
   const pendingToolContinuationRef = useRef(false);
   const observedToolContinuationRequestIdRef = useRef<string | null>(null);
+  // Answers sent while a continuation wait was already open (#4198). The
+  // server answers every answer that leaves a sibling call of the step
+  // waiting with a `resume_none` that carries no probe id, which ends
+  // whichever wait is open. Each such answer therefore gets a wait of its
+  // own: when a wait ends without being offered a stream, one is taken off
+  // and a new wait starts. An offer, a reset or Stop sets it back to zero.
+  const queuedToolContinuationsRef = useRef(0);
   const continuationLaunchTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
@@ -1454,6 +1461,7 @@ export function useAgentChat<
     continuationGenerationRef.current++;
     pendingToolContinuationRef.current = false;
     resumingToolContinuationRef.current = false;
+    queuedToolContinuationsRef.current = 0;
     observedToolContinuationRequestIdRef.current = null;
     if (continuationLaunchTimerRef.current) {
       clearTimeout(continuationLaunchTimerRef.current);
@@ -1509,6 +1517,13 @@ export function useAgentChat<
             // guard spuriously.
             if (continuationGenerationRef.current !== myGeneration) return;
             resumingToolContinuationRef.current = false;
+            if (queuedToolContinuationsRef.current > 0) {
+              // This wait ended without an offer while a later answer was
+              // sent: wait again, for that answer's continuation.
+              queuedToolContinuationsRef.current--;
+              startToolContinuationRef.current();
+              return;
+            }
             setIsToolContinuation(false);
           });
       })();
@@ -1516,8 +1531,12 @@ export function useAgentChat<
     continuationLaunchTimerRef.current = timer;
   }, [customTransport, resumeStream]);
 
+  const startToolContinuationRef = useRef<() => void>(() => {});
+
   const startToolContinuation = useCallback(() => {
-    if (!autoContinueAfterToolResult || resumingToolContinuationRef.current) {
+    if (!autoContinueAfterToolResult) return;
+    if (resumingToolContinuationRef.current) {
+      queuedToolContinuationsRef.current++;
       return;
     }
 
@@ -1527,6 +1546,7 @@ export function useAgentChat<
     setIsToolContinuation(true);
     scheduleToolContinuationLaunch();
   }, [autoContinueAfterToolResult, scheduleToolContinuationLaunch]);
+  startToolContinuationRef.current = startToolContinuation;
 
   useEffect(() => {
     if (status === "error" && pendingToolContinuationRef.current) {
@@ -1538,6 +1558,8 @@ export function useAgentChat<
   }, [resetToolContinuation, scheduleToolContinuationLaunch, status]);
 
   const stopWithToolContinuationAbort: typeof stop = useCallback(async () => {
+    // A stop ends the wait for every answer sent so far.
+    queuedToolContinuationsRef.current = 0;
     try {
       // A stop is not a failure: the socket's error a reconnect was holding
       // is dropped, not given to the app, and the screen does not show it
@@ -2655,6 +2677,10 @@ export function useAgentChat<
           // transport's replay is isolated from the broadcast accumulator
           // by localRequestIdsRef, so it cannot duplicate parts.
           if (customTransport.handleStreamResuming(data)) {
+            // An offer ends the wait for the answers sent so far.
+            if (resumingToolContinuationRef.current) {
+              queuedToolContinuationsRef.current = 0;
+            }
             // The reply is being resumed: the close was a reconnect.
             releaseHeldSocketError(false);
             return;
@@ -2671,6 +2697,7 @@ export function useAgentChat<
           // replay into the same accumulator; drop it.
           if (fallbackAckedResumeRequestIdsRef.current.has(data.id)) return;
           if (isEarlyToolContinuation) {
+            queuedToolContinuationsRef.current = 0;
             pendingToolContinuationRef.current = false;
             observedToolContinuationRequestIdRef.current = data.id;
             if (continuationLaunchTimerRef.current) {
@@ -3210,6 +3237,8 @@ export function useAgentChat<
       // Invalidate both sides of an old agent/Chat generation. Transport
       // callbacks/timers settle identity-safely; the token prevents its late AI
       // SDK finalizer from reopening the serialization gate under a new Chat.
+      // Answers queued on the old chat must not start waits on the new one.
+      queuedToolContinuationsRef.current = 0;
       customTransport.resetResumeState();
       invalidateResumeGeneration();
     };

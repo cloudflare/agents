@@ -842,6 +842,154 @@ describe("Client tools continuation", () => {
     }
   });
 
+  it("offers a resume request sent after the last approval of a step the continuation from its first chunk (#4198)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+
+    try {
+      const userMessage: ChatMessage = {
+        id: "msg-two-approvals",
+        role: "user",
+        parts: [{ type: "text", text: "Hello" }]
+      };
+      // Store a request body whose continuation streams its chunks 100 ms
+      // apart, so the continuation is under way when the tab asks for it.
+      const initial = collectMessages(ws);
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "req-two-approvals-initial",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [userMessage],
+              reasoningContinuation: true,
+              delayContinuationChunks: true
+            })
+          }
+        })
+      );
+      expect(
+        await waitForMessage(
+          initial,
+          (message) =>
+            message.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
+            message.done === true
+        )
+      ).toBeDefined();
+
+      const agentStub = await getAgentByName(env.TestChatAgent, room);
+      await agentStub.persistMessages([
+        userMessage,
+        {
+          id: "assistant-two-approvals",
+          role: "assistant",
+          parts: [
+            { type: "step-start" },
+            {
+              type: "tool-changeBackgroundColor",
+              toolCallId: "call_two_approvals_first",
+              state: "approval-requested",
+              input: { color: "blue" },
+              approval: { id: "approval_two_approvals_first" }
+            },
+            {
+              type: "tool-changeBackgroundColor",
+              toolCallId: "call_two_approvals_second",
+              state: "approval-requested",
+              input: { color: "red" },
+              approval: { id: "approval_two_approvals_second" }
+            }
+          ] as ChatMessage["parts"]
+        }
+      ]);
+
+      const received = collectMessages(ws);
+
+      // The first approval leaves its sibling waiting: the server says
+      // there is nothing to resume yet.
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_TOOL_APPROVAL,
+          toolCallId: "call_two_approvals_first",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      await vi.waitFor(
+        () =>
+          expect(
+            received.some(
+              (message) =>
+                message.type === MessageType.CF_AGENT_STREAM_RESUME_NONE
+            )
+          ).toBe(true),
+        BOUNDS
+      );
+
+      // The last approval starts the continuation; the tab asks to resume
+      // it afterwards, as useAgentChat's new wait does.
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_TOOL_APPROVAL,
+          toolCallId: "call_two_approvals_second",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+          probeId: "probe-after-last-approval"
+        })
+      );
+
+      const resuming = (await waitForMessage(
+        received,
+        (message) =>
+          message.type === MessageType.CF_AGENT_STREAM_RESUMING &&
+          message.probeId === "probe-after-last-approval"
+      )) as { id: string } | undefined;
+      expect(resuming).toBeDefined();
+      const offeredAt = received.indexOf(
+        resuming as unknown as Record<string, unknown>
+      );
+
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
+          id: resuming!.id
+        })
+      );
+      const done = await waitForMessage(
+        received,
+        (message) =>
+          message.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
+          message.id === resuming!.id &&
+          message.done === true
+      );
+      expect(done).toBeDefined();
+
+      const chunks = received.filter(
+        (message) =>
+          message.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
+          message.id === resuming!.id &&
+          typeof message.body === "string" &&
+          message.body.length > 0
+      );
+      // Nothing of the continuation reached the tab before the offer, and
+      // the replay after the ACK starts at the stream's first chunk.
+      expect(chunks.length).toBeGreaterThan(0);
+      expect(received.indexOf(chunks[0])).toBeGreaterThan(offeredAt);
+      expect(JSON.parse(chunks[0].body as string).type).toBe("start");
+      expect(
+        chunks.map((chunk) => JSON.parse(chunk.body as string).type)
+      ).toContain("finish");
+    } finally {
+      ws.close(1000);
+    }
+  });
+
   it("preserves reasoning-start before reasoning-delta during approval continuation (#1480)", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);

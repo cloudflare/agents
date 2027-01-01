@@ -9022,3 +9022,467 @@ describe("useAgentChat stale reply after a mid-stream close (#2464)", () => {
       .toHaveTextContent(/^user,assistant$/);
   });
 });
+
+// Issue #4198: when a step has several calls to answer, the server answers
+// each answer that leaves a sibling waiting with a `resume_none` without a
+// probe id. Sent before those frames arrive, the later answers must each
+// keep a continuation wait of their own, so the step's continuation is still
+// transport-owned.
+describe("useAgentChat answers to sibling calls of one step (issue #4198)", () => {
+  function createAgentWithTarget({ name, url }: { name: string; url: string }) {
+    const target = new EventTarget();
+    const sentMessages: string[] = [];
+    const agent = createAgent({
+      name,
+      url,
+      send: (data: string) => sentMessages.push(data)
+    });
+
+    (agent as unknown as Record<string, unknown>).addEventListener =
+      target.addEventListener.bind(target);
+    (agent as unknown as Record<string, unknown>).removeEventListener =
+      target.removeEventListener.bind(target);
+
+    return { agent, target, sentMessages };
+  }
+
+  function dispatch(target: EventTarget, data: Record<string, unknown>) {
+    target.dispatchEvent(
+      new MessageEvent("message", { data: JSON.stringify(data) })
+    );
+  }
+
+  function resumeRequests(sentMessages: string[]) {
+    return sentMessages
+      .map((message) => JSON.parse(message) as Record<string, unknown>)
+      .filter((message) => message.type === "cf_agent_stream_resume_request");
+  }
+
+  function approvalStep(count: number): UIMessage[] {
+    return [
+      {
+        id: "msg-siblings",
+        role: "assistant",
+        parts: [
+          { type: "step-start" },
+          ...Array.from({ length: count }, (_, index) => ({
+            type: "tool-runDangerousThing" as const,
+            toolCallId: `call-sibling-${index + 1}`,
+            state: "approval-requested" as const,
+            input: { command: `step ${index + 1}` },
+            approval: { id: `approval-sibling-${index + 1}` }
+          }))
+        ]
+      } as UIMessage
+    ];
+  }
+
+  function clientToolStep(): UIMessage[] {
+    return [
+      {
+        id: "msg-siblings",
+        role: "assistant",
+        parts: [
+          { type: "step-start" },
+          {
+            type: "tool-getLocation",
+            toolCallId: "call-sibling-1",
+            state: "input-available",
+            input: { city: "London" }
+          },
+          {
+            type: "tool-getLocation",
+            toolCallId: "call-sibling-2",
+            state: "input-available",
+            input: { city: "Paris" }
+          }
+        ]
+      } as UIMessage
+    ];
+  }
+
+  async function renderChat(
+    agent: ReturnType<typeof useAgent>,
+    initialMessages: UIMessage[]
+  ) {
+    const handle: { chat: ReturnType<typeof useAgentChat> | null } = {
+      chat: null
+    };
+    const TestComponent = () => {
+      const chat = useAgentChat({
+        agent,
+        getInitialMessages: () => Promise.resolve(initialMessages),
+        resume: false
+      });
+      handle.chat = chat;
+      const toolStates = chat.messages
+        .flatMap((message) => message.parts)
+        .filter((part) => "toolCallId" in part)
+        .map((part) => (part as { state: string }).state)
+        .join(",");
+      return (
+        <div>
+          <div data-testid="status">{chat.status}</div>
+          <div data-testid="isToolContinuation">
+            {String(chat.isToolContinuation)}
+          </div>
+          <div data-testid="toolStates">{toolStates}</div>
+        </div>
+      );
+    };
+
+    const screen = await act(async () => {
+      const screen = render(<TestComponent />, {
+        wrapper: ({ children }) => (
+          <StrictMode>
+            <Suspense fallback="Loading...">{children}</Suspense>
+          </StrictMode>
+        )
+      });
+      await sleep(50);
+      return screen;
+    });
+    return { screen, handle };
+  }
+
+  function approve(
+    handle: { chat: ReturnType<typeof useAgentChat> | null },
+    index: number
+  ) {
+    handle.chat!.addToolApprovalResponse({
+      id: `approval-sibling-${index}`,
+      approved: true
+    });
+  }
+
+  async function streamContinuation(
+    target: EventTarget,
+    screen: Awaited<ReturnType<typeof renderChat>>["screen"],
+    id: string,
+    probeId: unknown
+  ) {
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resuming", id, probeId });
+      await sleep(10);
+    });
+    await act(async () => {
+      dispatch(target, {
+        type: "cf_agent_use_chat_response",
+        id,
+        continuation: true,
+        body: '{"type":"text-start","id":"t-siblings"}',
+        done: false
+      });
+      dispatch(target, {
+        type: "cf_agent_use_chat_response",
+        id,
+        continuation: true,
+        body: '{"type":"text-delta","id":"t-siblings","delta":"Done"}',
+        done: false
+      });
+      await sleep(10);
+    });
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("streaming");
+    await act(async () => {
+      dispatch(target, {
+        type: "cf_agent_use_chat_response",
+        id,
+        continuation: true,
+        body: "",
+        done: true
+      });
+      await sleep(10);
+    });
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("ready");
+  }
+
+  it("waits again for a second approval sent before the first answer's resume_none", async () => {
+    const { agent, target, sentMessages } = createAgentWithTarget({
+      name: "siblings-two-approvals",
+      url: "ws://localhost:3000/agents/chat/siblings-two-approvals?_pk=abc"
+    });
+    const { screen, handle } = await renderChat(agent, approvalStep(2));
+
+    await act(async () => {
+      approve(handle, 1);
+      approve(handle, 2);
+      await sleep(20);
+    });
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("submitted");
+    expect(resumeRequests(sentMessages)).toHaveLength(1);
+
+    // The first answer's resume_none ends the first wait.
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resume_none" });
+      await sleep(30);
+    });
+    await vi.waitFor(() =>
+      expect(resumeRequests(sentMessages)).toHaveLength(2)
+    );
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("submitted");
+
+    const probeId = resumeRequests(sentMessages)[1].probeId;
+    await streamContinuation(target, screen, "server-cont-two", probeId);
+
+    expect(
+      sentMessages.some((message) => {
+        const parsed = JSON.parse(message) as Record<string, unknown>;
+        return (
+          parsed.type === "cf_agent_stream_resume_ack" &&
+          parsed.id === "server-cont-two"
+        );
+      })
+    ).toBe(true);
+    await expect
+      .element(screen.getByTestId("toolStates"))
+      .toHaveTextContent("approval-responded,approval-responded");
+    await expect
+      .element(screen.getByTestId("isToolContinuation"))
+      .toHaveTextContent("false");
+  });
+
+  it("waits again for a second client tool result sent before the first answer's resume_none", async () => {
+    const { agent, target, sentMessages } = createAgentWithTarget({
+      name: "siblings-two-results",
+      url: "ws://localhost:3000/agents/chat/siblings-two-results?_pk=abc"
+    });
+    const { screen, handle } = await renderChat(agent, clientToolStep());
+
+    await act(async () => {
+      handle.chat!.addToolOutput({
+        toolCallId: "call-sibling-1",
+        toolName: "getLocation",
+        output: { lat: 51.5 }
+      });
+      handle.chat!.addToolOutput({
+        toolCallId: "call-sibling-2",
+        toolName: "getLocation",
+        output: { lat: 48.9 }
+      });
+      await sleep(20);
+    });
+    expect(resumeRequests(sentMessages)).toHaveLength(1);
+
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resume_none" });
+      await sleep(30);
+    });
+    await vi.waitFor(() =>
+      expect(resumeRequests(sentMessages)).toHaveLength(2)
+    );
+
+    const probeId = resumeRequests(sentMessages)[1].probeId;
+    await streamContinuation(target, screen, "server-cont-results", probeId);
+
+    await expect
+      .element(screen.getByTestId("toolStates"))
+      .toHaveTextContent("output-available,output-available");
+  });
+
+  it("sends no further resume request after one approval and its resume_none", async () => {
+    const { agent, target, sentMessages } = createAgentWithTarget({
+      name: "siblings-one-approval",
+      url: "ws://localhost:3000/agents/chat/siblings-one-approval?_pk=abc"
+    });
+    const { screen, handle } = await renderChat(agent, approvalStep(2));
+
+    await act(async () => {
+      approve(handle, 1);
+      await sleep(20);
+    });
+    expect(resumeRequests(sentMessages)).toHaveLength(1);
+
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resume_none" });
+      await sleep(50);
+    });
+
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("ready");
+    await expect
+      .element(screen.getByTestId("isToolContinuation"))
+      .toHaveTextContent("false");
+    expect(resumeRequests(sentMessages)).toHaveLength(1);
+  });
+
+  it("starts no new wait after Stop between the answers' frames", async () => {
+    const { agent, target, sentMessages } = createAgentWithTarget({
+      name: "siblings-stop",
+      url: "ws://localhost:3000/agents/chat/siblings-stop?_pk=abc"
+    });
+    const { screen, handle } = await renderChat(agent, approvalStep(3));
+
+    await act(async () => {
+      approve(handle, 1);
+      approve(handle, 2);
+      approve(handle, 3);
+      await sleep(20);
+    });
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resume_none" });
+      await sleep(30);
+    });
+    await vi.waitFor(() =>
+      expect(resumeRequests(sentMessages)).toHaveLength(2)
+    );
+
+    await act(async () => {
+      await handle.chat!.stop();
+      await sleep(20);
+    });
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resume_none" });
+      await sleep(50);
+    });
+
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("ready");
+    await expect
+      .element(screen.getByTestId("isToolContinuation"))
+      .toHaveTextContent("false");
+    expect(resumeRequests(sentMessages)).toHaveLength(2);
+  });
+
+  it("keeps a wait for each of three approvals sent before any resume_none", async () => {
+    const { agent, target, sentMessages } = createAgentWithTarget({
+      name: "siblings-three-approvals",
+      url: "ws://localhost:3000/agents/chat/siblings-three-approvals?_pk=abc"
+    });
+    const { screen, handle } = await renderChat(agent, approvalStep(3));
+
+    await act(async () => {
+      approve(handle, 1);
+      approve(handle, 2);
+      approve(handle, 3);
+      await sleep(20);
+    });
+    expect(resumeRequests(sentMessages)).toHaveLength(1);
+    const firstProbeId = resumeRequests(sentMessages)[0].probeId;
+
+    // The first answer's resume_none ends the first wait; a second starts.
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resume_none" });
+      await sleep(30);
+    });
+    await vi.waitFor(() =>
+      expect(resumeRequests(sentMessages)).toHaveLength(2)
+    );
+
+    // The idle answer to the first probe belongs to no open wait.
+    await act(async () => {
+      dispatch(target, {
+        type: "cf_agent_stream_resume_none",
+        probeId: firstProbeId,
+        reason: "idle"
+      });
+      await sleep(30);
+    });
+    expect(resumeRequests(sentMessages)).toHaveLength(2);
+
+    // The second answer's resume_none ends the second wait; a third starts.
+    await act(async () => {
+      dispatch(target, { type: "cf_agent_stream_resume_none" });
+      await sleep(30);
+    });
+    await vi.waitFor(() =>
+      expect(resumeRequests(sentMessages)).toHaveLength(3)
+    );
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("submitted");
+
+    const probeId = resumeRequests(sentMessages)[2].probeId;
+    await streamContinuation(target, screen, "server-cont-three", probeId);
+
+    expect(
+      sentMessages.some((message) => {
+        const parsed = JSON.parse(message) as Record<string, unknown>;
+        return (
+          parsed.type === "cf_agent_stream_resume_ack" &&
+          parsed.id === "server-cont-three"
+        );
+      })
+    ).toBe(true);
+    await expect
+      .element(screen.getByTestId("isToolContinuation"))
+      .toHaveTextContent("false");
+  });
+
+  it("starts no wait on another agent for answers queued before the switch", async () => {
+    const first = createAgentWithTarget({
+      name: "siblings-switch-a",
+      url: "ws://localhost:3000/agents/chat/siblings-switch-a?_pk=abc"
+    });
+    const second = createAgentWithTarget({
+      name: "siblings-switch-b",
+      url: "ws://localhost:3000/agents/chat/siblings-switch-b?_pk=abc"
+    });
+    const handle: { chat: ReturnType<typeof useAgentChat> | null } = {
+      chat: null
+    };
+    const TestComponent = ({
+      agent
+    }: {
+      agent: ReturnType<typeof useAgent>;
+    }) => {
+      const chat = useAgentChat({
+        agent,
+        getInitialMessages: () => Promise.resolve(approvalStep(3)),
+        resume: false
+      });
+      handle.chat = chat;
+      return (
+        <div>
+          <div data-testid="status">{chat.status}</div>
+          <div data-testid="isToolContinuation">
+            {String(chat.isToolContinuation)}
+          </div>
+        </div>
+      );
+    };
+
+    const screen = await act(async () => {
+      const screen = render(<TestComponent agent={first.agent} />, {
+        wrapper: ({ children }) => (
+          <StrictMode>
+            <Suspense fallback="Loading...">{children}</Suspense>
+          </StrictMode>
+        )
+      });
+      await sleep(50);
+      return screen;
+    });
+
+    await act(async () => {
+      approve(handle, 1);
+      approve(handle, 2);
+      approve(handle, 3);
+      await sleep(20);
+    });
+    expect(resumeRequests(first.sentMessages)).toHaveLength(1);
+
+    // Switch chats before any resume_none arrives.
+    await act(async () => {
+      screen.rerender(<TestComponent agent={second.agent} />);
+      await sleep(100);
+    });
+
+    expect(resumeRequests(second.sentMessages)).toHaveLength(0);
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("ready");
+    await expect
+      .element(screen.getByTestId("isToolContinuation"))
+      .toHaveTextContent("false");
+  });
+});
