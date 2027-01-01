@@ -9417,4 +9417,72 @@ describe("useAgentChat answers to sibling calls of one step (issue #4198)", () =
       .element(screen.getByTestId("isToolContinuation"))
       .toHaveTextContent("false");
   });
+
+  it("starts no wait on another agent for answers queued before the switch", async () => {
+    const first = createAgentWithTarget({
+      name: "siblings-switch-a",
+      url: "ws://localhost:3000/agents/chat/siblings-switch-a?_pk=abc"
+    });
+    const second = createAgentWithTarget({
+      name: "siblings-switch-b",
+      url: "ws://localhost:3000/agents/chat/siblings-switch-b?_pk=abc"
+    });
+    const handle: { chat: ReturnType<typeof useAgentChat> | null } = {
+      chat: null
+    };
+    const TestComponent = ({
+      agent
+    }: {
+      agent: ReturnType<typeof useAgent>;
+    }) => {
+      const chat = useAgentChat({
+        agent,
+        getInitialMessages: () => Promise.resolve(approvalStep(3)),
+        resume: false
+      });
+      handle.chat = chat;
+      return (
+        <div>
+          <div data-testid="status">{chat.status}</div>
+          <div data-testid="isToolContinuation">
+            {String(chat.isToolContinuation)}
+          </div>
+        </div>
+      );
+    };
+
+    const screen = await act(async () => {
+      const screen = render(<TestComponent agent={first.agent} />, {
+        wrapper: ({ children }) => (
+          <StrictMode>
+            <Suspense fallback="Loading...">{children}</Suspense>
+          </StrictMode>
+        )
+      });
+      await sleep(50);
+      return screen;
+    });
+
+    await act(async () => {
+      approve(handle, 1);
+      approve(handle, 2);
+      approve(handle, 3);
+      await sleep(20);
+    });
+    expect(resumeRequests(first.sentMessages)).toHaveLength(1);
+
+    // Switch chats before any resume_none arrives.
+    await act(async () => {
+      screen.rerender(<TestComponent agent={second.agent} />);
+      await sleep(100);
+    });
+
+    expect(resumeRequests(second.sentMessages)).toHaveLength(0);
+    await expect
+      .element(screen.getByTestId("status"))
+      .toHaveTextContent("ready");
+    await expect
+      .element(screen.getByTestId("isToolContinuation"))
+      .toHaveTextContent("false");
+  });
 });

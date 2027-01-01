@@ -3237,6 +3237,8 @@ export function useAgentChat<
       // Invalidate both sides of an old agent/Chat generation. Transport
       // callbacks/timers settle identity-safely; the token prevents its late AI
       // SDK finalizer from reopening the serialization gate under a new Chat.
+      // Answers queued on the old chat must not start waits on the new one.
+      queuedToolContinuationsRef.current = 0;
       customTransport.resetResumeState();
       invalidateResumeGeneration();
     };
